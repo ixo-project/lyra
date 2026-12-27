@@ -1,0 +1,117 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub video_id: String,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub duration_secs: Option<u32>,
+    pub thumbnail_url: Option<String>,
+}
+
+impl Track {
+    pub fn subtitle(&self) -> String {
+        let artists = self.artists.join(", ");
+        match (artists.is_empty(), self.album.as_deref()) {
+            (false, Some(album)) if !album.is_empty() => format!("{artists} - {album}"),
+            (false, _) => artists,
+            (true, Some(album)) if !album.is_empty() => album.to_string(),
+            (true, _) => "YouTube Music".to_string(),
+        }
+    }
+
+    pub fn duration_label(&self) -> String {
+        match self.duration_secs {
+            Some(secs) => format_duration_secs(secs),
+            None => "--:--".to_string(),
+        }
+    }
+}
+
+pub fn format_duration_secs(total_secs: u32) -> String {
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShelfCard {
+    pub id: String,
+    pub is_video: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoodChipModel {
+    pub label: String,
+    pub params: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HomeFeed {
+    pub moods: Vec<MoodChipModel>,
+    pub tracks: Vec<Track>,
+    pub cards: Vec<ShelfCard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchFilter {
+    Songs,
+    Albums,
+    Artists,
+    Playlists,
+    All,
+}
+
+impl SearchFilter {
+    pub fn from_label(label: &str) -> Self {
+        match label.trim().to_ascii_lowercase().as_str() {
+            "songs" => Self::Songs,
+            "albums" => Self::Albums,
+            "artists" => Self::Artists,
+            "playlists" => Self::Playlists,
+            _ => Self::All,
+        }
+    }
+
+    pub fn innertube_params(self) -> Option<&'static str> {
+        match self {
+            Self::Songs => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA=="),
+            Self::Albums => Some("EgWKAQIYAWoKEAkQChAFEAMQBA=="),
+            Self::Artists => Some("EgWKAQIgAWoKEAkQChAFEAMQBA=="),
+            Self::Playlists => Some("EgWKAQIoAWoKEAMQBBAJEAoQBQ=="),
+            Self::All => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchPage {
+    pub tracks: Vec<Track>,
+    pub cards: Vec<ShelfCard>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchNextPage {
+    pub tracks: Vec<Track>,
+    pub lyrics_browse_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InnertubeTimedLyric {
+    pub start_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InnertubeLyrics {
+    Timed(Vec<InnertubeTimedLyric>),
+    Plain(Vec<String>),
+}
