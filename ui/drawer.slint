@@ -1,0 +1,290 @@
+import { Theme } from "theme.slint";
+import { CloseIcon } from "icons.slint";
+import {
+    TrackItem, LyricLineItem, IconButton, PillButton, MoodChip, TrackGridRow, StateBanner
+} from "components.slint";
+
+component DrawerLyricsPane inherits Flickable {
+    in property <[LyricLineItem]> lyric-lines: [];
+    in property <string> lyrics-status: "empty";
+    in property <int> active-lyric-index: -1;
+
+    callback open-lyrics-stage();
+    callback select-lyric-line(int);
+
+    content-width: self.width;
+    content-height: lyrics-list.preferred-height;
+
+    animate content-y {
+        duration: 260ms;
+        easing: ease-out;
+    }
+
+    changed active-lyric-index => {
+        if (root.active-lyric-index >= 0 && root.lyrics-status == "synced") {
+            if (self.content-height > self.height) {
+                self.content-y = -max(
+                    0px,
+                    min(
+                        self.content-height - self.height,
+                        (root.active-lyric-index * 44px) - (self.height * 0.35)
+                    )
+                );
+            }
+        }
+    }
+
+    lyrics-list := VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        if root.lyric-lines.length == 0 : StateBanner {
+            state: root.lyrics-status == "loading" ? "loading" : "empty";
+            cat-kind: "lyrics";
+            title: root.lyrics-status == "not-found" ? "No lyrics found" : "No track playing";
+            message: root.lyrics-status == "loading"
+                ? "Checking LRCLIB and YouTube Music lyrics..."
+                : (root.lyrics-status == "not-found"
+                    ? "No synced or plain lyrics matched this track on LRCLIB or YouTube Music."
+                    : "Play a song to view synced or plain lyrics here.");
+        }
+
+        if root.lyric-lines.length > 0 : HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: root.lyrics-status == "synced"
+                    ? "Synced lyrics"
+                    : "Plain lyrics";
+                font-size: 11px;
+                font-weight: 600;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            PillButton {
+                text: "Full view";
+                clicked => { root.open-lyrics-stage(); }
+            }
+        }
+
+        for line in root.lyric-lines : VerticalLayout {
+            if line.is-instrumental : HorizontalLayout {
+                padding-left: 10px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 6px;
+                alignment: start;
+
+                for d in [0, 1, 2] : Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: Theme.radius-pill;
+                    background: line.active ? Theme.accent : Theme.text-muted;
+                    opacity: line.active ? 1.0 : 0.3;
+                }
+            }
+
+            if !line.is-instrumental && line.seekable : Rectangle {
+                border-radius: Theme.radius-sm;
+                background: line.active
+                    ? Theme.bg-active
+                    : (l-ta.has-hover ? Theme.bg-hover : transparent);
+                border-width: l-fs.has-focus ? 2px : (line.active ? 1px : 0px);
+                border-color: l-fs.has-focus
+                    ? Theme.focus-ring
+                    : (line.active ? Theme.accent : transparent);
+
+                accessible-role: button;
+                accessible-label: "Seek to lyric line " + line.text;
+
+                l-fs := FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == " ") {
+                            root.select-lyric-line(line.id);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                l-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.select-lyric-line(line.id);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: line.time-label;
+                        font-size: 11px;
+                        color: line.active ? Theme.accent : Theme.text-muted;
+                        opacity: line.active ? 1.0 : (l-ta.has-hover ? 0.85 : 0.55);
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: line.text;
+                        font-size: line.active ? 14px : 13px;
+                        font-weight: line.active ? 700 : 500;
+                        color: line.active ? Theme.text-primary : Theme.text-muted;
+                        opacity: line.active
+                            ? 1.0
+                            : (l-ta.has-hover ? 0.9 : (line.distance <= 1 ? 0.72 : 0.45));
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+
+            if !line.is-instrumental && !line.seekable : Rectangle {
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+
+                    Text {
+                        text: line.text;
+                        font-size: 13px;
+                        font-weight: 400;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RightDrawer inherits Rectangle {
+    in-out property <string> active-drawer: "queue"; // "queue" | "lyrics"
+    in property <string> now-id: "";
+    in property <[TrackItem]> queue-items: [];
+    in property <[LyricLineItem]> lyric-lines: [];
+    in property <string> lyrics-status: "empty";
+    in property <int> active-lyric-index: -1;
+
+    callback close-drawer();
+    callback open-lyrics-stage();
+    callback play-track(string);
+    callback toggle-like-track(string);
+    callback hover-track(string);
+    callback remove-queue-item(string);
+    callback clear-upcoming-queue();
+    callback select-lyric-line(int);
+
+    width: 328px;
+    background: Theme.bg-sidebar;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-glass;
+    clip: true;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // Drawer header
+        HorizontalLayout {
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 6px;
+                MoodChip {
+                    text: "Queue";
+                    active: root.active-drawer == "queue";
+                    clicked => { root.active-drawer = "queue"; }
+                }
+                MoodChip {
+                    text: "Lyrics";
+                    active: root.active-drawer == "lyrics";
+                    clicked => { root.active-drawer = "lyrics"; }
+                }
+            }
+
+            IconButton {
+                label: "Close panel";
+                size: 32px;
+                bordered: true;
+                clicked => { root.close-drawer(); }
+                CloseIcon { tint: Theme.text-primary; }
+            }
+        }
+
+        // Queue list
+        if root.active-drawer == "queue" : Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: queue-list.preferred-height;
+
+            queue-list := VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                if root.queue-items.length == 0 : StateBanner {
+                    state: "empty";
+                    cat-kind: "box";
+                    title: "Queue is empty";
+                    message: "Play a track from Home or Search to build your Up Next queue.";
+                }
+
+                if root.queue-items.length > 1 : HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Up next (" + root.queue-items.length + " tracks)";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    PillButton {
+                        text: "Clear up next";
+                        clicked => { root.clear-upcoming-queue(); }
+                    }
+                }
+
+                for qitem in root.queue-items : HorizontalLayout {
+                    spacing: 4px;
+
+                    TrackGridRow {
+                        horizontal-stretch: 1;
+                        item: qitem;
+                        active: root.now-id == qitem.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+
+                    if root.now-id != qitem.id : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            label: "Remove from queue";
+                            size: 26px;
+                            clicked => { root.remove-queue-item(qitem.id); }
+                            CloseIcon {
+                                tint: Theme.text-muted;
+                                icon-size: 12px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lyrics list
+        if root.active-drawer == "lyrics" : DrawerLyricsPane {
+            vertical-stretch: 1;
+            lyric-lines: root.lyric-lines;
+            lyrics-status: root.lyrics-status;
+            active-lyric-index: root.active-lyric-index;
+            open-lyrics-stage => { root.open-lyrics-stage(); }
+            select-lyric-line(id) => { root.select-lyric-line(id); }
+        }
+    }
+}

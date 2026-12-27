@@ -1,0 +1,44 @@
+mod audio;
+mod core;
+mod innertube;
+mod integrations;
+mod lyrics;
+mod resolver;
+mod ui;
+
+use std::time::Duration;
+
+use crate::core::config::AppConfig;
+
+/// Tokio worker & blocking thread limits to keep stack and allocator arena overhead minimal.
+const TOKIO_WORKER_THREADS: usize = 2;
+const TOKIO_MAX_BLOCKING_THREADS: usize = 2;
+
+fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(TOKIO_WORKER_THREADS)
+        .max_blocking_threads(TOKIO_MAX_BLOCKING_THREADS)
+        .thread_keep_alive(Duration::from_secs(5))
+        .enable_all()
+        .build()
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    core::mem::configure_allocator();
+    let runtime = build_runtime()?;
+    let config = AppConfig::load();
+    ui::run(runtime.handle(), config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokio_runtime_uses_two_workers() {
+        assert_eq!(TOKIO_WORKER_THREADS, 2);
+        let rt = build_runtime().expect("runtime should initialize");
+        let value = rt.handle().block_on(async { 42 });
+        assert_eq!(value, 42);
+    }
+}

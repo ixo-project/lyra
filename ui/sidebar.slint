@@ -1,0 +1,256 @@
+import { Theme } from "theme.slint";
+import {
+    MenuIcon, HomeIcon, CompassIcon, LibraryIcon, DownloadIcon, SettingsIcon, MusicNoteIcon
+} from "icons.slint";
+import { CatHeadphoneLogo, CatStateIllustration } from "cat_art.slint";
+import { PlaylistNavItem, IconButton, SidebarNavItem } from "components.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <string> active-view: "home";
+    in property <bool> collapsed: false;
+    in property <[PlaylistNavItem]> playlists: [];
+
+    callback toggle-collapse();
+    callback navigate(string);
+    callback open-playlist(string);
+
+    width: root.collapsed ? 68px : 228px;
+    background: Theme.bg-sidebar;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-glass;
+    clip: true;
+
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: root.collapsed ? 10px : 14px;
+        padding-right: root.collapsed ? 10px : 14px;
+        spacing: 6px;
+
+        // Brand header with cozy headphone cat mascot
+        HorizontalLayout {
+            height: 40px;
+            spacing: 10px;
+            alignment: root.collapsed ? center : start;
+
+            IconButton {
+                label: root.collapsed ? "Expand sidebar" : "Collapse sidebar";
+                size: 34px;
+                clicked => { root.toggle-collapse(); }
+
+                MenuIcon {
+                    tint: Theme.text-primary;
+                    icon-size: 18px;
+                }
+            }
+
+            if !root.collapsed : HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    CatHeadphoneLogo { size: 32px; }
+                }
+
+                Text {
+                    text: "Lyra";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle { height: 4px; }
+
+        SidebarNavItem {
+            label: "Home";
+            active: root.active-view == "home";
+            collapsed: root.collapsed;
+            clicked => { root.navigate("home"); }
+
+            HomeIcon {
+                tint: root.active-view == "home" ? Theme.accent : Theme.text-muted;
+            }
+        }
+
+        SidebarNavItem {
+            label: "Explore";
+            active: root.active-view == "explore";
+            collapsed: root.collapsed;
+            clicked => { root.navigate("explore"); }
+
+            CompassIcon {
+                tint: root.active-view == "explore" ? Theme.accent : Theme.text-muted;
+            }
+        }
+
+        SidebarNavItem {
+            label: "Library";
+            active: root.active-view == "library";
+            collapsed: root.collapsed;
+            clicked => { root.navigate("library"); }
+
+            LibraryIcon {
+                tint: root.active-view == "library" ? Theme.accent : Theme.text-muted;
+            }
+        }
+
+        SidebarNavItem {
+            label: "Downloads";
+            active: root.active-view == "downloads";
+            collapsed: root.collapsed;
+            clicked => { root.navigate("downloads"); }
+
+            DownloadIcon {
+                tint: root.active-view == "downloads" ? Theme.accent : Theme.text-muted;
+            }
+        }
+
+        // Divider & Playlists section
+        Rectangle {
+            height: 14px;
+            Rectangle {
+                y: 7px;
+                height: 1px;
+                width: parent.width;
+                background: Theme.border-glass;
+            }
+        }
+
+        if !root.collapsed : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                alignment: space-between;
+
+                Text {
+                    text: "PLAYLISTS";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.playlists.length == 0 : VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: center;
+                    CatStateIllustration { is-error: false; }
+                }
+
+                Text {
+                    text: "Sign in in Settings (Phase 3) to load playlists.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if root.playlists.length > 0 : VerticalLayout {
+                spacing: 4px;
+                for pl in root.playlists : Rectangle {
+                    height: 46px;
+                    border-radius: Theme.radius-sm;
+                    background: pl-ta.has-hover ? Theme.bg-hover : transparent;
+                    border-width: pl-fs.has-focus ? 2px : 0px;
+                    border-color: pl-fs.has-focus ? Theme.focus-ring : transparent;
+
+                    accessible-role: button;
+                    accessible-label: "Open playlist " + pl.title;
+
+                    pl-fs := FocusScope {
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.open-playlist(pl.id);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    pl-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            pl-fs.focus();
+                            root.open-playlist(pl.id);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        MusicNoteIcon {
+                                            tint: Theme.text-muted;
+                                            icon-size: 15px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: pl.title;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: pl.subtitle;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.collapsed : Rectangle { vertical-stretch: 1; }
+
+        SidebarNavItem {
+            label: "Settings";
+            active: root.active-view == "settings";
+            collapsed: root.collapsed;
+            clicked => { root.navigate("settings"); }
+
+            SettingsIcon {
+                tint: root.active-view == "settings" ? Theme.accent : Theme.text-muted;
+            }
+        }
+    }
+}

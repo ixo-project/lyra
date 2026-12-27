@@ -1,0 +1,629 @@
+import { Theme } from "theme.slint";
+import { CatAssets } from "cat_art.slint";
+import {
+    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem,
+    PillButton, MoodChip, TrackGridRow, SquareShelfCard, StateBanner, PlaybackState
+} from "components.slint";
+import { Sidebar } from "sidebar.slint";
+import { TopBar } from "topbar.slint";
+import { RightDrawer } from "drawer.slint";
+import { BottomPlayerBar } from "player_bar.slint";
+import { HomeView, SettingsView } from "views.slint";
+import { SpicyLyricsStage } from "lyrics_stage.slint";
+
+export { TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem }
+
+export component AppWindow inherits Window {
+    title: "Lyra";
+    preferred-width: 1160px;
+    preferred-height: 740px;
+    min-width: 780px;
+    min-height: 540px;
+    background: Theme.bg-window;
+
+    // Navigation & theme state
+    in-out property <bool> dark-mode <=> Theme.dark-mode;
+    in-out property <bool> glass-mode <=> Theme.glass-mode;
+    in-out property <image> cat-mascot <=> CatAssets.mascot;
+    in-out property <image> cat-sleeping <=> CatAssets.sleeping;
+    in-out property <image> cat-vibing <=> CatAssets.vibing;
+    in-out property <image> cat-empty <=> CatAssets.empty-box;
+    in-out property <image> cat-error <=> CatAssets.error-yarn;
+    in-out property <string> active-view: "home";
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <string> right-drawer: "";
+    in property <bool> can-go-back: false;
+    in property <bool> can-go-forward: false;
+
+    // Search & mood chips
+    in-out property <string> search-query: "";
+    in property <string> submitted-query: "";
+    in-out property <string> search-filter: "Songs";
+    in-out property <string> active-mood: "";
+    in property <[string]> mood-labels: ["Feel good", "Relax", "Focus", "Energize", "Workout", "Sleep", "Commute", "Sad"];
+
+    // Content & notice state
+    in-out property <string> content-state: "loading";
+    in property <string> error-message: "";
+    in-out property <string> status-notice: "";
+    in-out property <bool> preview-placeholders: false;
+
+    // Settings state
+    in-out property <string> yt-dlp-path: "yt-dlp";
+    in-out property <string> cookies-from-browser: "";
+    in-out property <string> cookies-file: "";
+    in property <string> settings-saved-note: "";
+
+    // Paged shelves (<= 12 mixes + <= 6 square cards + 1 cover + <= 5 playlists <= 24 < 32 LRU)
+    in property <int> mixes-page: 1;
+    in property <int> mixes-total-pages: 1;
+    in property <[TrackItem]> mixes-col-1: [];
+    in property <[TrackItem]> mixes-col-2: [];
+    in property <[TrackItem]> mixes-col-3: [];
+    in property <int> listen-page: 1;
+    in property <int> listen-total-pages: 1;
+    in property <[ShelfCardItem]> listen-again-cards: [];
+    in property <[ShelfCardItem]> explore-cards: [];
+
+    // Search, Queue, Lyrics, and Sidebar Playlists
+    in property <[TrackItem]> search-results: [];
+    in property <[ShelfCardItem]> search-cards: [];
+    in property <[TrackItem]> queue-items: [];
+    in property <[LyricLineItem]> lyric-lines: [];
+    in property <string> lyrics-status: "empty";
+    in property <string> lyrics-source: "";
+    in property <color> lyrics-ambient-color: transparent;
+    in property <int> active-lyric-index: -1;
+    in property <bool> has-queue: false;
+    in property <[PlaylistNavItem]> sidebar-playlists: [];
+
+    // Player Bar state
+    in property <string> now-id: "";
+    in property <string> now-title: "Nothing playing";
+    in property <string> now-subtitle: "Select a track from Home or Search";
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <image> now-cover-large;
+    in property <bool> now-has-cover-large: false;
+    in property <bool> now-liked: false;
+    in-out property <bool> is-playing <=> PlaybackState.is-playing;
+    in property <bool> is-buffering: false;
+    in property <bool> shuffle-on: false;
+    in property <string> repeat-mode: "off";
+    in property <float> progress-ratio: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+    in property <float> volume-ratio: 0.8;
+    in property <bool> muted: false;
+
+    // Callbacks wired to src/ui/callbacks.rs
+    callback navigate(string);
+    callback toggle-sidebar();
+    callback go-back();
+    callback go-forward();
+    callback refresh-view();
+    callback submit-search(string);
+    callback clear-search();
+    callback set-search-filter(string);
+    callback select-mood(string);
+    callback toggle-preview-placeholders();
+    callback retry-load();
+    callback dismiss-notice();
+    callback toggle-dark-mode();
+    callback toggle-glass-mode();
+    callback save-yt-dlp-path(string);
+    callback select-cookie-browser(string);
+    callback save-cookies(string, string);
+    callback mixes-prev-page();
+    callback mixes-next-page();
+    callback play-all-mixes();
+    callback listen-prev-page();
+    callback listen-next-page();
+    callback play-track(string);
+    callback toggle-like-track(string);
+    callback hover-track(string);
+    callback open-shelf-card(string);
+    callback toggle-play-pause();
+    callback prev-track();
+    callback next-track();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback seek-to(float);
+    callback seek-by-secs(int);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback toggle-drawer(string);
+    callback toggle-lyrics-stage();
+    callback toggle-like-now();
+    callback remove-queue-item(string);
+    callback clear-upcoming-queue();
+    callback select-lyric-line(int);
+    callback open-playlist(string);
+
+    init => {
+        root-fs.focus();
+    }
+
+    // Root keyboard scope wraps the entire UI so unhandled keys (Space, Left/Right, M, Q, L, Esc)
+    // bubble up cleanly whenever focus is not inside a TextInput.
+    root-fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.right-drawer != "") {
+                    root.toggle-drawer("");
+                    return accept;
+                }
+                if (root.active-view == "lyrics") {
+                    root.toggle-lyrics-stage();
+                    return accept;
+                }
+            }
+            if (event.text == " " && root.now-id != "") {
+                root.toggle-play-pause();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && root.now-id != "") {
+                root.seek-by-secs(-5);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.now-id != "") {
+                root.seek-by-secs(5);
+                return accept;
+            }
+            if (event.text == "m" || event.text == "M") {
+                root.toggle-mute();
+                return accept;
+            }
+            if (event.text == "q" || event.text == "Q") {
+                root.toggle-drawer("queue");
+                return accept;
+            }
+            if (event.text == "l" || event.text == "L") {
+                root.toggle-lyrics-stage();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Floating Frosted-Glass Island Layout (10px outer frame + 10px translucent gaps)
+        VerticalLayout {
+        padding: 10px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            Sidebar {
+                active-view: root.active-view;
+                collapsed: root.sidebar-collapsed;
+                playlists: root.sidebar-playlists;
+                toggle-collapse => { root.toggle-sidebar(); }
+                navigate(v) => { root.navigate(v); }
+                open-playlist(id) => { root.open-playlist(id); }
+            }
+
+            // Main Frosted Glass Stage
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg-canvas;
+                border-radius: Theme.radius-lg;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+                clip: true;
+
+                // Soft warm peach-mocha ambient top glow (static gradient, zero CPU loop)
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 230px;
+                    background: @linear-gradient(160deg, Theme.ambient-top 0%, transparent 100%);
+                }
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    TopBar {
+                        active-view: root.active-view;
+                        can-go-back: root.can-go-back;
+                        can-go-forward: root.can-go-forward;
+                        search-query <=> root.search-query;
+                        go-back => { root.go-back(); }
+                        go-forward => { root.go-forward(); }
+                        refresh-view => { root.refresh-view(); }
+                        submit-search(q) => {
+                            root-fs.focus();
+                            root.submit-search(q);
+                        }
+                        clear-search => { root.clear-search(); }
+                        open-settings => { root.navigate("settings"); }
+                    }
+
+                    if root.active-view == "lyrics" : SpicyLyricsStage {
+                        vertical-stretch: 1;
+                        now-id: root.now-id;
+                        now-title: root.now-title;
+                        now-subtitle: root.now-subtitle;
+                        now-cover: root.now-has-cover-large ? root.now-cover-large : root.now-cover;
+                        now-has-cover: root.now-has-cover-large || root.now-has-cover;
+                        now-liked: root.now-liked;
+                        lyric-lines: root.lyric-lines;
+                        lyrics-status: root.lyrics-status;
+                        lyrics-source: root.lyrics-source;
+                        ambient-color: root.lyrics-ambient-color;
+                        active-lyric-index: root.active-lyric-index;
+                        right-drawer: root.right-drawer;
+                        select-lyric-line(id) => {
+                            root-fs.focus();
+                            root.select-lyric-line(id);
+                        }
+                        toggle-like-now => { root.toggle-like-now(); }
+                        toggle-queue => { root.toggle-drawer("queue"); }
+                        exit-stage => {
+                            root-fs.focus();
+                            root.toggle-lyrics-stage();
+                        }
+                    }
+
+                    if root.active-view != "lyrics" : Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: main-content.preferred-height;
+
+                        main-content := VerticalLayout {
+                            padding-left: 22px;
+                            padding-right: 22px;
+                            padding-top: 8px;
+                            padding-bottom: 24px;
+                            spacing: 20px;
+                            alignment: start;
+
+                            if root.status-notice != "" : Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-control;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: root.status-notice;
+                                        font-size: 12px;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        if root.active-view != "settings" : PillButton {
+                                            text: "Open Settings";
+                                            primary: true;
+                                            clicked => { root.navigate("settings"); }
+                                        }
+
+                                        PillButton {
+                                            text: "Dismiss";
+                                            clicked => { root.dismiss-notice(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.preview-placeholders : Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-active;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "Placeholder preview active: sample items only (turn off to browse live YouTube Music).";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    PillButton {
+                                        text: "Use Live Feed";
+                                        clicked => { root.toggle-preview-placeholders(); }
+                                    }
+                                }
+                            }
+
+                            if root.active-view == "home" : HomeView {
+                                mood-labels: root.mood-labels;
+                                active-mood: root.active-mood;
+                                content-state: root.content-state;
+                                error-message: root.error-message;
+                                now-id: root.now-id;
+                                mixes-page: root.mixes-page;
+                                mixes-total-pages: root.mixes-total-pages;
+                                mixes-col-1: root.mixes-col-1;
+                                mixes-col-2: root.mixes-col-2;
+                                mixes-col-3: root.mixes-col-3;
+                                listen-page: root.listen-page;
+                                listen-total-pages: root.listen-total-pages;
+                                listen-again-cards: root.listen-again-cards;
+                                select-mood(m) => { root.select-mood(m); }
+                                retry-load => { root.retry-load(); }
+                                refresh-view => { root.refresh-view(); }
+                                play-all-mixes => { root.play-all-mixes(); }
+                                mixes-prev-page => { root.mixes-prev-page(); }
+                                mixes-next-page => { root.mixes-next-page(); }
+                                listen-prev-page => { root.listen-prev-page(); }
+                                listen-next-page => { root.listen-next-page(); }
+                                play-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
+                                }
+                                toggle-like-track(id) => { root.toggle-like-track(id); }
+                                hover-track(id) => { root.hover-track(id); }
+                                open-shelf-card(id) => { root.open-shelf-card(id); }
+                            }
+
+                            if root.active-view == "explore" : VerticalLayout {
+                                spacing: 16px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Explore";
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                }
+
+                                if root.content-state != "ready" : StateBanner {
+                                    state: root.content-state;
+                                    cat-kind: "search";
+                                    title: "No Explore items loaded";
+                                    message: root.content-state == "error"
+                                        ? root.error-message
+                                        : "Loading New Releases and Charts from YouTube Music...";
+                                    action-label: root.content-state == "loading" ? "" : "Retry";
+                                    action-clicked => { root.retry-load(); }
+                                }
+
+                                if root.content-state == "ready" && root.explore-cards.length > 0 : VerticalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "New albums, singles, and mixes";
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        color: Theme.text-primary;
+                                    }
+                                    Flickable {
+                                        height: 200px;
+                                        content-height: 200px;
+                                        content-width: exp-row.preferred-width;
+                                        exp-row := HorizontalLayout {
+                                            spacing: 14px;
+                                            alignment: start;
+                                            for card in root.explore-cards : SquareShelfCard {
+                                                item: card;
+                                                clicked(id) => { root.open-shelf-card(id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.active-view == "search" : VerticalLayout {
+                                spacing: 16px;
+                                alignment: start;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: root.submitted-query == ""
+                                            ? "Search"
+                                            : "Results for \"" + root.submitted-query + "\"";
+                                        font-size: 22px;
+                                        font-weight: 700;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.submitted-query != "" : PillButton {
+                                        text: "Clear";
+                                        clicked => { root.clear-search(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    for flt in ["Songs", "Albums", "Artists", "Playlists"] : MoodChip {
+                                        text: flt;
+                                        active: root.search-filter == flt;
+                                        clicked => { root.set-search-filter(flt); }
+                                    }
+                                }
+
+                                if root.content-state == "loading" || root.content-state == "error" : StateBanner {
+                                    state: root.content-state;
+                                    cat-kind: "search";
+                                    title: "Search";
+                                    message: root.content-state == "error"
+                                        ? root.error-message
+                                        : "Searching YouTube Music...";
+                                    action-label: root.content-state == "error" ? "Retry" : "";
+                                    action-clicked => { root.retry-load(); }
+                                }
+
+                                if root.content-state != "loading" && root.content-state != "error" && root.search-results.length == 0 && root.search-cards.length == 0 : StateBanner {
+                                    state: "empty";
+                                    cat-kind: "search";
+                                    title: root.submitted-query == "" ? "Type a query above and press Enter" : "No results";
+                                    message: root.submitted-query == ""
+                                        ? "Search YouTube Music directly in Rust without spawning yt-dlp."
+                                        : "No matching items were returned for this query and filter.";
+                                    action-label: root.submitted-query != "" ? "Clear Search" : "";
+                                    action-clicked => { root.clear-search(); }
+                                }
+
+                                if root.search-results.length > 0 : VerticalLayout {
+                                    spacing: 8px;
+                                    for item in root.search-results : TrackGridRow {
+                                        item: item;
+                                        active: root.now-id == item.id;
+                                        play-clicked(id) => {
+                                            root-fs.focus();
+                                            root.play-track(id);
+                                        }
+                                        like-clicked(id) => { root.toggle-like-track(id); }
+                                        hovered(id) => { root.hover-track(id); }
+                                    }
+                                }
+
+                                if root.search-cards.length > 0 : Flickable {
+                                    height: 200px;
+                                    content-height: 200px;
+                                    content-width: scards-row.preferred-width;
+                                    scards-row := HorizontalLayout {
+                                        spacing: 14px;
+                                        alignment: start;
+                                        for card in root.search-cards : SquareShelfCard {
+                                            item: card;
+                                            clicked(id) => { root.open-shelf-card(id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.active-view == "library" : VerticalLayout {
+                                spacing: 16px;
+                                alignment: start;
+                                Text {
+                                    text: "Library";
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                }
+                                StateBanner {
+                                    state: "empty";
+                                    cat-kind: "box";
+                                    title: "Connect account to view Library";
+                                    message: "Liked Music and personal playlists use local cookies.txt or browser cookie import in Phase 3 (never asks for your Google password).";
+                                    action-label: "Open Settings";
+                                    action-clicked => { root.navigate("settings"); }
+                                }
+                            }
+
+                            if root.active-view == "downloads" : VerticalLayout {
+                                spacing: 16px;
+                                alignment: start;
+                                Text {
+                                    text: "Downloads";
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                }
+                                StateBanner {
+                                    state: "empty";
+                                    cat-kind: "box";
+                                    title: "No offline downloads yet";
+                                    message: "Background offline downloads (.m4a / .opus with embedded cover art) will be added in Phase 3.";
+                                }
+                            }
+
+                            if root.active-view == "settings" : SettingsView {
+                                yt-dlp-path <=> root.yt-dlp-path;
+                                cookies-from-browser <=> root.cookies-from-browser;
+                                cookies-file <=> root.cookies-file;
+                                settings-saved-note: root.settings-saved-note;
+                                preview-placeholders: root.preview-placeholders;
+                                toggle-dark-mode => { root.toggle-dark-mode(); }
+                                toggle-glass-mode => { root.toggle-glass-mode(); }
+                                save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
+                                select-cookie-browser(b) => { root.select-cookie-browser(b); }
+                                save-cookies(b, f) => { root.save-cookies(b, f); }
+                                toggle-preview-placeholders => { root.toggle-preview-placeholders(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.right-drawer != "" : RightDrawer {
+                active-drawer <=> root.right-drawer;
+                now-id: root.now-id;
+                queue-items: root.queue-items;
+                lyric-lines: root.lyric-lines;
+                lyrics-status: root.lyrics-status;
+                active-lyric-index: root.active-lyric-index;
+                close-drawer => { root.toggle-drawer(""); }
+                open-lyrics-stage => {
+                    root.right-drawer = "";
+                    root.navigate("lyrics");
+                }
+                play-track(id) => {
+                    root-fs.focus();
+                    root.play-track(id);
+                }
+                toggle-like-track(id) => { root.toggle-like-track(id); }
+                hover-track(id) => { root.hover-track(id); }
+                remove-queue-item(id) => { root.remove-queue-item(id); }
+                clear-upcoming-queue => { root.clear-upcoming-queue(); }
+                select-lyric-line(id) => { root.select-lyric-line(id); }
+            }
+        }
+
+        BottomPlayerBar {
+            now-id: root.now-id;
+            now-title: root.now-title;
+            now-subtitle: root.now-subtitle;
+            now-cover: root.now-cover;
+            now-has-cover: root.now-has-cover;
+            now-liked: root.now-liked;
+            is-playing: root.is-playing;
+            is-buffering: root.is-buffering;
+            has-queue: root.has-queue;
+            shuffle-on: root.shuffle-on;
+            repeat-mode: root.repeat-mode;
+            progress-ratio: root.progress-ratio;
+            elapsed-label: root.elapsed-label;
+            duration-label: root.duration-label;
+            volume-ratio: root.volume-ratio;
+            muted: root.muted;
+            right-drawer: root.right-drawer;
+            active-view: root.active-view;
+            seek-to(r) => { root.seek-to(r); }
+            toggle-like-now => { root.toggle-like-now(); }
+            toggle-shuffle => { root.toggle-shuffle(); }
+            prev-track => { root.prev-track(); }
+            toggle-play-pause => {
+                root-fs.focus();
+                root.toggle-play-pause();
+            }
+            next-track => { root.next-track(); }
+            cycle-repeat => { root.cycle-repeat(); }
+            toggle-mute => { root.toggle-mute(); }
+            set-volume(r) => { root.set-volume(r); }
+            toggle-drawer(name) => { root.toggle-drawer(name); }
+            toggle-lyrics-stage => {
+                root-fs.focus();
+                root.toggle-lyrics-stage();
+            }
+        }
+        }
+    }
+}

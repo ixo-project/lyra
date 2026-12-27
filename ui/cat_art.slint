@@ -1,0 +1,72 @@
+import { Theme } from "theme.slint";
+
+// Physical-pixel Lanczos3-scaled cat illustration handles populated once at startup
+// from compact embedded PNGs in ui/assets/ (~52 KB total RAM at 1x, ~200 KB at 2x).
+export global CatAssets {
+    in-out property <image> mascot;
+    in-out property <image> sleeping;
+    in-out property <image> vibing;
+    in-out property <image> empty-box;
+    in-out property <image> error-yarn;
+}
+
+/// Brand mascot icon: cute cat wearing headphones for the Sidebar header.
+export component CatHeadphoneLogo inherits Rectangle {
+    in property <length> size: 32px;
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: CatAssets.mascot;
+        image-fit: contain;
+    }
+}
+
+/// Clean circular slider handle for progress and volume bars.
+export component SliderKnob inherits Rectangle {
+    in property <length> size: 12px;
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-pill;
+    background: Theme.play-circle-bg;
+    border-width: 2px;
+    border-color: Theme.bg-bar;
+}
+
+/// Companion cat perched in the Floating Bottom Player Dock:
+/// - Paused/Idle: curled sleeping loaf cat
+/// - Playing/Buffering: happy cat wearing headphones vibing to music
+export component PlayerCatCompanion inherits Rectangle {
+    in property <bool> playing: false;
+    in property <bool> buffering: false;
+
+    width: 40px;
+    height: 40px;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: (root.playing || root.buffering) ? CatAssets.vibing : CatAssets.sleeping;
+        image-fit: contain;
+    }
+}
+
+/// Illustrated cat state graphic for Empty, Loading, Lyrics, and Error StateBanners.
+export component CatStateIllustration inherits Rectangle {
+    in property <bool> is-error: false;
+
+    width: 68px;
+    height: 68px;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.is-error ? CatAssets.error-yarn : CatAssets.empty-box;
+        image-fit: contain;
+    }
+}

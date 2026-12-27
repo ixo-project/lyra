@@ -1,0 +1,558 @@
+import { Theme } from "theme.slint";
+import { ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
+import {
+    TrackItem, ShelfCardItem, IconButton, PillButton, MoodChip, TrackGridRow, SquareShelfCard, StateBanner
+} from "components.slint";
+
+export component HomeView inherits VerticalLayout {
+    in property <[string]> mood-labels: [];
+    in property <string> active-mood: "";
+    in property <string> content-state: "loading";
+    in property <string> error-message: "";
+    in property <string> now-id: "";
+    in property <int> mixes-page: 1;
+    in property <int> mixes-total-pages: 1;
+    in property <[TrackItem]> mixes-col-1: [];
+    in property <[TrackItem]> mixes-col-2: [];
+    in property <[TrackItem]> mixes-col-3: [];
+    in property <int> listen-page: 1;
+    in property <int> listen-total-pages: 1;
+    in property <[ShelfCardItem]> listen-again-cards: [];
+
+    callback select-mood(string);
+    callback retry-load();
+    callback refresh-view();
+    callback play-all-mixes();
+    callback mixes-prev-page();
+    callback mixes-next-page();
+    callback listen-prev-page();
+    callback listen-next-page();
+    callback play-track(string);
+    callback toggle-like-track(string);
+    callback hover-track(string);
+    callback open-shelf-card(string);
+
+    spacing: 22px;
+    alignment: start;
+
+    Flickable {
+        height: 36px;
+        content-height: 36px;
+        content-width: mood-row.preferred-width;
+
+        mood-row := HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            for mood in root.mood-labels : MoodChip {
+                text: mood;
+                active: root.active-mood == mood;
+                clicked => { root.select-mood(mood); }
+            }
+        }
+    }
+
+    if root.content-state != "ready" : StateBanner {
+        state: root.content-state;
+        cat-kind: "box";
+        title: "No Home shelves loaded";
+        message: root.content-state == "error"
+            ? root.error-message
+            : (root.content-state == "loading"
+                ? "Brewing YouTube Music Home shelves..."
+                : "Click Retry to fetch live YouTube Music shelves, or open Settings to enable offline Layout Preview.");
+        action-label: root.content-state == "loading" ? "" : "Retry";
+        action-clicked => { root.retry-load(); }
+    }
+
+    if root.content-state == "ready" : VerticalLayout {
+        spacing: 26px;
+
+        // Shelf 1: Paged 3x4 Song mixes (<= 12 tracks/page)
+        VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: root.active-mood == "" ? "Song mixes" : "Song mixes: " + root.active-mood;
+                        font-size: 20px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Page " + root.mixes-page + " / " + root.mixes-total-pages;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    PillButton {
+                        text: "Play all";
+                        primary: true;
+                        enabled: root.mixes-col-1.length > 0;
+                        clicked => { root.play-all-mixes(); }
+                    }
+
+                    IconButton {
+                        label: "Previous mixes page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.mixes-page > 1;
+                        clicked => { root.mixes-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+
+                    IconButton {
+                        label: "Next mixes page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.mixes-page < root.mixes-total-pages;
+                        clicked => { root.mixes-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            if root.mixes-col-1.length == 0 : StateBanner {
+                state: "empty";
+                cat-kind: "box";
+                title: "No tracks in this selection";
+                message: "Clear the active mood chip or refresh to load tracks.";
+                action-label: root.active-mood != "" ? "Clear Mood" : "Refresh";
+                action-clicked => {
+                    if (root.active-mood != "") {
+                        root.select-mood(root.active-mood);
+                    } else {
+                        root.refresh-view();
+                    }
+                }
+            }
+
+            if root.mixes-col-1.length > 0 : HorizontalLayout {
+                spacing: 14px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.mixes-col-1 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.mixes-col-2 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.mixes-col-3 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+            }
+        }
+
+        // Shelf 2: Listen again (<= 6 square glass cards)
+        if root.listen-again-cards.length > 0 : VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "Listen again";
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    IconButton {
+                        label: "Previous Listen again page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.listen-page > 1;
+                        clicked => { root.listen-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+
+                    IconButton {
+                        label: "Next Listen again page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.listen-page < root.listen-total-pages;
+                        clicked => { root.listen-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            Flickable {
+                height: 200px;
+                content-height: 200px;
+                content-width: listen-row.preferred-width;
+
+                listen-row := HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    for card in root.listen-again-cards : SquareShelfCard {
+                        item: card;
+                        clicked(id) => { root.open-shelf-card(id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    in-out property <string> yt-dlp-path: "yt-dlp";
+    in-out property <string> cookies-from-browser: "";
+    in-out property <string> cookies-file: "";
+    in property <string> settings-saved-note: "";
+    in property <bool> preview-placeholders: false;
+
+    callback toggle-dark-mode();
+    callback toggle-glass-mode();
+    callback save-yt-dlp-path(string);
+    callback select-cookie-browser(string);
+    callback save-cookies(string, string);
+    callback toggle-preview-placeholders();
+
+    spacing: 16px;
+    alignment: start;
+
+    Text {
+        text: "Settings";
+        font-size: 22px;
+        font-weight: 700;
+        color: Theme.text-primary;
+    }
+
+    // Espresso Mocha Dark / Oat-Milk Latte Light toggle
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        HorizontalLayout {
+            padding: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Cafe Theme";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: Theme.dark-mode
+                        ? "Dark Espresso Mocha theme active (WCAG AA contrast verified)."
+                        : "Light Oat-Milk Latte theme active (WCAG AA contrast verified).";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: Theme.dark-mode ? "Switch to Latte" : "Switch to Mocha";
+                    clicked => { root.toggle-dark-mode(); }
+                }
+            }
+        }
+    }
+
+    // Frosted Glass Window Transparency toggle (0 MB extra RAM via compositor blur)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        HorizontalLayout {
+            padding: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Frosted Glass Transparency";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: Theme.glass-mode
+                        ? "Translucent ARGB window active (compositor blurs wallpaper at 0 MB app RAM)."
+                        : "Opaque solid surfaces active (best for non-composited window managers).";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: Theme.glass-mode ? "Switch to Solid" : "Enable Glass";
+                    primary: Theme.glass-mode;
+                    clicked => { root.toggle-glass-mode(); }
+                }
+            }
+        }
+    }
+
+    // yt-dlp binary path
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text {
+                text: "yt-dlp binary path";
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "Used only for audio stream URL resolution (cached 4 hours) and offline downloads.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-canvas;
+                    border-width: ytdlp-input.has-focus ? 2px : 1px;
+                    border-color: ytdlp-input.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        ytdlp-input := TextInput {
+                            text <=> root.yt-dlp-path;
+                            font-size: 13px;
+                            color: Theme.text-primary;
+                            single-line: true;
+                            vertical-alignment: center;
+                            accepted => { root.save-yt-dlp-path(root.yt-dlp-path); }
+                        }
+                    }
+                }
+
+                PillButton {
+                    text: "Save Path";
+                    clicked => { root.save-yt-dlp-path(root.yt-dlp-path); }
+                }
+            }
+
+            if root.settings-saved-note != "" : Text {
+                text: root.settings-saved-note;
+                font-size: 12px;
+                color: Theme.text-muted;
+            }
+        }
+    }
+
+    // YouTube Cookies (Bot-Check Fix & Account Auth via yt-dlp)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text {
+                text: "YouTube Cookies (Bot-Check Fix)";
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "Optional local browser cookies or Netscape cookies.txt for yt-dlp when YouTube asks for bot verification. Never asks for your Google password.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            Flickable {
+                height: 36px;
+                content-height: 36px;
+                content-width: browser-row.preferred-width;
+
+                browser-row := HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    for browser in ["None", "firefox", "brave", "chromium", "chrome", "zen"] : MoodChip {
+                        text: browser;
+                        active: (browser == "None" && root.cookies-from-browser == "")
+                            || root.cookies-from-browser == browser;
+                        clicked => {
+                            root.select-cookie-browser(browser == "None" ? "" : browser);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: "Browser or profile (e.g. firefox, brave, chromium)";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-muted;
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-canvas;
+                border-width: browser-input.has-focus ? 2px : 1px;
+                border-color: browser-input.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    browser-input := TextInput {
+                        text <=> root.cookies-from-browser;
+                        font-size: 13px;
+                        color: Theme.text-primary;
+                        single-line: true;
+                        vertical-alignment: center;
+                        accepted => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
+                    }
+                }
+            }
+
+            Text {
+                text: "Or Netscape cookies.txt file path (takes priority if set)";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-muted;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-canvas;
+                    border-width: cfile-input.has-focus ? 2px : 1px;
+                    border-color: cfile-input.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        cfile-input := TextInput {
+                            text <=> root.cookies-file;
+                            font-size: 13px;
+                            color: Theme.text-primary;
+                            single-line: true;
+                            vertical-alignment: center;
+                            accepted => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
+                        }
+                    }
+                }
+
+                PillButton {
+                    text: "Save Cookies";
+                    primary: true;
+                    clicked => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
+                }
+            }
+        }
+    }
+
+    // Offline placeholder layout preview toggle
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        HorizontalLayout {
+            padding: 16px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Offline Layout Preview (Placeholder Data)";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "Test shelves, queue, and lyrics with clearly marked placeholder rows when offline.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: root.preview-placeholders ? "Disable Preview" : "Enable Preview";
+                    primary: root.preview-placeholders;
+                    clicked => { root.toggle-preview-placeholders(); }
+                }
+            }
+        }
+    }
+}

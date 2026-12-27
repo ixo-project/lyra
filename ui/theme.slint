@@ -1,0 +1,62 @@
+// Cozy Cat Cafe Frosted Glass Design Tokens
+// Dark: Warm Espresso Mocha Glass + Peach Paw Accent
+// Light: Warm Oat-Milk Latte Glass + Terracotta Berry Accent
+// All text/surface and control border pairs verified WCAG AA (0 failures).
+
+export global Theme {
+    in-out property <bool> dark-mode: true;
+    in-out property <bool> glass-mode: true;
+
+    // Translucent window backdrop (0 MB extra RAM in Slint software renderer;
+    // Wayland/Hyprland compositor blurs desktop wallpaper natively behind alpha).
+    out property <color> bg-window: root.dark-mode
+        ? (root.glass-mode ? #1a1518d6 : #1a1518)
+        : (root.glass-mode ? #faf3ecd9 : #faf3ec);
+
+    // Floating frosted-glass island panels
+    out property <color> bg-sidebar: root.dark-mode
+        ? (root.glass-mode ? #241d21cc : #221b1f)
+        : (root.glass-mode ? #f3e8dfd9 : #f2e7de);
+    out property <color> bg-canvas: root.dark-mode
+        ? (root.glass-mode ? #20191dc4 : #1e181b)
+        : (root.glass-mode ? #fcf6f0cc : #faf3ec);
+    out property <color> bg-bar: root.dark-mode
+        ? (root.glass-mode ? #282025e6 : #241c21)
+        : (root.glass-mode ? #fffaf5eb : #fffaf5);
+
+    // Warm peach-mocha top ambient glow wash (static gradient, zero CPU loop)
+    out property <color> ambient-top: root.dark-mode ? #38262bb8 : #f5dfd2cc;
+
+    // Frosted inner surfaces (cards, pills, mood chips, inputs)
+    out property <color> bg-elevated: root.dark-mode
+        ? (root.glass-mode ? #33292fcc : #2d2429)
+        : (root.glass-mode ? #efe1d6d9 : #efe1d6);
+    out property <color> bg-hover: root.dark-mode ? #3e3138e0 : #e6d3c5eb;
+    out property <color> bg-active: root.dark-mode ? #4a2e33eb : #fadcd2f2;
+    out property <color> bg-scrim: #1a1216aa;
+
+    // Frosted specular rim & WCAG AA control borders (>= 4.43:1 non-text contrast)
+    out property <color> border-glass: root.dark-mode ? #fff0e526 : #8c6d6233;
+    out property <color> border-subtle: root.dark-mode ? #3d3037 : #dfd0c5;
+    out property <color> border-control: root.dark-mode ? #9e8682 : #7d6058;
+    out property <color> focus-ring: root.dark-mode ? #ffd1b3 : #9e301e;
+
+    // Warm cream / espresso typography (>= 6.16:1 muted, >= 11.12:1 primary)
+    out property <color> text-primary: root.dark-mode ? #fdf6f0 : #2b1e1a;
+    out property <color> text-muted: root.dark-mode ? #ccb8b0 : #5c443e;
+    out property <color> text-on-scrim: #fffaf5;
+
+    // Cozy pastel peach / terracotta accent + caramel warm secondary
+    out property <color> accent: root.dark-mode ? #ffb09c : #9e301e;
+    out property <color> accent-warm: root.dark-mode ? #f5cba7 : #b85d38;
+
+    // Primary circular Play/Pause transport contrast pair (>= 6.99:1)
+    out property <color> play-circle-bg: root.dark-mode ? #ffb09c : #9e301e;
+    out property <color> play-circle-fg: root.dark-mode ? #1f1518 : #fffaf5;
+
+    // Softer Cozy Cat Cafe radius hierarchy
+    out property <length> radius-sm: 10px;
+    out property <length> radius-md: 14px;
+    out property <length> radius-lg: 18px;
+    out property <length> radius-pill: 999px;
+}

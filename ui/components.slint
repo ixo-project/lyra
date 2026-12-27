@@ -1,0 +1,614 @@
+import { Theme } from "theme.slint";
+import { HeartIcon, MusicNoteIcon, PlayIcon, PauseIcon } from "icons.slint";
+import { CatAssets, CatStateIllustration } from "cat_art.slint";
+
+/// Shared playback flag so every track row can show Pause for the active track.
+export global PlaybackState {
+    in-out property <bool> is-playing: false;
+}
+
+export struct TrackItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    duration: string,
+    liked: bool,
+    is-placeholder: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct ShelfCardItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    is-placeholder: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct PlaylistNavItem {
+    id: string,
+    title: string,
+    subtitle: string,
+}
+
+export struct LyricLineItem {
+    id: int,
+    time-label: string,
+    text: string,
+    active: bool,
+    is-past: bool,
+    distance: int,
+    is-instrumental: bool,
+    seekable: bool,
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <length> size: 34px;
+    in property <bool> circular: true;
+    in property <bool> bordered: false;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.circular ? Theme.radius-pill : Theme.radius-sm;
+    background: !root.enabled
+        ? transparent
+        : (root.active
+            ? Theme.bg-active
+            : (ta.has-hover ? Theme.bg-hover : (root.bordered ? Theme.bg-elevated : transparent)));
+    border-width: fs.has-focus ? 2px : (root.bordered || root.active ? 1px : 0px);
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.active ? Theme.accent : (root.bordered ? Theme.border-control : transparent));
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+export component PillButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 32px;
+    min-width: 72px;
+    border-radius: Theme.radius-pill;
+    background: !root.enabled
+        ? Theme.bg-elevated
+        : (root.primary
+            ? (ta.has-hover ? Theme.bg-active : Theme.bg-elevated)
+            : (ta.has-hover ? Theme.bg-hover : Theme.bg-elevated));
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.primary ? Theme.accent : Theme.border-control);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    accessible-role: button;
+    accessible-label: root.text;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.primary ? Theme.accent : Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MoodChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-pill;
+    background: root.active
+        ? Theme.bg-active
+        : (ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.active ? Theme.accent : Theme.border-glass);
+
+    accessible-role: button;
+    accessible-label: root.text;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 6px;
+        alignment: center;
+
+        if root.active : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: Theme.radius-pill;
+                background: Theme.accent;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.accent : Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SidebarNavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: Theme.radius-md;
+    background: root.active
+        ? Theme.bg-active
+        : (ta.has-hover ? Theme.bg-hover : transparent);
+    border-width: fs.has-focus ? 2px : (root.active ? 1px : 0px);
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.active ? Theme.border-glass : transparent);
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    if root.active : Rectangle {
+        x: 2px;
+        y: 10px;
+        width: 3px;
+        height: parent.height - 20px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: root.collapsed ? 0px : 14px;
+        padding-right: root.collapsed ? 0px : 12px;
+        spacing: 12px;
+        alignment: root.collapsed ? center : start;
+
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+
+        if !root.collapsed : Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.text-primary : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component TrackGridRow inherits Rectangle {
+    in property <TrackItem> item;
+    in property <bool> active: false;
+    callback play-clicked(string);
+    callback like-clicked(string);
+    callback hovered(string);
+
+    height: 64px;
+    border-radius: Theme.radius-md;
+    background: root.active
+        ? Theme.bg-active
+        : (row-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    border-width: row-fs.has-focus ? 2px : 1px;
+    border-color: row-fs.has-focus
+        ? Theme.focus-ring
+        : (root.active ? Theme.accent : Theme.border-glass);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+
+            accessible-role: button;
+            accessible-label: "Play " + root.item.title;
+
+            row-fs := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.play-clicked(root.item.id);
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            row-ta := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => {
+                    if (self.has-hover && root.item.id != "") {
+                        root.hovered(root.item.id);
+                    }
+                }
+                clicked => {
+                    root.play-clicked(root.item.id);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                // 48x48 softly rounded cover slot (decoded max 96x96)
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: root.active ? Theme.accent : Theme.border-glass;
+                        clip: true;
+
+                        if root.item.has-cover : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.item.cover;
+                            image-fit: cover;
+                        }
+
+                        if !root.item.has-cover : HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                MusicNoteIcon {
+                                    tint: root.active ? Theme.accent : Theme.text-muted;
+                                    icon-size: 20px;
+                                }
+                            }
+                        }
+
+                        if row-ta.has-hover || root.active : Rectangle {
+                            background: Theme.bg-scrim;
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    if root.active && PlaybackState.is-playing : PauseIcon {
+                                        tint: Theme.text-on-scrim;
+                                        icon-size: 16px;
+                                    }
+                                    if !(root.active && PlaybackState.is-playing) : PlayIcon {
+                                        tint: Theme.text-on-scrim;
+                                        icon-size: 16px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+
+                    Text {
+                        text: root.item.title;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: root.active ? Theme.accent : Theme.text-primary;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.item.subtitle;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        // Cat companion on the active track: vibing while playing, napping while paused
+        if root.active : VerticalLayout {
+            alignment: center;
+            Image {
+                width: 40px;
+                height: 40px;
+                source: PlaybackState.is-playing ? CatAssets.vibing : CatAssets.sleeping;
+                image-fit: contain;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: root.item.liked ? "Unlike track" : "Like track";
+                size: 30px;
+                active: root.item.liked;
+                clicked => { root.like-clicked(root.item.id); }
+
+                HeartIcon {
+                    tint: root.item.liked ? Theme.accent : Theme.text-muted;
+                    filled: root.item.liked;
+                    icon-size: 15px;
+                }
+            }
+        }
+    }
+}
+
+export component SquareShelfCard inherits Rectangle {
+    in property <ShelfCardItem> item;
+    callback clicked(string);
+
+    width: 144px;
+    height: 192px;
+    border-radius: Theme.radius-md;
+    background: ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (ta.has-hover ? Theme.accent : Theme.border-glass);
+
+    accessible-role: button;
+    accessible-label: "Open " + root.item.title;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked(root.item.id);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.clicked(root.item.id);
+        }
+    }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 128px;
+            height: 128px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-canvas;
+            border-width: 1px;
+            border-color: Theme.border-glass;
+            clip: true;
+
+            if root.item.has-cover : Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.cover;
+                image-fit: cover;
+            }
+
+            if !root.item.has-cover : HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    MusicNoteIcon {
+                        tint: Theme.text-muted;
+                        icon-size: 28px;
+                    }
+                }
+            }
+
+            if ta.has-hover : Rectangle {
+                background: Theme.bg-scrim;
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 38px;
+                            height: 38px;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.play-circle-bg;
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    PlayIcon {
+                                        tint: Theme.play-circle-fg;
+                                        icon-size: 18px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.subtitle;
+                font-size: 11px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component StateBanner inherits Rectangle {
+    in property <string> state: "empty"; // "empty" | "loading" | "error"
+    in property <string> cat-kind: "box"; // "box" | "lyrics" | "search" | "yarn"
+    in property <string> title: "";
+    in property <string> message: "";
+    in property <string> action-label: "";
+    callback action-clicked();
+
+    border-radius: Theme.radius-md;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: root.state == "error" ? Theme.accent : Theme.border-glass;
+
+    HorizontalLayout {
+        padding: 18px;
+        spacing: 16px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            CatStateIllustration {
+                is-error: root.state == "error";
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: center;
+
+            Text {
+                text: root.state == "loading"
+                    ? "Loading..."
+                    : (root.state == "error" ? "Something got tangled" : root.title);
+                font-size: 15px;
+                font-weight: 700;
+                color: root.state == "error" ? Theme.accent : Theme.text-primary;
+            }
+
+            if root.message != "" : Text {
+                text: root.message;
+                font-size: 13px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            if root.action-label != "" : HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    text: root.action-label;
+                    primary: root.state == "error";
+                    clicked => { root.action-clicked(); }
+                }
+            }
+        }
+    }
+}

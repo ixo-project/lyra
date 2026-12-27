@@ -1,0 +1,434 @@
+import { Theme } from "theme.slint";
+import {
+    HeartIcon, ShuffleIcon, SkipPrevIcon, PlayIcon, PauseIcon, SkipNextIcon,
+    RepeatIcon, VolumeIcon, LyricsIcon, QueueIcon, MusicNoteIcon
+} from "icons.slint";
+import { SliderKnob, PlayerCatCompanion } from "cat_art.slint";
+import { IconButton } from "components.slint";
+
+export component BottomPlayerBar inherits Rectangle {
+    in property <string> now-id: "";
+    in property <string> now-title: "Nothing playing";
+    in property <string> now-subtitle: "Select a track from Home or Search";
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <bool> now-liked: false;
+    in property <bool> is-playing: false;
+    in property <bool> is-buffering: false;
+    in property <bool> has-queue: false;
+    in property <bool> shuffle-on: false;
+    in property <string> repeat-mode: "off";
+    in property <float> progress-ratio: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+    in property <float> volume-ratio: 0.8;
+    in property <bool> muted: false;
+    in property <string> right-drawer: "";
+    in property <string> active-view: "home";
+
+    callback seek-to(float);
+    callback toggle-like-now();
+    callback toggle-shuffle();
+    callback prev-track();
+    callback toggle-play-pause();
+    callback next-track();
+    callback cycle-repeat();
+    callback toggle-mute();
+    callback set-volume(float);
+    callback toggle-drawer(string);
+    callback toggle-lyrics-stage();
+
+    height: 86px;
+    background: Theme.bg-bar;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-glass;
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 6px;
+        padding-bottom: 8px;
+        spacing: 2px;
+
+        // Smooth scrubbable progress bar: drag to preview, release to seek
+        seek-area := Rectangle {
+            height: 16px;
+            background: transparent;
+
+            property <bool> dragging: false;
+            property <float> drag-ratio: 0.0;
+            property <float> shown: self.dragging ? self.drag-ratio : max(0.0, min(1.0, root.progress-ratio));
+
+            Rectangle {
+                x: 0px;
+                y: 6px;
+                width: parent.width;
+                height: 4px;
+                border-radius: Theme.radius-pill;
+                background: Theme.border-subtle;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: 6px;
+                width: parent.width * seek-area.shown;
+                height: 4px;
+                border-radius: Theme.radius-pill;
+                background: Theme.accent;
+                animate width {
+                    duration: seek-area.dragging ? 0ms : 130ms;
+                    easing: linear;
+                }
+            }
+
+            if root.now-id != "" : SliderKnob {
+                size: 12px;
+                x: (parent.width - 12px) * seek-area.shown;
+                y: 2px;
+                animate x {
+                    duration: seek-area.dragging ? 0ms : 130ms;
+                    easing: linear;
+                }
+            }
+
+            seek-ta := TouchArea {
+                enabled: root.now-id != "";
+                mouse-cursor: root.now-id != "" ? pointer : default;
+                pointer-event(event) => {
+                    if (root.now-id != "" && self.width > 0px) {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            seek-area.dragging = true;
+                            seek-area.drag-ratio = max(0.0, min(1.0, self.mouse-x / self.width));
+                        } else if (event.kind == PointerEventKind.up && seek-area.dragging) {
+                            seek-area.drag-ratio = max(0.0, min(1.0, self.mouse-x / self.width));
+                            seek-area.dragging = false;
+                            root.seek-to(seek-area.drag-ratio);
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            seek-area.dragging = false;
+                        }
+                    }
+                }
+                moved => {
+                    if (seek-area.dragging && self.width > 0px) {
+                        seek-area.drag-ratio = max(0.0, min(1.0, self.mouse-x / self.width));
+                    }
+                }
+            }
+        }
+
+        // Main transport row
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 14px;
+
+            // Left: Cover + Title + Buffering/Subtitle + Like
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: root.active-view == "lyrics"
+                            ? Theme.accent
+                            : (cover-ta.has-hover && root.now-id != ""
+                                ? Theme.accent-warm
+                                : (root.now-id != "" ? Theme.accent : Theme.border-glass));
+                        clip: true;
+
+                        accessible-role: button;
+                        accessible-label: "Toggle full-stage lyrics";
+
+                        cover-ta := TouchArea {
+                            enabled: root.now-id != "";
+                            mouse-cursor: root.now-id != "" ? pointer : default;
+                            clicked => {
+                                if (root.now-id != "") {
+                                    root.toggle-lyrics-stage();
+                                }
+                            }
+                        }
+
+                        if root.now-has-cover : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.now-cover;
+                            image-fit: cover;
+                        }
+
+                        if !root.now-has-cover : HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                MusicNoteIcon {
+                                    tint: root.now-id != "" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 20px;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.now-title;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.is-buffering ? "Loading audio stream..." : root.now-subtitle;
+                        font-size: 12px;
+                        font-weight: root.is-buffering ? 600 : 400;
+                        color: root.is-buffering ? Theme.accent : Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: root.now-liked ? "Unlike current track" : "Like current track";
+                        enabled: root.now-id != "";
+                        active: root.now-liked;
+                        size: 32px;
+                        clicked => { root.toggle-like-now(); }
+
+                        HeartIcon {
+                            tint: root.now-liked ? Theme.accent : Theme.text-muted;
+                            filled: root.now-liked;
+                        }
+                    }
+                }
+            }
+
+            // Center: Transport with Cat-Ear Crowned Circular Play/Pause
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Toggle shuffle";
+                        active: root.shuffle-on;
+                        size: 32px;
+                        clicked => { root.toggle-shuffle(); }
+                        ShuffleIcon { tint: root.shuffle-on ? Theme.accent : Theme.text-muted; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Previous track";
+                        enabled: root.has-queue;
+                        size: 34px;
+                        clicked => { root.prev-track(); }
+                        SkipPrevIcon { tint: Theme.text-primary; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        border-radius: Theme.radius-pill;
+                        background: play-ta.has-hover && root.now-id != ""
+                            ? Theme.accent-warm
+                            : Theme.play-circle-bg;
+                        border-width: play-fs.has-focus ? 2px : 0px;
+                        border-color: Theme.focus-ring;
+                        opacity: root.now-id != "" ? 1.0 : 0.45;
+
+                        accessible-role: button;
+                        accessible-label: root.is-playing ? "Pause" : "Play";
+
+                        play-fs := FocusScope {
+                            enabled: root.now-id != "";
+                            key-pressed(event) => {
+                                if (root.now-id != "" && (event.text == Key.Return || event.text == " ")) {
+                                    root.toggle-play-pause();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
+                        play-ta := TouchArea {
+                            enabled: root.now-id != "";
+                            mouse-cursor: root.now-id != "" ? pointer : default;
+                            clicked => {
+                                if (root.now-id != "") {
+                                    root.toggle-play-pause();
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                if root.is-playing : PauseIcon {
+                                    tint: Theme.play-circle-fg;
+                                    icon-size: 18px;
+                                }
+                                if !root.is-playing : PlayIcon {
+                                    tint: Theme.play-circle-fg;
+                                    icon-size: 18px;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Next track";
+                        enabled: root.has-queue;
+                        size: 34px;
+                        clicked => { root.next-track(); }
+                        SkipNextIcon { tint: Theme.text-primary; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Repeat mode: " + root.repeat-mode;
+                        active: root.repeat-mode != "off";
+                        size: 32px;
+                        clicked => { root.cycle-repeat(); }
+
+                        HorizontalLayout {
+                            spacing: 1px;
+                            RepeatIcon { tint: root.repeat-mode != "off" ? Theme.accent : Theme.text-muted; }
+                            if root.repeat-mode == "one" : Text {
+                                text: "1";
+                                font-size: 9px;
+                                font-weight: 700;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right: Companion Cat + Time + Paw Volume + Lyrics & Queue Toggles
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    PlayerCatCompanion {
+                        playing: root.is-playing && !root.is-buffering;
+                        buffering: root.is-buffering;
+                    }
+                }
+
+                Text {
+                    text: root.elapsed-label + " / " + root.duration-label;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: root.muted ? "Unmute" : "Mute";
+                        size: 30px;
+                        clicked => { root.toggle-mute(); }
+                        VolumeIcon {
+                            tint: Theme.text-primary;
+                            muted: root.muted;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 82px;
+                        height: 20px;
+                        background: transparent;
+
+                        Rectangle {
+                            y: 8px;
+                            width: parent.width;
+                            height: 4px;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.border-subtle;
+                        }
+
+                        Rectangle {
+                            y: 8px;
+                            width: parent.width * (root.muted ? 0.0 : max(0.0, min(1.0, root.volume-ratio)));
+                            height: 4px;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.accent;
+                        }
+
+                        SliderKnob {
+                            size: 12px;
+                            x: (parent.width - 12px) * (root.muted ? 0.0 : max(0.0, min(1.0, root.volume-ratio)));
+                            y: 4px;
+                        }
+
+                        vol-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (self.width > 0px) {
+                                    root.set-volume(vol-ta.mouse-x / self.width);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Toggle full-stage lyrics";
+                        size: 32px;
+                        active: root.active-view == "lyrics" || root.right-drawer == "lyrics";
+                        clicked => { root.toggle-lyrics-stage(); }
+                        LyricsIcon {
+                            tint: (root.active-view == "lyrics" || root.right-drawer == "lyrics")
+                                ? Theme.accent
+                                : Theme.text-primary;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Toggle Queue panel";
+                        size: 32px;
+                        active: root.right-drawer == "queue";
+                        clicked => { root.toggle-drawer("queue"); }
+                        QueueIcon { tint: root.right-drawer == "queue" ? Theme.accent : Theme.text-primary; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,156 @@
+import { Theme } from "theme.slint";
+import {
+    ChevronLeftIcon, ChevronRightIcon, RefreshIcon, SearchIcon, CloseIcon, UserIcon
+} from "icons.slint";
+import { IconButton } from "components.slint";
+
+export component TopBar inherits Rectangle {
+    in property <string> active-view: "home";
+    in property <bool> can-go-back: false;
+    in property <bool> can-go-forward: false;
+    in-out property <string> search-query: "";
+
+    callback go-back();
+    callback go-forward();
+    callback refresh-view();
+    callback submit-search(string);
+    callback clear-search();
+    callback open-settings();
+
+    height: 58px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        alignment: space-between;
+
+        // Left group: History controls + Search pill pinned flush-left immediately after Refresh
+        HorizontalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Go back";
+                        enabled: root.can-go-back;
+                        size: 32px;
+                        bordered: true;
+                        clicked => { root.go-back(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Go forward";
+                        enabled: root.can-go-forward;
+                        size: 32px;
+                        bordered: true;
+                        clicked => { root.go-forward(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        label: "Refresh view";
+                        size: 32px;
+                        bordered: true;
+                        clicked => { root.refresh-view(); }
+                        RefreshIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 340px;
+                    height: 38px;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.bg-elevated;
+                    border-width: search-input.has-focus ? 2px : 1px;
+                    border-color: search-input.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            SearchIcon {
+                                tint: Theme.accent;
+                                icon-size: 16px;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+
+                            if root.search-query == "" : Text {
+                                x: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Search songs, albums, artists";
+                                font-size: 13px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            search-input := TextInput {
+                                x: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                text <=> root.search-query;
+                                font-size: 13px;
+                                color: Theme.text-primary;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => { root.submit-search(root.search-query); }
+                            }
+                        }
+
+                        if root.search-query != "" : VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                label: "Clear search";
+                                size: 24px;
+                                clicked => { root.clear-search(); }
+                                CloseIcon {
+                                    tint: Theme.text-muted;
+                                    icon-size: 13px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right item: Account / Settings shortcut pinned flush-right
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: "Account and Settings";
+                size: 36px;
+                bordered: true;
+                active: root.active-view == "settings";
+                clicked => { root.open-settings(); }
+
+                UserIcon {
+                    tint: Theme.text-primary;
+                    icon-size: 16px;
+                }
+            }
+        }
+    }
+}
