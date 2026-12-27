@@ -1,0 +1,26 @@
+[package]
+name = "lyra"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+slint = { version = "1.9", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "5"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "cookies"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+lru = "0.16"
+ringbuf = "0.4"
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "mp3", "ogg", "vorbis", "mkv", "pcm"] }
+cpal = "0.15"
+souvlaki = "0.8"
+
+[build-dependencies]
+slint-build = "1.9"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = true
