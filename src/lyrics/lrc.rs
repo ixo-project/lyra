@@ -5,10 +5,17 @@ const GAP_INSTRUMENTAL_MIN_MS: u64 = 8_000;
 const LINE_TAIL_BEFORE_GAP_MS: u64 = 3_500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricWord {
+    pub start_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricLine {
     pub timestamp_ms: Option<u64>,
     pub text: String,
     pub is_instrumental: bool,
+    pub words: Vec<LyricWord>,
 }
 
 fn parse_timestamp_tag(tag: &str) -> Option<u64> {
@@ -59,11 +66,68 @@ fn apply_offset(ts_ms: u64, offset_ms: i64) -> u64 {
     }
 }
 
-/// Parses standard LRC synced lyrics (`[mm:ss.xx] text`) into sorted `LyricLine`s.
-/// Supports multiple timestamps per line and optional `[offset:...]` tags.
+/// Parses optional Enhanced LRC inline word timestamps (`<mm:ss.xx>word ...`)
+/// returning cleaned plain text alongside per-word start timestamps.
+fn parse_enhanced_words(raw_text: &str, offset_ms: i64) -> (String, Vec<LyricWord>) {
+    if !raw_text.contains('<') {
+        return (raw_text.trim().to_string(), Vec::new());
+    }
+    let mut words: Vec<LyricWord> = Vec::new();
+    let mut clean = String::with_capacity(raw_text.len());
+    let mut rest = raw_text.trim();
+    let mut pending_ts: Option<u64> = None;
+
+    while !rest.is_empty() {
+        if let Some(open_idx) = rest.find('<') {
+            let before = &rest[..open_idx];
+            if !before.is_empty() {
+                clean.push_str(before);
+                if let Some(ts) = pending_ts {
+                    let trimmed = before.trim();
+                    if !trimmed.is_empty() {
+                        words.push(LyricWord {
+                            start_ms: apply_offset(ts, offset_ms),
+                            text: trimmed.to_string(),
+                        });
+                    }
+                }
+            }
+            let after_open = &rest[open_idx + 1..];
+            if let Some(close_idx) = after_open.find('>') {
+                let tag = &after_open[..close_idx];
+                if let Some(ts) = parse_timestamp_tag(tag) {
+                    pending_ts = Some(ts);
+                    rest = &after_open[close_idx + 1..];
+                    continue;
+                }
+            }
+            // Literal '<' (not a valid timestamp tag): keep as plain text.
+            clean.push('<');
+            rest = after_open;
+        } else {
+            clean.push_str(rest);
+            if let Some(ts) = pending_ts {
+                let trimmed = rest.trim();
+                if !trimmed.is_empty() {
+                    words.push(LyricWord {
+                        start_ms: apply_offset(ts, offset_ms),
+                        text: trimmed.to_string(),
+                    });
+                }
+            }
+            break;
+        }
+    }
+
+    let normalized = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    (normalized, words)
+}
+
+/// Parses standard LRC (`[mm:ss.xx] text`) and Enhanced LRC (`[mm:ss.xx]<mm:ss.xx>word`)
+/// into sorted `LyricLine`s. Supports multiple timestamps per line and `[offset:...]`.
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     let mut offset_ms: i64 = 0;
-    let mut entries: Vec<(u64, String)> = Vec::new();
+    let mut entries: Vec<(u64, String, Vec<LyricWord>)> = Vec::new();
 
     for line in raw.lines() {
         let mut rest = line.trim();
@@ -91,21 +155,27 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
             }
         }
 
-        let text = rest.trim();
+        let (text, words) = parse_enhanced_words(rest, offset_ms);
         if timestamps.is_empty() || text.is_empty() {
             continue;
         }
+        let multi = timestamps.len() > 1;
         for ts in timestamps {
-            entries.push((ts, text.to_string()));
+            entries.push((
+                ts,
+                text.clone(),
+                if multi { Vec::new() } else { words.clone() },
+            ));
         }
     }
 
     let mut lines: Vec<LyricLine> = entries
         .into_iter()
-        .map(|(ts, text)| LyricLine {
+        .map(|(ts, text, words)| LyricLine {
             timestamp_ms: Some(apply_offset(ts, offset_ms)),
             text,
             is_instrumental: false,
+            words,
         })
         .collect();
 
@@ -128,6 +198,7 @@ pub fn with_instrumental_gaps(lines: Vec<LyricLine>) -> Vec<LyricLine> {
             timestamp_ms: Some(0),
             text: "...".to_string(),
             is_instrumental: true,
+            words: Vec::new(),
         });
     }
 
@@ -142,6 +213,7 @@ pub fn with_instrumental_gaps(lines: Vec<LyricLine>) -> Vec<LyricLine> {
                 timestamp_ms: Some(a.saturating_add(LINE_TAIL_BEFORE_GAP_MS)),
                 text: "...".to_string(),
                 is_instrumental: true,
+                words: Vec::new(),
             });
         }
     }
@@ -165,9 +237,75 @@ pub fn active_line_index(lines: &[LyricLine], position_ms: u64) -> Option<usize>
     active
 }
 
+/// Computes normalized sing-along progress (`0.0..=1.0`) for `lines[active_idx]`:
+/// uses real Enhanced LRC `<mm:ss.xx>` word timestamps when available, or smooth
+/// duration-interpolated progress for standard line-synced and instrumental entries.
+pub fn active_line_progress(lines: &[LyricLine], active_idx: usize, position_ms: u64) -> f32 {
+    let Some(line) = lines.get(active_idx) else {
+        return 0.0;
+    };
+    let Some(start_ms) = line.timestamp_ms else {
+        return 0.0;
+    };
+    if position_ms <= start_ms {
+        return 0.0;
+    }
+
+    let next_start_ms = lines
+        .get(active_idx + 1)
+        .and_then(|n| n.timestamp_ms)
+        .filter(|&ns| ns > start_ms);
+
+    // Enhanced LRC word-synced progress when word timestamps exist.
+    if !line.words.is_empty() {
+        let total_chars: usize = line.words.iter().map(|w| w.text.chars().count().max(1)).sum();
+        if total_chars > 0 {
+            let mut completed: f32 = 0.0;
+            for (wi, w) in line.words.iter().enumerate() {
+                let w_len = w.text.chars().count().max(1) as f32;
+                let w_end = line
+                    .words
+                    .get(wi + 1)
+                    .map(|nw| nw.start_ms)
+                    .or(next_start_ms)
+                    .unwrap_or_else(|| w.start_ms.saturating_add(650))
+                    .max(w.start_ms.saturating_add(120));
+                if position_ms >= w_end {
+                    completed += w_len;
+                } else if position_ms > w.start_ms {
+                    let frac = (position_ms - w.start_ms) as f32 / (w_end - w.start_ms) as f32;
+                    completed += w_len * frac.clamp(0.0, 1.0);
+                    break;
+                } else {
+                    break;
+                }
+            }
+            return (completed / total_chars as f32).clamp(0.0, 1.0);
+        }
+    }
+
+    let default_dur = if line.is_instrumental { 5_000 } else { 4_000 };
+    let max_vocal_dur = 6_500u64;
+    let span_ms = match next_start_ms {
+        Some(ns) => {
+            let raw = ns.saturating_sub(start_ms).max(400);
+            if line.is_instrumental {
+                raw
+            } else {
+                raw.min(max_vocal_dur)
+            }
+        }
+        None => default_dur,
+    };
+
+    ((position_ms - start_ms) as f32 / span_ms as f32).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LyricLine, active_line_index, parse_lrc, with_instrumental_gaps};
+    use super::{
+        LyricLine, active_line_index, active_line_progress, parse_lrc, with_instrumental_gaps,
+    };
 
     #[test]
     fn parses_timestamps_multiple_tags_and_ignores_metadata() {
@@ -187,24 +325,43 @@ mod tests {
                     timestamp_ms: Some(12_500),
                     text: "All I know is".to_string(),
                     is_instrumental: false,
+                    words: Vec::new(),
                 },
                 LyricLine {
                     timestamp_ms: Some(16_250),
                     text: "We could go anywhere we want".to_string(),
                     is_instrumental: false,
+                    words: Vec::new(),
                 },
                 LyricLine {
                     timestamp_ms: Some(25_000),
                     text: "Final line".to_string(),
                     is_instrumental: false,
+                    words: Vec::new(),
                 },
                 LyricLine {
                     timestamp_ms: Some(62_100),
                     text: "We could go anywhere we want".to_string(),
                     is_instrumental: false,
+                    words: Vec::new(),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parses_enhanced_lrc_word_tags_and_computes_progress() {
+        let sample = "[00:10.00]<00:10.00>Hello <00:11.00>world\n[00:12.00]Next\n";
+        let parsed = parse_lrc(sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].text, "Hello world");
+        assert_eq!(parsed[0].words.len(), 2);
+        assert_eq!(parsed[0].words[0].start_ms, 10_000);
+        assert_eq!(parsed[0].words[1].start_ms, 11_000);
+
+        let mid = active_line_progress(&parsed, 0, 11_000);
+        assert!((mid - 0.5).abs() < 0.05, "expected ~0.5 at word boundary, got {mid}");
+        assert!((active_line_progress(&parsed, 0, 12_000) - 1.0).abs() < 0.01);
     }
 
     #[test]

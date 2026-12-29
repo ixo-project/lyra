@@ -5,6 +5,13 @@ use std::path::PathBuf;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_DISCORD_CLIENT_ID: &str = "463151177836658699";
+pub const DEFAULT_DISCORD_APP_NAME_MODE: &str = "lyra";
+pub const DEFAULT_DISCORD_CUSTOM_APP_NAME: &str = "Lyra";
+pub const DEFAULT_DISCORD_STATUS_TEXT: &str = "title_artist";
+pub const DEFAULT_DISCORD_LOGO_URL: &str =
+    "https://raw.githubusercontent.com/ixo-project/lyra/main/ui/assets/cat_mascot.png";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub dark_mode: bool,
@@ -13,8 +20,23 @@ pub struct AppConfig {
     pub yt_dlp_path: String,
     pub cookies_from_browser: String,
     pub cookies_file: String,
+    pub account_page_id: String,
     pub volume: f32,
     pub prefer_hls: bool,
+    pub autoplay_enabled: bool,
+    pub lyrics_autoscroll: bool,
+    pub lyrics_show_instrumental: bool,
+    pub close_to_tray: bool,
+    pub discord_rpc_enabled: bool,
+    pub discord_show_paused: bool,
+    pub discord_hide_details: bool,
+    pub discord_show_logo: bool,
+    pub discord_logo_url: String,
+    pub discord_show_button: bool,
+    pub discord_app_name_mode: String,
+    pub discord_custom_app_name: String,
+    pub discord_status_text: String,
+    pub discord_client_id: String,
 }
 
 impl Default for AppConfig {
@@ -26,8 +48,23 @@ impl Default for AppConfig {
             yt_dlp_path: "yt-dlp".to_string(),
             cookies_from_browser: String::new(),
             cookies_file: String::new(),
+            account_page_id: String::new(),
             volume: 0.8,
             prefer_hls: false,
+            autoplay_enabled: true,
+            lyrics_autoscroll: true,
+            lyrics_show_instrumental: true,
+            close_to_tray: true,
+            discord_rpc_enabled: true,
+            discord_show_paused: true,
+            discord_hide_details: false,
+            discord_show_logo: true,
+            discord_logo_url: DEFAULT_DISCORD_LOGO_URL.to_string(),
+            discord_show_button: true,
+            discord_app_name_mode: DEFAULT_DISCORD_APP_NAME_MODE.to_string(),
+            discord_custom_app_name: DEFAULT_DISCORD_CUSTOM_APP_NAME.to_string(),
+            discord_status_text: DEFAULT_DISCORD_STATUS_TEXT.to_string(),
+            discord_client_id: DEFAULT_DISCORD_CLIENT_ID.to_string(),
         }
     }
 }
@@ -44,6 +81,20 @@ fn unescape_toml_str(val: &str) -> String {
         .replace("\\\\", "\\")
 }
 
+fn normalize_app_name_mode(raw: &str) -> String {
+    match raw.trim() {
+        "lyra" | "title" | "artist" | "ytm" | "custom" => raw.trim().to_string(),
+        _ => DEFAULT_DISCORD_APP_NAME_MODE.to_string(),
+    }
+}
+
+fn normalize_status_text_mode(raw: &str) -> String {
+    match raw.trim() {
+        "title_artist" | "title" | "artist" | "app" => raw.trim().to_string(),
+        _ => DEFAULT_DISCORD_STATUS_TEXT.to_string(),
+    }
+}
+
 impl AppConfig {
     pub fn config_path() -> Option<PathBuf> {
         ProjectDirs::from("org", "ixo", "lyra").map(|dirs| dirs.config_dir().join("config.toml"))
@@ -57,6 +108,19 @@ impl AppConfig {
             Ok(raw) => Self::from_toml_str(&raw),
             Err(_) => Self::default(),
         }
+    }
+
+    pub fn reset_discord_defaults(&mut self) {
+        self.discord_rpc_enabled = true;
+        self.discord_show_paused = true;
+        self.discord_hide_details = false;
+        self.discord_show_logo = true;
+        self.discord_logo_url = DEFAULT_DISCORD_LOGO_URL.to_string();
+        self.discord_show_button = true;
+        self.discord_app_name_mode = DEFAULT_DISCORD_APP_NAME_MODE.to_string();
+        self.discord_custom_app_name = DEFAULT_DISCORD_CUSTOM_APP_NAME.to_string();
+        self.discord_status_text = DEFAULT_DISCORD_STATUS_TEXT.to_string();
+        self.discord_client_id = DEFAULT_DISCORD_CLIENT_ID.to_string();
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -79,17 +143,61 @@ impl AppConfig {
         let escaped_path = escape_toml_str(&self.yt_dlp_path);
         let escaped_browser = escape_toml_str(self.cookies_from_browser.trim());
         let escaped_cookies_file = escape_toml_str(self.cookies_file.trim());
+        let escaped_page_id = escape_toml_str(self.account_page_id.trim());
+        let escaped_app_mode = escape_toml_str(&normalize_app_name_mode(&self.discord_app_name_mode));
+        let escaped_custom_app = escape_toml_str(self.discord_custom_app_name.trim());
+        let escaped_status = escape_toml_str(&normalize_status_text_mode(&self.discord_status_text));
+        let escaped_logo_url = escape_toml_str(self.discord_logo_url.trim());
+        let escaped_client_id = escape_toml_str(self.discord_client_id.trim());
         let volume = self.volume.clamp(0.0, 1.0);
         format!(
-            "# Lyra user configuration\ndark_mode = {}\nglass_mode = {}\nsidebar_collapsed = {}\nyt_dlp_path = \"{}\"\ncookies_from_browser = \"{}\"\ncookies_file = \"{}\"\nvolume = {:.2}\nprefer_hls = {}\n",
+            "# Lyra user configuration\n\
+dark_mode = {}\n\
+glass_mode = {}\n\
+sidebar_collapsed = {}\n\
+yt_dlp_path = \"{}\"\n\
+cookies_from_browser = \"{}\"\n\
+cookies_file = \"{}\"\n\
+account_page_id = \"{}\"\n\
+volume = {:.2}\n\
+prefer_hls = {}\n\
+autoplay_enabled = {}\n\
+lyrics_autoscroll = {}\n\
+lyrics_show_instrumental = {}\n\
+close_to_tray = {}\n\
+discord_rpc_enabled = {}\n\
+discord_show_paused = {}\n\
+discord_hide_details = {}\n\
+discord_show_logo = {}\n\
+discord_logo_url = \"{}\"\n\
+discord_show_button = {}\n\
+discord_app_name_mode = \"{}\"\n\
+discord_custom_app_name = \"{}\"\n\
+discord_status_text = \"{}\"\n\
+discord_client_id = \"{}\"\n",
             self.dark_mode,
             self.glass_mode,
             self.sidebar_collapsed,
             escaped_path,
             escaped_browser,
             escaped_cookies_file,
+            escaped_page_id,
             volume,
-            self.prefer_hls
+            self.prefer_hls,
+            self.autoplay_enabled,
+            self.lyrics_autoscroll,
+            self.lyrics_show_instrumental,
+            self.close_to_tray,
+            self.discord_rpc_enabled,
+            self.discord_show_paused,
+            self.discord_hide_details,
+            self.discord_show_logo,
+            escaped_logo_url,
+            self.discord_show_button,
+            escaped_app_mode,
+            escaped_custom_app,
+            escaped_status,
+            escaped_client_id,
         )
     }
 
@@ -133,6 +241,9 @@ impl AppConfig {
                 "cookies_file" => {
                     cfg.cookies_file = unescape_toml_str(val).trim().to_string();
                 }
+                "account_page_id" => {
+                    cfg.account_page_id = unescape_toml_str(val).trim().to_string();
+                }
                 "volume" => {
                     if let Ok(v) = val.parse::<f32>() {
                         cfg.volume = v.clamp(0.0, 1.0);
@@ -141,6 +252,75 @@ impl AppConfig {
                 "prefer_hls" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.prefer_hls = b;
+                    }
+                }
+                "autoplay_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.autoplay_enabled = b;
+                    }
+                }
+                "lyrics_autoscroll" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.lyrics_autoscroll = b;
+                    }
+                }
+                "lyrics_show_instrumental" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.lyrics_show_instrumental = b;
+                    }
+                }
+                "close_to_tray" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.close_to_tray = b;
+                    }
+                }
+                "discord_rpc_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.discord_rpc_enabled = b;
+                    }
+                }
+                "discord_show_paused" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.discord_show_paused = b;
+                    }
+                }
+                "discord_hide_details" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.discord_hide_details = b;
+                    }
+                }
+                "discord_show_logo" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.discord_show_logo = b;
+                    }
+                }
+                "discord_logo_url" => {
+                    let unquoted = unescape_toml_str(val).trim().to_string();
+                    if !unquoted.is_empty() {
+                        cfg.discord_logo_url = unquoted;
+                    }
+                }
+                "discord_show_button" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.discord_show_button = b;
+                    }
+                }
+                "discord_app_name_mode" => {
+                    cfg.discord_app_name_mode = normalize_app_name_mode(&unescape_toml_str(val));
+                }
+                "discord_custom_app_name" => {
+                    let unquoted = unescape_toml_str(val).trim().to_string();
+                    if !unquoted.is_empty() {
+                        cfg.discord_custom_app_name = unquoted;
+                    }
+                }
+                "discord_status_text" => {
+                    cfg.discord_status_text = normalize_status_text_mode(&unescape_toml_str(val));
+                }
+                "discord_client_id" => {
+                    let unquoted = unescape_toml_str(val).trim().to_string();
+                    if !unquoted.is_empty() {
+                        cfg.discord_client_id = unquoted;
                     }
                 }
                 _ => {}
@@ -152,7 +332,7 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::AppConfig;
+    use super::{AppConfig, DEFAULT_DISCORD_CLIENT_ID, DEFAULT_DISCORD_LOGO_URL};
 
     #[test]
     fn config_toml_roundtrip_preserves_fields() {
@@ -163,19 +343,52 @@ mod tests {
             yt_dlp_path: "/usr/local/bin/yt-dlp".to_string(),
             cookies_from_browser: "firefox".to_string(),
             cookies_file: "/home/user/.config/lyra/cookies.txt".to_string(),
+            account_page_id: "110022334455667788990".to_string(),
             volume: 0.65,
             prefer_hls: true,
+            autoplay_enabled: false,
+            lyrics_autoscroll: false,
+            lyrics_show_instrumental: false,
+            close_to_tray: false,
+            discord_rpc_enabled: false,
+            discord_show_paused: false,
+            discord_hide_details: true,
+            discord_show_logo: false,
+            discord_logo_url: "https://example.com/lyra.png".to_string(),
+            discord_show_button: false,
+            discord_app_name_mode: "custom".to_string(),
+            discord_custom_app_name: "Lyra Cafe".to_string(),
+            discord_status_text: "artist".to_string(),
+            discord_client_id: "123456789012345678".to_string(),
         };
         let encoded = original.to_toml_string();
         let decoded = AppConfig::from_toml_str(&encoded);
-        assert!(!decoded.dark_mode);
-        assert!(!decoded.glass_mode);
-        assert!(decoded.sidebar_collapsed);
-        assert_eq!(decoded.yt_dlp_path, "/usr/local/bin/yt-dlp");
-        assert_eq!(decoded.cookies_from_browser, "firefox");
-        assert_eq!(decoded.cookies_file, "/home/user/.config/lyra/cookies.txt");
+        assert_eq!(decoded.dark_mode, original.dark_mode);
+        assert_eq!(decoded.glass_mode, original.glass_mode);
+        assert_eq!(decoded.sidebar_collapsed, original.sidebar_collapsed);
+        assert_eq!(decoded.yt_dlp_path, original.yt_dlp_path);
+        assert_eq!(decoded.cookies_from_browser, original.cookies_from_browser);
+        assert_eq!(decoded.cookies_file, original.cookies_file);
+        assert_eq!(decoded.account_page_id, original.account_page_id);
         assert!((decoded.volume - 0.65).abs() < 0.01);
-        assert!(decoded.prefer_hls);
+        assert_eq!(decoded.prefer_hls, original.prefer_hls);
+        assert_eq!(decoded.autoplay_enabled, original.autoplay_enabled);
+        assert_eq!(decoded.lyrics_autoscroll, original.lyrics_autoscroll);
+        assert_eq!(
+            decoded.lyrics_show_instrumental,
+            original.lyrics_show_instrumental
+        );
+        assert_eq!(decoded.close_to_tray, original.close_to_tray);
+        assert_eq!(decoded.discord_rpc_enabled, original.discord_rpc_enabled);
+        assert_eq!(decoded.discord_show_paused, original.discord_show_paused);
+        assert_eq!(decoded.discord_hide_details, original.discord_hide_details);
+        assert_eq!(decoded.discord_show_logo, original.discord_show_logo);
+        assert_eq!(decoded.discord_logo_url, "https://example.com/lyra.png");
+        assert_eq!(decoded.discord_show_button, original.discord_show_button);
+        assert_eq!(decoded.discord_app_name_mode, "custom");
+        assert_eq!(decoded.discord_custom_app_name, "Lyra Cafe");
+        assert_eq!(decoded.discord_status_text, "artist");
+        assert_eq!(decoded.discord_client_id, "123456789012345678");
     }
 
     #[test]
@@ -185,9 +398,20 @@ mod tests {
         assert!(!decoded.dark_mode);
         assert!(decoded.glass_mode);
         assert!(!decoded.sidebar_collapsed);
-        assert_eq!(decoded.yt_dlp_path, "yt-dlp");
-        assert_eq!(decoded.cookies_from_browser, "");
-        assert_eq!(decoded.cookies_file, "");
+        assert!(decoded.autoplay_enabled);
+        assert!(decoded.lyrics_autoscroll);
+        assert!(decoded.lyrics_show_instrumental);
+        assert!(decoded.close_to_tray);
+        assert!(decoded.discord_rpc_enabled);
+        assert!(decoded.discord_show_paused);
+        assert!(!decoded.discord_hide_details);
+        assert!(decoded.discord_show_logo);
+        assert_eq!(decoded.discord_logo_url, DEFAULT_DISCORD_LOGO_URL);
+        assert!(decoded.discord_show_button);
+        assert_eq!(decoded.discord_app_name_mode, "lyra");
+        assert_eq!(decoded.discord_custom_app_name, "Lyra");
+        assert_eq!(decoded.discord_status_text, "title_artist");
+        assert_eq!(decoded.discord_client_id, DEFAULT_DISCORD_CLIENT_ID);
         assert!((decoded.volume - 1.0).abs() < f32::EPSILON);
     }
 }

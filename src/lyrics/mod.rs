@@ -10,7 +10,8 @@ use serde::Deserialize;
 
 use crate::innertube::{InnertubeClient, InnertubeLyrics, Track};
 pub use lrc::{
-    LYRIC_TIMING_LEAD_MS, LyricLine, active_line_index, parse_lrc, with_instrumental_gaps,
+    LYRIC_TIMING_LEAD_MS, LyricLine, active_line_index, active_line_progress, parse_lrc,
+    with_instrumental_gaps,
 };
 use normalize::{
     DURATION_TOLERANCE_SECS, duration_delta, duration_matches, normalize_artist, normalize_title,
@@ -18,7 +19,7 @@ use normalize::{
 
 const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";
 const LRCLIB_USER_AGENT: &str = "lyra/0.1.0 (https://github.com/ixo-project/lyra)";
-const LYRICS_CACHE_CAP: usize = 16;
+const LYRICS_CACHE_CAP: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LyricsState {
@@ -199,6 +200,7 @@ impl LyricsFetcher {
                             timestamp_ms: Some(t.start_ms),
                             text: t.text,
                             is_instrumental: false,
+                            words: Vec::new(),
                         })
                         .collect();
                     return LyricsState::Synced {

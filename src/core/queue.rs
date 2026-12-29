@@ -24,6 +24,14 @@ impl RepeatMode {
         }
     }
 
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim() {
+            "all" => Self::All,
+            "one" => Self::One,
+            _ => Self::Off,
+        }
+    }
+
     pub fn cycle(self) -> Self {
         match self {
             Self::Off => Self::All,
@@ -75,6 +83,10 @@ impl PlaybackQueue {
         self.current_idx.and_then(|i| self.items.get(i))
     }
 
+    pub fn current_index(&self) -> Option<usize> {
+        self.current_idx
+    }
+
     pub fn is_shuffle(&self) -> bool {
         self.shuffle
     }
@@ -117,6 +129,30 @@ impl PlaybackQueue {
         self.items = vec![track.clone()];
         self.original_order = vec![track];
         self.current_idx = Some(0);
+    }
+
+    /// Restores a previously persisted playback queue, index, shuffle, and repeat mode
+    /// without re-shuffling the saved order.
+    pub fn restore_session(
+        &mut self,
+        tracks: Vec<Track>,
+        current_idx: usize,
+        shuffle: bool,
+        repeat: RepeatMode,
+    ) -> Option<Track> {
+        if tracks.is_empty() {
+            self.clear_all();
+            return None;
+        }
+        let idx = current_idx.min(tracks.len() - 1);
+        let chosen = tracks[idx].clone();
+        self.original_order = tracks.clone();
+        self.items = tracks;
+        self.current_idx = Some(idx);
+        self.shuffle = shuffle;
+        self.repeat = repeat;
+        self.record_recent(&chosen.video_id);
+        Some(chosen)
     }
 
     /// Replaces the queue with a full list (e.g. album, playlist, or Play All).
@@ -340,6 +376,7 @@ mod tests {
             album: None,
             duration_secs: Some(180),
             thumbnail_url: None,
+            is_video: false,
         }
     }
 

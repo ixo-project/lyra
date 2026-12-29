@@ -1,9 +1,12 @@
 mod audio;
+mod auth;
 mod core;
+mod downloader;
 mod innertube;
 mod integrations;
 mod lyrics;
 mod resolver;
+mod transfer;
 mod ui;
 
 use std::time::Duration;
@@ -18,6 +21,7 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(TOKIO_WORKER_THREADS)
         .max_blocking_threads(TOKIO_MAX_BLOCKING_THREADS)
+        .thread_stack_size(1024 * 1024)
         .thread_keep_alive(Duration::from_secs(5))
         .enable_all()
         .build()
