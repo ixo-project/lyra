@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lyra
+GenericName=YouTube Music Player
+Comment=Ultra-lightweight desktop YouTube Music client
+Exec=lyra
+Icon=lyra
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=youtube;music;streaming;audio;player;lyrics;
+StartupNotify=true
+StartupWMClass=lyra

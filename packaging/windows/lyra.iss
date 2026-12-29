@@ -1,0 +1,69 @@
+; Lyra Windows Installer (Inno Setup 6)
+;
+; Designed for zero-friction first install AND 100% silent in-place auto-updates
+; (no UAC prompt, no Next/Next/Next wizard):
+;   lyra-setup-x86_64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\..\target\release"
+#endif
+#ifndef OutputDir
+  #define OutputDir "..\..\dist"
+#endif
+
+[Setup]
+AppId={{8D6B4F39-7E12-4A43-B44D-5F31C6D91F80}
+AppName=Lyra
+AppVersion={#MyAppVersion}
+AppVerName=Lyra {#MyAppVersion}
+AppPublisher=ixo-project
+AppPublisherURL=https://github.com/ixo-project/lyra
+AppSupportURL=https://github.com/ixo-project/lyra/issues
+AppUpdatesURL=https://github.com/ixo-project/lyra/releases
+DefaultDirName={autopf}\Lyra
+DefaultGroupName=Lyra
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutputDir}
+OutputBaseFilename=lyra-setup-x86_64
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DirExistsWarning=no
+UsePreviousAppDir=yes
+UsePreviousGroup=yes
+UsePreviousTasks=yes
+CloseApplications=force
+RestartApplications=yes
+UninstallDisplayIcon={app}\lyra.exe
+UninstallDisplayName=Lyra
+#ifdef AppIconFile
+SetupIconFile={#AppIconFile}
+#endif
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#SourceDir}\lyra.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "{#SourceDir}\lyra-login.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+
+[Icons]
+Name: "{autoprograms}\Lyra"; Filename: "{app}\lyra.exe"
+Name: "{autodesktop}\Lyra"; Filename: "{app}\lyra.exe"; Tasks: desktopicon
+
+[Run]
+; Interactive install: offer Launch Lyra checkbox on finish page.
+Filename: "{app}\lyra.exe"; Description: "{cm:LaunchProgram,Lyra}"; Flags: nowait postinstall skipifsilent
+; Silent auto-update: relaunch Lyra automatically without showing any wizard.
+Filename: "{app}\lyra.exe"; Flags: nowait postinstall skipifnotsilent

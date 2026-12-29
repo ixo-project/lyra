@@ -1,0 +1,250 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Linux (tar.gz, deb, rpm, AppImage)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            pkg-config \
+            rpm \
+            file \
+            fuse
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --workspace --release
+
+      - name: Verify main lyra links zero GTK or WebKit
+        run: |
+          if ldd target/release/lyra | grep -Ei "webkit|gtk"; then
+            echo "Unexpected GTK/WebKit dependency in main lyra binary" >&2
+            exit 1
+          fi
+
+      - name: Build portable tar.gz
+        run: |
+          mkdir -p dist/lyra-linux-x86_64
+          cp target/release/lyra target/release/lyra-login dist/lyra-linux-x86_64/
+          cp packaging/linux/lyra.desktop packaging/linux/install.sh packaging/linux/uninstall.sh dist/lyra-linux-x86_64/
+          cp ui/assets/cat_mascot.png dist/lyra-linux-x86_64/lyra.png
+          chmod +x dist/lyra-linux-x86_64/install.sh dist/lyra-linux-x86_64/uninstall.sh
+          tar -C dist -czf "dist/lyra-${{ steps.ver.outputs.version }}-linux-x86_64.tar.gz" lyra-linux-x86_64
+          rm -rf dist/lyra-linux-x86_64
+
+      - name: Build Debian/Ubuntu .deb
+        run: bash packaging/linux/build-deb.sh "${{ steps.ver.outputs.version }}" amd64
+
+      - name: Build Fedora/openSUSE .rpm
+        run: |
+          mkdir -p "${HOME}/rpmbuild/SOURCES" "${HOME}/rpmbuild/SPECS" "${HOME}/rpmbuild/RPMS"
+          cp target/release/lyra target/release/lyra-login "${HOME}/rpmbuild/SOURCES/"
+          cp packaging/linux/lyra.desktop "${HOME}/rpmbuild/SOURCES/"
+          cp ui/assets/cat_mascot.png "${HOME}/rpmbuild/SOURCES/lyra.png"
+          rpmbuild -bb --define "_version ${{ steps.ver.outputs.version }}" packaging/linux/rpm/lyra.spec
+          cp "${HOME}"/rpmbuild/RPMS/x86_64/lyra-*.rpm dist/
+
+      - name: Build AppImage
+        run: |
+          curl -fSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool \
+            bash packaging/linux/build-appimage.sh "${{ steps.ver.outputs.version }}" x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  build-windows:
+    name: Windows (Silent Inno Setup exe + portable zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $version = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --workspace --release
+
+      - name: Generate Windows .ico from cat_mascot.png
+        shell: pwsh
+        run: |
+          python -c "from PIL import Image; img = Image.open('ui/assets/cat_mascot.png'); img.save('dist_lyra.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])" 2>$null
+          if (!(Test-Path "dist_lyra.ico")) {
+            Write-Host "Pillow unavailable; building installer without custom .ico"
+          }
+
+      - name: Build silent-update-ready Inno Setup installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $argsList = @(
+            "/DMyAppVersion=${{ steps.ver.outputs.version }}",
+            "/DSourceDir=$PWD\target\release",
+            "/DOutputDir=$PWD\dist"
+          )
+          if (Test-Path "$PWD\dist_lyra.ico") {
+            $argsList += "/DAppIconFile=$PWD\dist_lyra.ico"
+          }
+          $argsList += "packaging\windows\lyra.iss"
+          & $iscc @argsList
+
+      - name: Build portable zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Force `
+            -Path target\release\lyra.exe,target\release\lyra-login.exe `
+            -DestinationPath "dist\lyra-${{ steps.ver.outputs.version }}-windows-x86_64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  build-macos:
+    name: macOS (${{ matrix.arch }} dmg)
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --target ${{ matrix.target }}
+
+      - name: Build macOS .dmg
+        run: |
+          bash packaging/macos/build-dmg.sh \
+            "${{ steps.ver.outputs.version }}" \
+            "${{ matrix.arch }}" \
+            "target/${{ matrix.target }}/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release & Auto-Updater Manifest
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and latest.json (auto-updater manifest)
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          VER="${{ steps.ver.outputs.version }}"
+          BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          cat > artifacts/latest.json <<EOF
+          {
+            "version": "${VER}",
+            "tag": "${TAG}",
+            "release_url": "https://github.com/${{ github.repository }}/releases/tag/${TAG}",
+            "platforms": {
+              "windows-x86_64": {
+                "installer_url": "${BASE}/lyra-setup-x86_64.exe",
+                "silent_args": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS", "/SP-"],
+                "portable_url": "${BASE}/lyra-${VER}-windows-x86_64.zip"
+              },
+              "linux-x86_64": {
+                "appimage_url": "${BASE}/lyra-${VER}-x86_64.AppImage",
+                "deb_url": "${BASE}/lyra_${VER}_amd64.deb",
+                "tarball_url": "${BASE}/lyra-${VER}-linux-x86_64.tar.gz"
+              },
+              "macos-arm64": {
+                "dmg_url": "${BASE}/lyra-${VER}-macos-arm64.dmg"
+              },
+              "macos-x86_64": {
+                "dmg_url": "${BASE}/lyra-${VER}-macos-x86_64.dmg"
+              }
+            }
+          }
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Lyra ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: artifacts/*
