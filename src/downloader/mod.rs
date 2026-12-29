@@ -324,11 +324,11 @@ impl DownloadManager {
 }
 
 async fn check_ffmpeg_installed() -> Result<(), String> {
-    match Command::new("ffmpeg")
-        .arg("-version")
-        .kill_on_drop(true)
-        .output()
-        .await
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-version").kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    match cmd.output().await
     {
         Ok(out) if out.status.success() => Ok(()),
         Ok(_) => Err("ffmpeg not found. Needed for saving offline metadata & cover art.".to_string()),
@@ -380,9 +380,11 @@ async fn run_offline_download(
         &watch_url,
     ]);
 
-    let output = Command::new(&cfg.yt_dlp_path)
-        .args(&args)
-        .kill_on_drop(true)
+    let mut cmd = Command::new(&cfg.yt_dlp_path);
+    cmd.args(&args).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let output = cmd
         .output()
         .await
         .map_err(|err| {

@@ -610,21 +610,24 @@ pub async fn load_auth_cookies(
         precreate_private_file(&cache_path)?;
         let cache_str = cache_path.to_string_lossy().to_string();
 
-        let output = Command::new(yt_dlp)
-            .args([
-                "--ignore-config",
-                "--no-warnings",
-                "--cookies-from-browser",
-                browser,
-                "--cookies",
-                &cache_str,
-                "--skip-download",
-                "--flat-playlist",
-                "--playlist-items",
-                "0",
-                YOUTUBE_MUSIC_ORIGIN,
-            ])
-            .kill_on_drop(true)
+        let mut cmd = Command::new(yt_dlp);
+        cmd.args([
+            "--ignore-config",
+            "--no-warnings",
+            "--cookies-from-browser",
+            browser,
+            "--cookies",
+            &cache_str,
+            "--skip-download",
+            "--flat-playlist",
+            "--playlist-items",
+            "0",
+            YOUTUBE_MUSIC_ORIGIN,
+        ])
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let output = cmd
             .output()
             .await
             .map_err(|err| {

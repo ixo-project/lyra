@@ -381,9 +381,11 @@ async fn spawn_yt_dlp(
 ) -> Result<ResolvedStream, ResolverError> {
     let args = build_yt_dlp_args(cfg, watch_url, check_formats);
 
-    let output = Command::new(&cfg.yt_dlp_path)
-        .args(&args)
-        .kill_on_drop(true)
+    let mut cmd = Command::new(&cfg.yt_dlp_path);
+    cmd.args(&args).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let output = cmd
         .output()
         .await
         .map_err(|err| {

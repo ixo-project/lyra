@@ -31,14 +31,21 @@ pub struct MediaControlsBridge {
 }
 
 impl MediaControlsBridge {
-    pub fn try_new<F>(on_action: F) -> Option<Self>
+    pub fn try_new<F>(hwnd: Option<*mut std::ffi::c_void>, on_action: F) -> Option<Self>
     where
         F: Fn(MediaAction) + Send + 'static,
     {
+        // On Windows, `souvlaki::MediaControls::new` panics with `.expect(...)` if `hwnd` is
+        // `None`, so bail out cleanly whenever a valid Win32 HWND is not available.
+        #[cfg(target_os = "windows")]
+        if hwnd.is_none() {
+            return None;
+        }
+
         let config = PlatformConfig {
             dbus_name: "lyra",
             display_name: "Lyra",
-            hwnd: None,
+            hwnd,
         };
         let mut controls = match MediaControls::new(config) {
             Ok(c) => c,

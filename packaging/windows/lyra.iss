@@ -13,6 +13,9 @@
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
 #endif
+#ifndef AppIconFile
+  #define AppIconFile "lyra.ico"
+#endif
 
 [Setup]
 AppId={{8D6B4F39-7E12-4A43-B44D-5F31C6D91F80}
@@ -59,8 +62,8 @@ Source: "{#SourceDir}\lyra.exe"; DestDir: "{app}"; Flags: ignoreversion restartr
 Source: "{#SourceDir}\lyra-login.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 
 [Icons]
-Name: "{autoprograms}\Lyra"; Filename: "{app}\lyra.exe"
-Name: "{autodesktop}\Lyra"; Filename: "{app}\lyra.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Lyra"; Filename: "{app}\lyra.exe"; IconFilename: "{app}\lyra.exe"
+Name: "{autodesktop}\Lyra"; Filename: "{app}\lyra.exe"; IconFilename: "{app}\lyra.exe"; Tasks: desktopicon
 
 [Run]
 ; Interactive install: offer Launch Lyra checkbox on finish page.

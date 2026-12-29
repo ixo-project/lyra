@@ -125,34 +125,17 @@ jobs:
       - name: Build release binaries
         run: cargo build --workspace --release
 
-      - name: Generate Windows .ico from cat_mascot.png
-        shell: pwsh
-        run: |
-          python -m pip install --quiet --disable-pip-version-check pillow 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            python -c "from PIL import Image; img = Image.open('ui/assets/cat_mascot.png'); img.save('dist_lyra.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])" 2>$null
-          }
-          if (!(Test-Path "dist_lyra.ico")) {
-            Write-Host "Pillow unavailable; building installer without custom .ico"
-          }
-          $global:LASTEXITCODE = 0
-          exit 0
-
       - name: Build silent-update-ready Inno Setup installer
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          $argsList = @(
-            "/DMyAppVersion=${{ steps.ver.outputs.version }}",
-            "/DSourceDir=$PWD\target\release",
-            "/DOutputDir=$PWD\dist"
-          )
-          if (Test-Path "$PWD\dist_lyra.ico") {
-            $argsList += "/DAppIconFile=$PWD\dist_lyra.ico"
-          }
-          $argsList += "packaging\windows\lyra.iss"
-          & $iscc @argsList
+          & $iscc `
+            "/DMyAppVersion=${{ steps.ver.outputs.version }}" `
+            "/DSourceDir=$PWD\target\release" `
+            "/DOutputDir=$PWD\dist" `
+            "/DAppIconFile=$PWD\packaging\windows\lyra.ico" `
+            "packaging\windows\lyra.iss"
 
       - name: Build portable zip
         shell: pwsh

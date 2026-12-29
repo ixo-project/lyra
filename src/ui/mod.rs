@@ -384,20 +384,33 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
     let drain_scheduled = Arc::new(AtomicBool::new(false));
 
-    let ui_tx_media = ui_tx.clone();
-    let weak_for_media = app.as_weak();
-    let sched_media = Arc::clone(&drain_scheduled);
-    let media_controls = Rc::new(RefCell::new(MediaControlsBridge::try_new(move |action| {
-        let _ = ui_tx_media.send(UiEvent::MediaControl(action));
-        if !sched_media.swap(true, Ordering::AcqRel) {
-            let weak = weak_for_media.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(app) = weak.upgrade() {
-                    app.invoke_drain_ui_events();
+    #[cfg(not(target_os = "windows"))]
+    let media_controls = {
+        let ui_tx_media = ui_tx.clone();
+        let weak_for_media = app.as_weak();
+        let sched_media = Arc::clone(&drain_scheduled);
+        Rc::new(RefCell::new(MediaControlsBridge::try_new(
+            None,
+            move |action| {
+                let _ = ui_tx_media.send(UiEvent::MediaControl(action));
+                if !sched_media.swap(true, Ordering::AcqRel) {
+                    let weak = weak_for_media.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.invoke_drain_ui_events();
+                        }
+                    });
                 }
-            });
-        }
-    })));
+            },
+        )))
+    };
+
+    #[cfg(target_os = "windows")]
+    let (media_controls, ui_tx_media_win, sched_media_win) = (
+        Rc::new(RefCell::new(None::<MediaControlsBridge>)),
+        ui_tx.clone(),
+        Arc::clone(&drain_scheduled),
+    );
 
     let discord_rpc = Rc::new(RefCell::new(DiscordRpcBridge::new(
         DiscordRpcConfig::from_app_config(&initial_config),
@@ -621,6 +634,48 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     // Use `run_event_loop_until_quit` so hiding the window to the system tray keeps
     // audio, MPRIS, Discord RPC, and the tray alive until the user clicks Quit.
     app.show()?;
+
+    // On Windows, SMTC requires the native Win32 HWND which is only created after `show()`
+    // and the event loop begins running. Attach lazily via a short single-shot timer.
+    #[cfg(target_os = "windows")]
+    {
+        let weak_win = app.as_weak();
+        let media_slot = Rc::clone(&media_controls);
+        let ui_tx_media = ui_tx_media_win;
+        let sched_media = sched_media_win;
+        slint::Timer::single_shot(Duration::from_millis(250), move || {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Some(app) = weak_win.upgrade() else {
+                return;
+            };
+            let hwnd = app
+                .window()
+                .window_handle()
+                .window_handle()
+                .ok()
+                .and_then(|wh| match wh.as_raw() {
+                    RawWindowHandle::Win32(h) => {
+                        Some(h.hwnd.get() as *mut std::ffi::c_void)
+                    }
+                    _ => None,
+                });
+            let weak_for_cb = app.as_weak();
+            if let Some(bridge) = MediaControlsBridge::try_new(hwnd, move |action| {
+                let _ = ui_tx_media.send(UiEvent::MediaControl(action));
+                if !sched_media.swap(true, Ordering::AcqRel) {
+                    let weak = weak_for_cb.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.invoke_drain_ui_events();
+                        }
+                    });
+                }
+            }) {
+                *media_slot.borrow_mut() = Some(bridge);
+            }
+        });
+    }
+
     slint::run_event_loop_until_quit()?;
     SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
     drop(tray_bridge);

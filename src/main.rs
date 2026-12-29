@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
 mod auth;
 mod core;
@@ -31,7 +33,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     core::mem::configure_allocator();
     let runtime = build_runtime()?;
     let config = AppConfig::load();
-    ui::run(runtime.handle(), config)
+    if let Err(err) = ui::run(runtime.handle(), config) {
+        if let Some(dir) = auth::config_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("startup_error.log"), format!("{err}\n"));
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
