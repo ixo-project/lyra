@@ -1,17 +1,24 @@
 import { Theme } from "theme.slint";
 import { CatAssets } from "cat_art.slint";
 import {
-    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem,
+    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem, AccountChannelItem,
+    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
     PillButton, MoodChip, TrackGridRow, SquareShelfCard, StateBanner, PlaybackState
 } from "components.slint";
 import { Sidebar } from "sidebar.slint";
 import { TopBar } from "topbar.slint";
 import { RightDrawer } from "drawer.slint";
 import { BottomPlayerBar } from "player_bar.slint";
-import { HomeView, SettingsView } from "views.slint";
+import { HomeView } from "views.slint";
+import { SettingsModal } from "settings_view.slint";
+import { LibraryView, DownloadsView } from "library_views.slint";
 import { SpicyLyricsStage } from "lyrics_stage.slint";
+import { TransferView } from "transfer_view.slint";
 
-export { TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem }
+export {
+    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem, AccountChannelItem,
+    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem
+}
 
 export component AppWindow inherits Window {
     title: "Lyra";
@@ -48,11 +55,85 @@ export component AppWindow inherits Window {
     in-out property <string> status-notice: "";
     in-out property <bool> preview-placeholders: false;
 
-    // Settings state
+    // Settings Modal, Auth, Tray & Discord RPC state
+    in-out property <bool> settings-open: false;
+    in-out property <string> settings-tab: "discord";
+    in-out property <string> settings-search: "";
+    in property <[bool]> settings-tab-vis: [true, true, true, true, true, true, true, true, true, true, true];
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
     in-out property <string> cookies-file: "";
     in property <string> settings-saved-note: "";
+    in property <bool> is-authenticated: false;
+    in property <bool> google-login-busy: false;
+    in property <string> auth-status-note: "";
+    in property <string> account-name: "";
+    in property <string> account-handle: "";
+    in property <string> account-email: "";
+    in property <image> account-avatar;
+    in property <bool> has-account-avatar: false;
+    in property <[AccountChannelItem]> account-channels: [];
+
+    // Spotify Account & Full-Stage Playlist Transfer state
+    in property <bool> spotify-signed-in: false;
+    in property <bool> spotify-login-busy: false;
+    in property <string> spotify-account-name: "";
+    in property <[SpotifyPlaylistItem]> spotify-playlists: [];
+    in property <int> spotify-pl-page: 1;
+    in property <int> spotify-pl-total-pages: 1;
+    in property <string> selected-spotify-id: "";
+    in property <string> transfer-badge: "";
+    in property <float> transfer-progress-ratio: 0.0;
+    in-out property <string> transfer-input: "";
+    in-out property <string> transfer-playlist-name: "";
+    in property <string> transfer-destination: "playlist";
+    in property <string> transfer-status: "idle";
+    in property <string> transfer-message: "";
+    in property <string> transfer-current-song: "";
+    in property <int> transfer-done: 0;
+    in property <int> transfer-total: 0;
+    in property <string> transfer-filter: "all";
+    in property <int> transfer-matched-count: 0;
+    in property <int> transfer-review-count: 0;
+    in property <int> transfer-not-found-count: 0;
+    in property <int> transfer-duplicate-count: 0;
+    in property <int> transfer-included-count: 0;
+    in property <int> transfer-unreviewed-count: 0;
+    in property <int> transfer-page: 1;
+    in property <int> transfer-total-pages: 1;
+    in property <[TransferRowItem]> transfer-rows: [];
+    in property <string> created-playlist-id: "";
+    in property <int> inspect-row-index: -1;
+    in property <string> inspect-tab: "review";
+    in property <int> inspect-list-page: 1;
+    in property <int> inspect-list-total-pages: 1;
+    in property <[TransferRowItem]> inspect-master-rows: [];
+    in property <string> inspect-source-title: "";
+    in property <string> inspect-source-artist: "";
+    in property <string> inspect-source-duration: "";
+    in property <image> inspect-source-cover;
+    in property <bool> inspect-has-source-cover: false;
+    in property <string> inspect-reason: "";
+    in property <string> inspect-counter-label: "";
+    in property <bool> inspect-using-current-pick: true;
+    in-out property <string> inspect-custom-query: "";
+    in property <bool> inspect-searching: false;
+    in property <[TransferCandidateItem]> inspect-candidates: [];
+    in-out property <bool> autoplay-enabled: true;
+    in-out property <bool> prefer-hls: false;
+    in-out property <bool> lyrics-autoscroll: true;
+    in-out property <bool> lyrics-show-instrumental: true;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> discord-rpc-enabled: true;
+    in-out property <bool> discord-show-paused: true;
+    in-out property <bool> discord-hide-details: false;
+    in-out property <bool> discord-show-logo: true;
+    in-out property <string> discord-logo-url: "";
+    in-out property <bool> discord-show-button: true;
+    in-out property <string> discord-app-name-mode: "lyra";
+    in-out property <string> discord-custom-app-name: "Lyra";
+    in-out property <string> discord-status-text: "title_artist";
+    in-out property <string> discord-client-id: "";
 
     // Paged shelves (<= 12 mixes + <= 6 square cards + 1 cover + <= 5 playlists <= 24 < 32 LRU)
     in property <int> mixes-page: 1;
@@ -65,14 +146,41 @@ export component AppWindow inherits Window {
     in property <[ShelfCardItem]> listen-again-cards: [];
     in property <[ShelfCardItem]> explore-cards: [];
 
+    // Library & Offline Downloads state (bounded pagination < 32 LRU)
+    in property <string> library-state: "empty";
+    in property <string> library-error: "";
+    in property <int> library-page: 1;
+    in property <int> library-total-pages: 1;
+    in property <[TrackItem]> library-col-1: [];
+    in property <[TrackItem]> library-col-2: [];
+    in property <[TrackItem]> library-col-3: [];
+    in property <int> library-pl-page: 1;
+    in property <int> library-pl-total-pages: 1;
+    in property <[ShelfCardItem]> library-playlists: [];
+    in property <int> history-page: 1;
+    in property <int> history-total-pages: 1;
+    in property <[TrackItem]> history-col-1: [];
+    in property <[TrackItem]> history-col-2: [];
+    in property <[TrackItem]> history-col-3: [];
+    in property <[TrackItem]> download-items: [];
+    in property <int> downloads-page: 1;
+    in property <int> downloads-total-pages: 1;
+    in property <string> downloads-summary: "";
+    in property <string> download-status: "";
+
     // Search, Queue, Lyrics, and Sidebar Playlists
     in property <[TrackItem]> search-results: [];
     in property <[ShelfCardItem]> search-cards: [];
     in property <[TrackItem]> queue-items: [];
+    in property <int> queue-page: 1;
+    in property <int> queue-total-pages: 1;
+    in property <int> queue-total-count: 0;
     in property <[LyricLineItem]> lyric-lines: [];
     in property <string> lyrics-status: "empty";
     in property <string> lyrics-source: "";
     in property <color> lyrics-ambient-color: transparent;
+    in property <image> lyrics-backdrop;
+    in property <bool> lyrics-has-backdrop: false;
     in property <int> active-lyric-index: -1;
     in property <bool> has-queue: false;
     in property <[PlaylistNavItem]> sidebar-playlists: [];
@@ -81,11 +189,14 @@ export component AppWindow inherits Window {
     in property <string> now-id: "";
     in property <string> now-title: "Nothing playing";
     in property <string> now-subtitle: "Select a track from Home or Search";
+    in property <string> now-artist: "";
+    in property <string> now-album: "";
     in property <image> now-cover;
     in property <bool> now-has-cover: false;
     in property <image> now-cover-large;
     in property <bool> now-has-cover-large: false;
     in property <bool> now-liked: false;
+    in property <bool> now-downloaded: false;
     in-out property <bool> is-playing <=> PlaybackState.is-playing;
     in property <bool> is-buffering: false;
     in property <bool> shuffle-on: false;
@@ -109,18 +220,85 @@ export component AppWindow inherits Window {
     callback toggle-preview-placeholders();
     callback retry-load();
     callback dismiss-notice();
+    callback open-settings-modal(string);
+    callback close-settings-modal();
+    callback filter-settings(string);
     callback toggle-dark-mode();
     callback toggle-glass-mode();
+    callback toggle-autoplay();
+    callback toggle-prefer-hls();
+    callback toggle-lyrics-autoscroll();
+    callback toggle-lyrics-instrumental();
+    callback toggle-close-to-tray();
     callback save-yt-dlp-path(string);
+    callback start-google-login();
+    callback sign-out-account();
+    callback select-account-channel(string);
     callback select-cookie-browser(string);
     callback save-cookies(string, string);
+    callback refresh-auth();
+    callback start-spotify-login();
+    callback connect-spotify-sp-dc(string);
+    callback sign-out-spotify();
+    callback refresh-spotify-library();
+    callback select-spotify-playlist(string);
+    callback spotify-pl-prev-page();
+    callback spotify-pl-next-page();
+    callback open-transfer-studio(string);
+    callback start-playlist-transfer(string);
+    callback cancel-playlist-transfer();
+    callback clear-playlist-transfer();
+    callback set-transfer-filter(string);
+    callback set-transfer-destination(string);
+    callback transfer-prev-page();
+    callback transfer-next-page();
+    callback toggle-transfer-row(int);
+    callback preview-transfer-track(string);
+    callback open-transfer-inspector(int);
+    callback start-doubtful-review();
+    callback close-transfer-inspector();
+    callback set-inspect-tab(string);
+    callback inspect-list-prev-page();
+    callback inspect-list-next-page();
+    callback select-inspect-candidate(int);
+    callback search-inspect-custom(string);
+    callback confirm-inspect-row();
+    callback skip-inspect-row();
+    callback keep-rest-doubtful();
+    callback commit-playlist-transfer(string, string);
+    callback open-created-playlist(string);
+    callback export-liked-csv();
+    callback toggle-discord-rpc();
+    callback toggle-discord-show-paused();
+    callback toggle-discord-hide-details();
+    callback toggle-discord-show-logo();
+    callback toggle-discord-show-button();
+    callback set-discord-app-name-mode(string);
+    callback save-discord-custom-app-name(string);
+    callback set-discord-status-text(string);
+    callback save-discord-logo-url(string);
+    callback save-discord-client-id(string);
+    callback reset-discord-settings();
     callback mixes-prev-page();
     callback mixes-next-page();
     callback play-all-mixes();
     callback listen-prev-page();
     callback listen-next-page();
+    callback play-all-liked();
+    callback library-prev-page();
+    callback library-next-page();
+    callback library-pl-prev-page();
+    callback library-pl-next-page();
+    callback history-prev-page();
+    callback history-next-page();
+    callback play-all-downloads();
+    callback downloads-prev-page();
+    callback downloads-next-page();
     callback play-track(string);
     callback toggle-like-track(string);
+    callback download-track(string);
+    callback download-now();
+    callback remove-download(string);
     callback hover-track(string);
     callback open-shelf-card(string);
     callback toggle-play-pause();
@@ -130,6 +308,7 @@ export component AppWindow inherits Window {
     callback cycle-repeat();
     callback seek-to(float);
     callback seek-by-secs(int);
+    callback preview-volume(float);
     callback set-volume(float);
     callback toggle-mute();
     callback toggle-drawer(string);
@@ -137,18 +316,51 @@ export component AppWindow inherits Window {
     callback toggle-like-now();
     callback remove-queue-item(string);
     callback clear-upcoming-queue();
+    callback queue-prev-page();
+    callback queue-next-page();
     callback select-lyric-line(int);
     callback open-playlist(string);
+    callback drain-ui-events();
+
+    property <length> stage-scroll-y: 0px;
 
     init => {
         root-fs.focus();
+    }
+
+    changed active-view => {
+        root.stage-scroll-y = 0px;
+    }
+    changed submitted-query => {
+        root.stage-scroll-y = 0px;
+    }
+    changed transfer-status => {
+        root.stage-scroll-y = 0px;
+    }
+    changed transfer-page => {
+        root.stage-scroll-y = 0px;
+    }
+    changed inspect-row-index => {
+        root.stage-scroll-y = 0px;
     }
 
     // Root keyboard scope wraps the entire UI so unhandled keys (Space, Left/Right, M, Q, L, Esc)
     // bubble up cleanly whenever focus is not inside a TextInput.
     root-fs := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && event.text == ",") {
+                if (root.settings-open) {
+                    root.close-settings-modal();
+                } else {
+                    root.open-settings-modal("");
+                }
+                return accept;
+            }
             if (event.text == Key.Escape) {
+                if (root.settings-open) {
+                    root.close-settings-modal();
+                    return accept;
+                }
                 if (root.right-drawer != "") {
                     root.toggle-drawer("");
                     return accept;
@@ -157,6 +369,9 @@ export component AppWindow inherits Window {
                     root.toggle-lyrics-stage();
                     return accept;
                 }
+            }
+            if (root.settings-open) {
+                return reject;
             }
             if (event.text == " " && root.now-id != "") {
                 root.toggle-play-pause();
@@ -196,10 +411,15 @@ export component AppWindow inherits Window {
 
             Sidebar {
                 active-view: root.active-view;
+                settings-open: root.settings-open;
                 collapsed: root.sidebar-collapsed;
                 playlists: root.sidebar-playlists;
+                transfer-badge: root.transfer-badge;
+                transfer-progress-ratio: root.transfer-progress-ratio;
                 toggle-collapse => { root.toggle-sidebar(); }
                 navigate(v) => { root.navigate(v); }
+                open-settings => { root.open-settings-modal(""); }
+                open-transfer => { root.navigate("transfer"); }
                 open-playlist(id) => { root.open-playlist(id); }
             }
 
@@ -226,6 +446,11 @@ export component AppWindow inherits Window {
 
                     TopBar {
                         active-view: root.active-view;
+                        settings-open: root.settings-open;
+                        is-authenticated: root.is-authenticated;
+                        account-avatar: root.account-avatar;
+                        has-account-avatar: root.has-account-avatar;
+                        account-name: root.account-name;
                         can-go-back: root.can-go-back;
                         can-go-forward: root.can-go-forward;
                         search-query <=> root.search-query;
@@ -237,7 +462,7 @@ export component AppWindow inherits Window {
                             root.submit-search(q);
                         }
                         clear-search => { root.clear-search(); }
-                        open-settings => { root.navigate("settings"); }
+                        open-settings => { root.open-settings-modal("account"); }
                     }
 
                     if root.active-view == "lyrics" : SpicyLyricsStage {
@@ -252,7 +477,10 @@ export component AppWindow inherits Window {
                         lyrics-status: root.lyrics-status;
                         lyrics-source: root.lyrics-source;
                         ambient-color: root.lyrics-ambient-color;
+                        ambient-backdrop: root.lyrics-backdrop;
+                        has-ambient-backdrop: root.lyrics-has-backdrop;
                         active-lyric-index: root.active-lyric-index;
+                        lyrics-autoscroll: root.lyrics-autoscroll;
                         right-drawer: root.right-drawer;
                         select-lyric-line(id) => {
                             root-fs.focus();
@@ -266,16 +494,17 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.active-view != "lyrics" : Flickable {
+                    if root.active-view != "lyrics" : stage-flick := Flickable {
                         vertical-stretch: 1;
+                        content-y <=> root.stage-scroll-y;
                         content-width: self.width;
                         content-height: main-content.preferred-height;
 
                         main-content := VerticalLayout {
-                            padding-left: 22px;
-                            padding-right: 22px;
-                            padding-top: 8px;
-                            padding-bottom: 24px;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-top: 16px;
+                            padding-bottom: 28px;
                             spacing: 20px;
                             alignment: start;
 
@@ -305,10 +534,10 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
 
-                                        if root.active-view != "settings" : PillButton {
+                                        PillButton {
                                             text: "Open Settings";
                                             primary: true;
-                                            clicked => { root.navigate("settings"); }
+                                            clicked => { root.open-settings-modal("account"); }
                                         }
 
                                         PillButton {
@@ -377,6 +606,7 @@ export component AppWindow inherits Window {
                                     root.play-track(id);
                                 }
                                 toggle-like-track(id) => { root.toggle-like-track(id); }
+                                download-track(id) => { root.download-track(id); }
                                 hover-track(id) => { root.hover-track(id); }
                                 open-shelf-card(id) => { root.open-shelf-card(id); }
                             }
@@ -481,7 +711,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 if root.search-results.length > 0 : VerticalLayout {
-                                    spacing: 8px;
+                                    spacing: 6px;
                                     for item in root.search-results : TrackGridRow {
                                         item: item;
                                         active: root.now-id == item.id;
@@ -490,6 +720,7 @@ export component AppWindow inherits Window {
                                             root.play-track(id);
                                         }
                                         like-clicked(id) => { root.toggle-like-track(id); }
+                                        download-clicked(id) => { root.download-track(id); }
                                         hovered(id) => { root.hover-track(id); }
                                     }
                                 }
@@ -509,54 +740,143 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.active-view == "library" : VerticalLayout {
-                                spacing: 16px;
-                                alignment: start;
-                                Text {
-                                    text: "Library";
-                                    font-size: 22px;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
-                                }
-                                StateBanner {
-                                    state: "empty";
-                                    cat-kind: "box";
-                                    title: "Connect account to view Library";
-                                    message: "Liked Music and personal playlists use local cookies.txt or browser cookie import in Phase 3 (never asks for your Google password).";
-                                    action-label: "Open Settings";
-                                    action-clicked => { root.navigate("settings"); }
-                                }
-                            }
-
-                            if root.active-view == "downloads" : VerticalLayout {
-                                spacing: 16px;
-                                alignment: start;
-                                Text {
-                                    text: "Downloads";
-                                    font-size: 22px;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
-                                }
-                                StateBanner {
-                                    state: "empty";
-                                    cat-kind: "box";
-                                    title: "No offline downloads yet";
-                                    message: "Background offline downloads (.m4a / .opus with embedded cover art) will be added in Phase 3.";
-                                }
-                            }
-
-                            if root.active-view == "settings" : SettingsView {
-                                yt-dlp-path <=> root.yt-dlp-path;
-                                cookies-from-browser <=> root.cookies-from-browser;
-                                cookies-file <=> root.cookies-file;
-                                settings-saved-note: root.settings-saved-note;
+                            if root.active-view == "library" : LibraryView {
+                                is-authenticated: root.is-authenticated;
+                                account-badge: root.account-handle != "" ? root.account-handle : root.account-name;
                                 preview-placeholders: root.preview-placeholders;
-                                toggle-dark-mode => { root.toggle-dark-mode(); }
-                                toggle-glass-mode => { root.toggle-glass-mode(); }
-                                save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
-                                select-cookie-browser(b) => { root.select-cookie-browser(b); }
-                                save-cookies(b, f) => { root.save-cookies(b, f); }
-                                toggle-preview-placeholders => { root.toggle-preview-placeholders(); }
+                                library-state: root.library-state;
+                                library-error: root.library-error;
+                                now-id: root.now-id;
+                                library-page: root.library-page;
+                                library-total-pages: root.library-total-pages;
+                                library-col-1: root.library-col-1;
+                                library-col-2: root.library-col-2;
+                                library-col-3: root.library-col-3;
+                                library-pl-page: root.library-pl-page;
+                                library-pl-total-pages: root.library-pl-total-pages;
+                                library-playlists: root.library-playlists;
+                                history-page: root.history-page;
+                                history-total-pages: root.history-total-pages;
+                                history-col-1: root.history-col-1;
+                                history-col-2: root.history-col-2;
+                                history-col-3: root.history-col-3;
+                                open-settings => { root.open-settings-modal("account"); }
+                                open-import-modal => { root.open-transfer-studio(""); }
+                                export-liked-csv => { root.export-liked-csv(); }
+                                refresh-library => { root.refresh-view(); }
+                                play-all-liked => { root.play-all-liked(); }
+                                library-prev-page => { root.library-prev-page(); }
+                                library-next-page => { root.library-next-page(); }
+                                library-pl-prev-page => { root.library-pl-prev-page(); }
+                                library-pl-next-page => { root.library-pl-next-page(); }
+                                history-prev-page => { root.history-prev-page(); }
+                                history-next-page => { root.history-next-page(); }
+                                play-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
+                                }
+                                toggle-like-track(id) => { root.toggle-like-track(id); }
+                                download-track(id) => { root.download-track(id); }
+                                hover-track(id) => { root.hover-track(id); }
+                                open-shelf-card(id) => { root.open-shelf-card(id); }
+                            }
+
+                            if root.active-view == "transfer" : TransferView {
+                                is-authenticated: root.is-authenticated;
+                                spotify-signed-in: root.spotify-signed-in;
+                                spotify-login-busy: root.spotify-login-busy;
+                                spotify-account-name: root.spotify-account-name;
+                                spotify-playlists: root.spotify-playlists;
+                                spotify-pl-page: root.spotify-pl-page;
+                                spotify-pl-total-pages: root.spotify-pl-total-pages;
+                                selected-spotify-id: root.selected-spotify-id;
+                                transfer-input <=> root.transfer-input;
+                                transfer-playlist-name <=> root.transfer-playlist-name;
+                                transfer-destination: root.transfer-destination;
+                                transfer-status: root.transfer-status;
+                                transfer-message: root.transfer-message;
+                                transfer-current-song: root.transfer-current-song;
+                                transfer-done: root.transfer-done;
+                                transfer-total: root.transfer-total;
+                                transfer-filter: root.transfer-filter;
+                                transfer-matched-count: root.transfer-matched-count;
+                                transfer-review-count: root.transfer-review-count;
+                                transfer-not-found-count: root.transfer-not-found-count;
+                                transfer-duplicate-count: root.transfer-duplicate-count;
+                                transfer-included-count: root.transfer-included-count;
+                                transfer-unreviewed-count: root.transfer-unreviewed-count;
+                                transfer-page: root.transfer-page;
+                                transfer-total-pages: root.transfer-total-pages;
+                                transfer-rows: root.transfer-rows;
+                                created-playlist-id: root.created-playlist-id;
+                                inspect-row-index: root.inspect-row-index;
+                                inspect-tab: root.inspect-tab;
+                                inspect-list-page: root.inspect-list-page;
+                                inspect-list-total-pages: root.inspect-list-total-pages;
+                                inspect-master-rows: root.inspect-master-rows;
+                                inspect-source-title: root.inspect-source-title;
+                                inspect-source-artist: root.inspect-source-artist;
+                                inspect-source-duration: root.inspect-source-duration;
+                                inspect-source-cover: root.inspect-source-cover;
+                                inspect-has-source-cover: root.inspect-has-source-cover;
+                                inspect-reason: root.inspect-reason;
+                                inspect-counter-label: root.inspect-counter-label;
+                                inspect-using-current-pick: root.inspect-using-current-pick;
+                                inspect-custom-query <=> root.inspect-custom-query;
+                                inspect-searching: root.inspect-searching;
+                                inspect-candidates: root.inspect-candidates;
+                                open-connections-settings => { root.open-settings-modal("connections"); }
+                                open-account-settings => { root.open-settings-modal("account"); }
+                                start-spotify-login => { root.start-spotify-login(); }
+                                sign-out-spotify => { root.sign-out-spotify(); }
+                                refresh-spotify-library => { root.refresh-spotify-library(); }
+                                select-spotify-playlist(id) => { root.select-spotify-playlist(id); }
+                                spotify-pl-prev-page => { root.spotify-pl-prev-page(); }
+                                spotify-pl-next-page => { root.spotify-pl-next-page(); }
+                                start-playlist-transfer(i) => { root.start-playlist-transfer(i); }
+                                cancel-playlist-transfer => { root.cancel-playlist-transfer(); }
+                                clear-playlist-transfer => { root.clear-playlist-transfer(); }
+                                set-transfer-filter(f) => { root.set-transfer-filter(f); }
+                                set-transfer-destination(d) => { root.set-transfer-destination(d); }
+                                transfer-prev-page => { root.transfer-prev-page(); }
+                                transfer-next-page => { root.transfer-next-page(); }
+                                toggle-transfer-row(idx) => { root.toggle-transfer-row(idx); }
+                                preview-transfer-track(vid) => {
+                                    root-fs.focus();
+                                    root.preview-transfer-track(vid);
+                                }
+                                open-transfer-inspector(idx) => { root.open-transfer-inspector(idx); }
+                                start-doubtful-review => { root.start-doubtful-review(); }
+                                close-transfer-inspector => { root.close-transfer-inspector(); }
+                                set-inspect-tab(t) => { root.set-inspect-tab(t); }
+                                inspect-list-prev-page => { root.inspect-list-prev-page(); }
+                                inspect-list-next-page => { root.inspect-list-next-page(); }
+                                select-inspect-candidate(ci) => { root.select-inspect-candidate(ci); }
+                                search-inspect-custom(q) => { root.search-inspect-custom(q); }
+                                confirm-inspect-row => { root.confirm-inspect-row(); }
+                                skip-inspect-row => { root.skip-inspect-row(); }
+                                keep-rest-doubtful => { root.keep-rest-doubtful(); }
+                                commit-playlist-transfer(name, dest) => { root.commit-playlist-transfer(name, dest); }
+                                open-created-playlist(pid) => { root.open-created-playlist(pid); }
+                                export-liked-csv => { root.export-liked-csv(); }
+                            }
+
+                            if root.active-view == "downloads" : DownloadsView {
+                                now-id: root.now-id;
+                                download-items: root.download-items;
+                                downloads-page: root.downloads-page;
+                                downloads-total-pages: root.downloads-total-pages;
+                                downloads-summary: root.downloads-summary;
+                                download-status: root.download-status;
+                                play-all-downloads => { root.play-all-downloads(); }
+                                downloads-prev-page => { root.downloads-prev-page(); }
+                                downloads-next-page => { root.downloads-next-page(); }
+                                play-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
+                                }
+                                toggle-like-track(id) => { root.toggle-like-track(id); }
+                                remove-download(id) => { root.remove-download(id); }
                             }
                         }
                     }
@@ -567,9 +887,13 @@ export component AppWindow inherits Window {
                 active-drawer <=> root.right-drawer;
                 now-id: root.now-id;
                 queue-items: root.queue-items;
+                queue-page: root.queue-page;
+                queue-total-pages: root.queue-total-pages;
+                queue-total-count: root.queue-total-count;
                 lyric-lines: root.lyric-lines;
                 lyrics-status: root.lyrics-status;
                 active-lyric-index: root.active-lyric-index;
+                lyrics-autoscroll: root.lyrics-autoscroll;
                 close-drawer => { root.toggle-drawer(""); }
                 open-lyrics-stage => {
                     root.right-drawer = "";
@@ -580,9 +904,12 @@ export component AppWindow inherits Window {
                     root.play-track(id);
                 }
                 toggle-like-track(id) => { root.toggle-like-track(id); }
+                download-track(id) => { root.download-track(id); }
                 hover-track(id) => { root.hover-track(id); }
                 remove-queue-item(id) => { root.remove-queue-item(id); }
                 clear-upcoming-queue => { root.clear-upcoming-queue(); }
+                queue-prev-page => { root.queue-prev-page(); }
+                queue-next-page => { root.queue-next-page(); }
                 select-lyric-line(id) => { root.select-lyric-line(id); }
             }
         }
@@ -594,6 +921,7 @@ export component AppWindow inherits Window {
             now-cover: root.now-cover;
             now-has-cover: root.now-has-cover;
             now-liked: root.now-liked;
+            now-downloaded: root.now-downloaded;
             is-playing: root.is-playing;
             is-buffering: root.is-buffering;
             has-queue: root.has-queue;
@@ -608,6 +936,7 @@ export component AppWindow inherits Window {
             active-view: root.active-view;
             seek-to(r) => { root.seek-to(r); }
             toggle-like-now => { root.toggle-like-now(); }
+            download-now => { root.download-now(); }
             toggle-shuffle => { root.toggle-shuffle(); }
             prev-track => { root.prev-track(); }
             toggle-play-pause => {
@@ -617,6 +946,7 @@ export component AppWindow inherits Window {
             next-track => { root.next-track(); }
             cycle-repeat => { root.cycle-repeat(); }
             toggle-mute => { root.toggle-mute(); }
+            preview-volume(r) => { root.preview-volume(r); }
             set-volume(r) => { root.set-volume(r); }
             toggle-drawer(name) => { root.toggle-drawer(name); }
             toggle-lyrics-stage => {
@@ -624,6 +954,99 @@ export component AppWindow inherits Window {
                 root.toggle-lyrics-stage();
             }
         }
+        }
+
+        // Centered Aeri-style Settings popup modal overlay (0 widget RAM while closed)
+        if root.settings-open : SettingsModal {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            active-tab <=> root.settings-tab;
+            settings-search <=> root.settings-search;
+            tab-vis: root.settings-tab-vis;
+            yt-dlp-path <=> root.yt-dlp-path;
+            cookies-from-browser <=> root.cookies-from-browser;
+            cookies-file <=> root.cookies-file;
+            settings-saved-note: root.settings-saved-note;
+            is-authenticated: root.is-authenticated;
+            google-login-busy: root.google-login-busy;
+            auth-status-note: root.auth-status-note;
+            account-name: root.account-name;
+            account-handle: root.account-handle;
+            account-email: root.account-email;
+            account-avatar: root.account-avatar;
+            has-account-avatar: root.has-account-avatar;
+            account-channels: root.account-channels;
+            spotify-signed-in: root.spotify-signed-in;
+            spotify-login-busy: root.spotify-login-busy;
+            spotify-account-name: root.spotify-account-name;
+            transfer-badge: root.transfer-badge;
+            transfer-input <=> root.transfer-input;
+            preview-placeholders: root.preview-placeholders;
+            sidebar-collapsed: root.sidebar-collapsed;
+            autoplay-enabled: root.autoplay-enabled;
+            prefer-hls: root.prefer-hls;
+            lyrics-autoscroll: root.lyrics-autoscroll;
+            lyrics-show-instrumental: root.lyrics-show-instrumental;
+            close-to-tray: root.close-to-tray;
+            discord-rpc-enabled: root.discord-rpc-enabled;
+            discord-show-paused: root.discord-show-paused;
+            discord-hide-details: root.discord-hide-details;
+            discord-show-logo: root.discord-show-logo;
+            discord-logo-url <=> root.discord-logo-url;
+            discord-show-button: root.discord-show-button;
+            discord-app-name-mode: root.discord-app-name-mode;
+            discord-custom-app-name <=> root.discord-custom-app-name;
+            discord-status-text: root.discord-status-text;
+            discord-client-id <=> root.discord-client-id;
+            now-id: root.now-id;
+            now-title: root.now-title;
+            now-artist: root.now-artist;
+            now-album: root.now-album;
+            now-cover: root.now-cover;
+            now-has-cover: root.now-has-cover;
+            is-playing: root.is-playing;
+            progress-ratio: root.progress-ratio;
+            elapsed-label: root.elapsed-label;
+            duration-label: root.duration-label;
+            close-modal => {
+                root-fs.focus();
+                root.close-settings-modal();
+            }
+            filter-settings(q) => { root.filter-settings(q); }
+            toggle-dark-mode => { root.toggle-dark-mode(); }
+            toggle-glass-mode => { root.toggle-glass-mode(); }
+            toggle-sidebar => { root.toggle-sidebar(); }
+            toggle-autoplay => { root.toggle-autoplay(); }
+            toggle-prefer-hls => { root.toggle-prefer-hls(); }
+            toggle-lyrics-autoscroll => { root.toggle-lyrics-autoscroll(); }
+            toggle-lyrics-instrumental => { root.toggle-lyrics-instrumental(); }
+            toggle-close-to-tray => { root.toggle-close-to-tray(); }
+            save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
+            start-google-login => { root.start-google-login(); }
+            sign-out-account => { root.sign-out-account(); }
+            select-account-channel(pid) => { root.select-account-channel(pid); }
+            select-cookie-browser(b) => { root.select-cookie-browser(b); }
+            save-cookies(b, f) => { root.save-cookies(b, f); }
+            refresh-auth => { root.refresh-auth(); }
+            start-spotify-login => { root.start-spotify-login(); }
+            connect-spotify-sp-dc(c) => { root.connect-spotify-sp-dc(c); }
+            sign-out-spotify => { root.sign-out-spotify(); }
+            open-transfer-studio(i) => { root.open-transfer-studio(i); }
+            export-liked-csv => { root.export-liked-csv(); }
+            toggle-discord-rpc => { root.toggle-discord-rpc(); }
+            toggle-discord-show-paused => { root.toggle-discord-show-paused(); }
+            toggle-discord-hide-details => { root.toggle-discord-hide-details(); }
+            toggle-discord-show-logo => { root.toggle-discord-show-logo(); }
+            toggle-discord-show-button => { root.toggle-discord-show-button(); }
+            set-discord-app-name-mode(m) => { root.set-discord-app-name-mode(m); }
+            save-discord-custom-app-name(n) => { root.save-discord-custom-app-name(n); }
+            set-discord-status-text(m) => { root.set-discord-status-text(m); }
+            save-discord-logo-url(u) => { root.save-discord-logo-url(u); }
+            save-discord-client-id(id) => { root.save-discord-client-id(id); }
+            reset-discord-settings => { root.reset-discord-settings(); }
+            toggle-preview-placeholders => { root.toggle-preview-placeholders(); }
         }
     }
 }

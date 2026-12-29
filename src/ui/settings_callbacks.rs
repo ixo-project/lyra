@@ -1,0 +1,510 @@
+use slint::{ComponentHandle, Model, SharedString};
+
+use crate::core::AppCommand;
+use crate::core::config::{
+    DEFAULT_DISCORD_CLIENT_ID, DEFAULT_DISCORD_CUSTOM_APP_NAME, DEFAULT_DISCORD_LOGO_URL,
+};
+use crate::integrations::discord_rpc::DiscordRpcConfig;
+use crate::lyrics::LyricsState;
+use crate::ui::callbacks::UiCtx;
+use crate::ui::{AppWindow, dispatch_refresh};
+
+const SETTINGS_TABS: [(&str, &str); 11] = [
+    ("playback", "playback autoplay radio hls stream audio"),
+    ("lyrics", "lyrics autoscroll synced instrumental dots"),
+    ("themes", "themes dark light espresso mocha oat latte color"),
+    ("appearance", "appearance glass frosted transparency sidebar compact"),
+    ("account", "account google login sign in channel youtube cookies browser"),
+    ("connections", "connections spotify apple music playlist transfer import export csv m3u"),
+    ("discord", "discord rpc rich presence paused hide details logo status app name client id"),
+    ("general", "general tray close minimize preview placeholder"),
+    ("downloads", "downloads yt-dlp ffmpeg offline m4a path"),
+    ("shortcuts", "keyboard shortcuts hotkey space seek mute queue lyrics"),
+    ("about", "about version lyra rust slint info"),
+];
+
+pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_open_settings_modal(move |tab| {
+        if let Some(app) = weak.upgrade() {
+            let trimmed = tab.trim();
+            if !trimmed.is_empty() {
+                app.set_settings_tab(SharedString::from(trimmed));
+            }
+            app.set_settings_search(SharedString::from(""));
+            for idx in 0..SETTINGS_TABS.len() {
+                c.models.settings_tab_vis.set_row_data(idx, true);
+            }
+            app.set_settings_open(true);
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_close_settings_modal(move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_settings_open(false);
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_filter_settings(move |query| {
+        if let Some(app) = weak.upgrade() {
+            let q = query.trim().to_ascii_lowercase();
+            let current = app.get_settings_tab().to_string();
+            let mut first_match: Option<&str> = None;
+            let mut current_visible = false;
+
+            for (idx, (id, keywords)) in SETTINGS_TABS.iter().enumerate() {
+                let matched = q.is_empty() || keywords.contains(&q);
+                c.models.settings_tab_vis.set_row_data(idx, matched);
+                if matched {
+                    if first_match.is_none() {
+                        first_match = Some(*id);
+                    }
+                    if *id == current {
+                        current_visible = true;
+                    }
+                }
+            }
+            if !current_visible
+                && let Some(target) = first_match
+            {
+                app.set_settings_tab(SharedString::from(target));
+            }
+        }
+    });
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_sidebar(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.sidebar_collapsed = !s.config.sidebar_collapsed;
+            app.set_sidebar_collapsed(s.config.sidebar_collapsed);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_dark_mode(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.dark_mode = !s.config.dark_mode;
+            app.set_dark_mode(s.config.dark_mode);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_glass_mode(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.glass_mode = !s.config.glass_mode;
+            app.set_glass_mode(s.config.glass_mode);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_autoplay(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.autoplay_enabled = !s.config.autoplay_enabled;
+            app.set_autoplay_enabled(s.config.autoplay_enabled);
+            if s.config.autoplay_enabled
+                && let Some(seed) = s.take_autoplay_seed_if_needed()
+            {
+                let _ = c.cmd_tx.send(AppCommand::LoadAutoplayRadio {
+                    seed_video_id: seed,
+                });
+            }
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_prefer_hls(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.prefer_hls = !s.config.prefer_hls;
+            app.set_prefer_hls(s.config.prefer_hls);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_lyrics_autoscroll(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.lyrics_autoscroll = !s.config.lyrics_autoscroll;
+            app.set_lyrics_autoscroll(s.config.lyrics_autoscroll);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_lyrics_instrumental(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.lyrics_show_instrumental = !s.config.lyrics_show_instrumental;
+                app.set_lyrics_show_instrumental(s.config.lyrics_show_instrumental);
+                s.last_active_lyric_idx = None;
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_close_to_tray(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.close_to_tray = !s.config.close_to_tray;
+            app.set_close_to_tray(s.config.close_to_tray);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_yt_dlp_path(move |path| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let trimmed = path.trim();
+            s.config.yt_dlp_path = if trimmed.is_empty() {
+                "yt-dlp".to_string()
+            } else {
+                trimmed.to_string()
+            };
+            app.set_yt_dlp_path(SharedString::from(&s.config.yt_dlp_path));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_select_cookie_browser(move |browser| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.cookies_from_browser = browser.trim().to_string();
+            app.set_cookies_from_browser(SharedString::from(&s.config.cookies_from_browser));
+            s.auth_status_note = "Checking cookies...".to_string();
+            app.set_auth_status_note(SharedString::from(&s.auth_status_note));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_start_google_login(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if s.google_login_busy {
+                    return;
+                }
+                s.google_login_busy = true;
+                s.auth_status_note =
+                    "Opening Google sign-in window... Complete sign-in and wait for music.youtube.com."
+                        .to_string();
+            }
+            let _ = c.cmd_tx.send(AppCommand::StartGoogleLogin);
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_sign_out_account(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.google_login_busy = false;
+                s.config.cookies_from_browser.clear();
+                s.config.cookies_file.clear();
+                s.config.account_page_id.clear();
+                app.set_cookies_from_browser(SharedString::from(""));
+                app.set_cookies_file(SharedString::from(""));
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = c.cmd_tx.send(AppCommand::SignOutAccount);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_select_account_channel(move |page_id| {
+        if let Some(app) = weak.upgrade() {
+            let pid = page_id.trim().to_string();
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.account_page_id = pid.clone();
+                s.auth_status_note = "Switching YouTube channel...".to_string();
+                s.library_state = "loading".to_string();
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = c
+                    .cmd_tx
+                    .send(AppCommand::SelectAccountChannel { page_id: pid });
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_cookies(move |browser, file_or_raw| {
+        if let Some(app) = weak.upgrade() {
+            let br = browser.trim().to_string();
+            let raw = file_or_raw.trim().to_string();
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.cookies_from_browser = br.clone();
+                s.auth_status_note = "Verifying YouTube Music cookies...".to_string();
+                app.set_cookies_from_browser(SharedString::from(&br));
+                app.set_auth_status_note(SharedString::from(&s.auth_status_note));
+            }
+            let _ = c.cmd_tx.send(AppCommand::SaveCookieInput {
+                raw_cookie_or_path: raw,
+                browser: br,
+            });
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_refresh_auth(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.auth_status_note = "Refreshing account cookies...".to_string();
+            }
+            let _ = c.cmd_tx.send(AppCommand::RefreshAuth);
+            c.sync(&app);
+        }
+    });
+
+    // Discord Rich Presence callbacks (instant apply + live preview sync)
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_discord_rpc(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_rpc_enabled = !s.config.discord_rpc_enabled;
+            app.set_discord_rpc_enabled(s.config.discord_rpc_enabled);
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_discord_show_paused(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_show_paused = !s.config.discord_show_paused;
+            app.set_discord_show_paused(s.config.discord_show_paused);
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_discord_hide_details(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_hide_details = !s.config.discord_hide_details;
+            app.set_discord_hide_details(s.config.discord_hide_details);
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_discord_show_logo(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_show_logo = !s.config.discord_show_logo;
+            app.set_discord_show_logo(s.config.discord_show_logo);
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_discord_logo_url(move |url| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let trimmed = url.trim();
+            s.config.discord_logo_url = if trimmed.is_empty() {
+                DEFAULT_DISCORD_LOGO_URL.to_string()
+            } else {
+                trimmed.to_string()
+            };
+            app.set_discord_logo_url(SharedString::from(&s.config.discord_logo_url));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_discord_show_button(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_show_button = !s.config.discord_show_button;
+            app.set_discord_show_button(s.config.discord_show_button);
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_discord_app_name_mode(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_app_name_mode = mode.trim().to_string();
+            app.set_discord_app_name_mode(SharedString::from(&s.config.discord_app_name_mode));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_discord_custom_app_name(move |name| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let trimmed = name.trim();
+            s.config.discord_custom_app_name = if trimmed.is_empty() {
+                DEFAULT_DISCORD_CUSTOM_APP_NAME.to_string()
+            } else {
+                trimmed.to_string()
+            };
+            app.set_discord_custom_app_name(SharedString::from(
+                &s.config.discord_custom_app_name,
+            ));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_discord_status_text(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.discord_status_text = mode.trim().to_string();
+            app.set_discord_status_text(SharedString::from(&s.config.discord_status_text));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_discord_client_id(move |client_id| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let trimmed = client_id.trim();
+            s.config.discord_client_id = if trimmed.is_empty() {
+                DEFAULT_DISCORD_CLIENT_ID.to_string()
+            } else {
+                trimmed.to_string()
+            };
+            app.set_discord_client_id(SharedString::from(&s.config.discord_client_id));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_reset_discord_settings(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.reset_discord_defaults();
+            app.set_discord_rpc_enabled(s.config.discord_rpc_enabled);
+            app.set_discord_show_paused(s.config.discord_show_paused);
+            app.set_discord_hide_details(s.config.discord_hide_details);
+            app.set_discord_show_logo(s.config.discord_show_logo);
+            app.set_discord_logo_url(SharedString::from(&s.config.discord_logo_url));
+            app.set_discord_show_button(s.config.discord_show_button);
+            app.set_discord_app_name_mode(SharedString::from(&s.config.discord_app_name_mode));
+            app.set_discord_custom_app_name(SharedString::from(
+                &s.config.discord_custom_app_name,
+            ));
+            app.set_discord_status_text(SharedString::from(&s.config.discord_status_text));
+            app.set_discord_client_id(SharedString::from(&s.config.discord_client_id));
+            c.discord
+                .borrow_mut()
+                .update_config(DiscordRpcConfig::from_app_config(&s.config));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_preview_placeholders(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.preview_enabled = !s.preview_enabled;
+                s.mixes_page = 1;
+                s.listen_page = 1;
+                let _ = c.cmd_tx.send(AppCommand::AudioStop);
+                if !s.preview_enabled {
+                    s.queue.clear_all();
+                    s.now_track = None;
+                    s.lyrics_state = LyricsState::Idle;
+                    s.last_active_lyric_idx = None;
+                    s.autoplay_inflight_seed = None;
+                    s.is_playing = false;
+                    s.set_buffering(false);
+                    s.stream_active = false;
+                    s.progress_ratio = 0.0;
+                    s.elapsed_ms = 0;
+                    s.elapsed_secs = 0;
+                    dispatch_refresh(&mut s, &c.cmd_tx);
+                }
+            }
+            c.sync(&app);
+        }
+    });
+}

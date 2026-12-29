@@ -6,6 +6,11 @@ import { IconButton } from "components.slint";
 
 export component TopBar inherits Rectangle {
     in property <string> active-view: "home";
+    in property <bool> settings-open: false;
+    in property <bool> is-authenticated: false;
+    in property <image> account-avatar;
+    in property <bool> has-account-avatar: false;
+    in property <string> account-name: "";
     in property <bool> can-go-back: false;
     in property <bool> can-go-forward: false;
     in-out property <string> search-query: "";
@@ -136,18 +141,32 @@ export component TopBar inherits Rectangle {
             }
         }
 
-        // Right item: Account / Settings shortcut pinned flush-right
+        // Right item: Google/YouTube Avatar or Settings shortcut pinned flush-right
         VerticalLayout {
             alignment: center;
             IconButton {
-                label: "Account and Settings";
+                label: root.account-name != "" ? root.account-name + " (Account)" : "Account and Settings";
                 size: 36px;
                 bordered: true;
-                active: root.active-view == "settings";
+                active: root.settings-open;
                 clicked => { root.open-settings(); }
 
-                UserIcon {
-                    tint: Theme.text-primary;
+                if root.is-authenticated && root.has-account-avatar : Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 15px;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.account-avatar;
+                        image-fit: cover;
+                    }
+                }
+
+                if !root.is-authenticated || !root.has-account-avatar : UserIcon {
+                    tint: root.is-authenticated ? Theme.accent : Theme.text-primary;
                     icon-size: 16px;
                 }
             }

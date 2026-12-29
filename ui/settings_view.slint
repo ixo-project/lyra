@@ -1,0 +1,893 @@
+import { Theme } from "theme.slint";
+import {
+    PlayIcon, LyricsIcon, SettingsIcon, MusicNoteIcon, UserIcon,
+    DownloadIcon, SearchIcon, CloseIcon, HomeIcon, CompassIcon
+} from "icons.slint";
+import { CatHeadphoneLogo } from "cat_art.slint";
+import { IconButton, PillButton, SidebarNavItem, SettingSwitchRow, AccountChannelItem } from "components.slint";
+import { AccountSettingsPane } from "account_settings.slint";
+import { DiscordSettingsPane } from "discord_settings.slint";
+import { TransferSettingsPane } from "transfer_settings.slint";
+
+component ModalDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> action-label;
+    in property <string> keys;
+
+    alignment: space-between;
+    spacing: 12px;
+
+    Text {
+        text: root.action-label;
+        font-size: 13px;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        height: 26px;
+        border-radius: Theme.radius-sm;
+        background: Theme.bg-canvas;
+        border-width: 1px;
+        border-color: Theme.border-control;
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Text {
+                text: root.keys;
+                font-size: 11px;
+                font-weight: 700;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// Aeri-inspired centered Settings popup modal overlay.
+/// Only mounted while `settings-open` is true (0 widget RAM while closed during normal playback).
+export component SettingsModal inherits Rectangle {
+    in-out property <string> active-tab: "discord";
+    in-out property <string> settings-search: "";
+    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true];
+
+    in-out property <string> yt-dlp-path: "yt-dlp";
+    in-out property <string> cookies-from-browser: "";
+    in-out property <string> cookies-file: "";
+    in property <string> settings-saved-note: "";
+    in property <bool> is-authenticated: false;
+    in property <bool> google-login-busy: false;
+    in property <string> auth-status-note: "";
+    in property <string> account-name: "";
+    in property <string> account-handle: "";
+    in property <string> account-email: "";
+    in property <image> account-avatar;
+    in property <bool> has-account-avatar: false;
+    in property <[AccountChannelItem]> account-channels: [];
+
+    // Connections / Spotify Account summary properties
+    in property <bool> spotify-signed-in: false;
+    in property <bool> spotify-login-busy: false;
+    in property <string> spotify-account-name: "";
+    in property <string> transfer-badge: "";
+    in-out property <string> transfer-input: "";
+    in property <bool> preview-placeholders: false;
+    in property <bool> sidebar-collapsed: false;
+    in property <bool> autoplay-enabled: true;
+    in property <bool> prefer-hls: false;
+    in property <bool> lyrics-autoscroll: true;
+    in property <bool> lyrics-show-instrumental: true;
+    in property <bool> close-to-tray: true;
+
+    // Discord Rich Presence properties
+    in property <bool> discord-rpc-enabled: true;
+    in property <bool> discord-show-paused: true;
+    in property <bool> discord-hide-details: false;
+    in property <bool> discord-show-logo: true;
+    in-out property <string> discord-logo-url: "";
+    in property <bool> discord-show-button: true;
+    in property <string> discord-app-name-mode: "lyra";
+    in-out property <string> discord-custom-app-name: "Lyra";
+    in property <string> discord-status-text: "title_artist";
+    in-out property <string> discord-client-id: "";
+
+    // Live track info for Discord preview
+    in property <string> now-id: "";
+    in property <string> now-title: "";
+    in property <string> now-artist: "";
+    in property <string> now-album: "";
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <bool> is-playing: false;
+    in property <float> progress-ratio: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+
+    callback close-modal();
+    callback filter-settings(string);
+    callback toggle-dark-mode();
+    callback toggle-glass-mode();
+    callback toggle-sidebar();
+    callback toggle-autoplay();
+    callback toggle-prefer-hls();
+    callback toggle-lyrics-autoscroll();
+    callback toggle-lyrics-instrumental();
+    callback toggle-close-to-tray();
+    callback save-yt-dlp-path(string);
+    callback start-google-login();
+    callback sign-out-account();
+    callback select-account-channel(string);
+    callback select-cookie-browser(string);
+    callback save-cookies(string, string);
+    callback refresh-auth();
+    callback start-spotify-login();
+    callback connect-spotify-sp-dc(string);
+    callback sign-out-spotify();
+    callback open-transfer-studio(string);
+    callback export-liked-csv();
+    callback toggle-discord-rpc();
+    callback toggle-discord-show-paused();
+    callback toggle-discord-hide-details();
+    callback toggle-discord-show-logo();
+    callback toggle-discord-show-button();
+    callback set-discord-app-name-mode(string);
+    callback save-discord-custom-app-name(string);
+    callback set-discord-status-text(string);
+    callback save-discord-logo-url(string);
+    callback save-discord-client-id(string);
+    callback reset-discord-settings();
+    callback toggle-preview-placeholders();
+
+    property <string> active-tab-title: root.active-tab == "playback"
+        ? "Playback"
+        : (root.active-tab == "lyrics"
+            ? "Lyrics"
+            : (root.active-tab == "themes"
+                ? "Themes"
+                : (root.active-tab == "appearance"
+                    ? "Appearance"
+                    : (root.active-tab == "account"
+                        ? "Account"
+                        : (root.active-tab == "connections"
+                            ? "Connections"
+                            : (root.active-tab == "discord"
+                                ? "Discord"
+                                : (root.active-tab == "general"
+                                    ? "General"
+                                    : (root.active-tab == "downloads"
+                                        ? "Downloads"
+                                        : (root.active-tab == "shortcuts"
+                                            ? "Keyboard shortcuts"
+                                            : "About")))))))));
+
+    width: 100%;
+    height: 100%;
+    background: #0d090bb8;
+
+    // Clicking dark scrim outside the popup closes Settings
+    TouchArea {
+        clicked => { root.close-modal(); }
+    }
+
+    // Centered Aeri-style Settings dialog box
+    dialog := Rectangle {
+        width: min(parent.width - 56px, 860px);
+        height: min(parent.height - 48px, 608px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        background: Theme.dark-mode ? #1e181bf7 : #faf3ecf7;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+        clip: true;
+
+        // Absorb stray clicks inside modal body so backdrop never triggers
+        TouchArea {}
+
+        HorizontalLayout {
+            spacing: 0px;
+
+            // Left modal navigation sidebar (212px, exact Aeri grouping + search box)
+            Rectangle {
+                width: 212px;
+                background: Theme.dark-mode ? #181316 : #f2e7de;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    // Search settings input
+                    Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: search-in.has-focus ? 2px : 1px;
+                        border-color: search-in.has-focus ? Theme.focus-ring : Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                SearchIcon {
+                                    tint: Theme.text-muted;
+                                    icon-size: 14px;
+                                }
+                            }
+
+                            search-in := TextInput {
+                                horizontal-stretch: 1;
+                                text <=> root.settings-search;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                single-line: true;
+                                vertical-alignment: center;
+                                edited => { root.filter-settings(self.text); }
+                            }
+
+                            if root.settings-search != "" : VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    label: "Clear settings search";
+                                    size: 22px;
+                                    clicked => {
+                                        root.settings-search = "";
+                                        root.filter-settings("");
+                                    }
+                                    CloseIcon {
+                                        tint: Theme.text-muted;
+                                        icon-size: 11px;
+                                    }
+                                }
+                            }
+
+                            if root.settings-search == "" : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 4px;
+                                    background: Theme.bg-elevated;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    Text {
+                                        text: "/";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: nav-col.preferred-height;
+
+                        nav-col := VerticalLayout {
+                            spacing: 3px;
+                            alignment: start;
+
+                            // Group: Listening
+                            if root.tab-vis[0] || root.tab-vis[1] : Text {
+                                text: "Listening";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                            }
+                            if root.tab-vis[0] : SidebarNavItem {
+                                label: "Playback";
+                                active: root.active-tab == "playback";
+                                clicked => { root.active-tab = "playback"; }
+                                PlayIcon {
+                                    tint: root.active-tab == "playback" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[1] : SidebarNavItem {
+                                label: "Lyrics";
+                                active: root.active-tab == "lyrics";
+                                clicked => { root.active-tab = "lyrics"; }
+                                LyricsIcon {
+                                    tint: root.active-tab == "lyrics" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+
+                            // Group: Look
+                            if root.tab-vis[2] || root.tab-vis[3] : Rectangle { height: 6px; }
+                            if root.tab-vis[2] || root.tab-vis[3] : Text {
+                                text: "Look";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                            }
+                            if root.tab-vis[2] : SidebarNavItem {
+                                label: "Themes";
+                                active: root.active-tab == "themes";
+                                clicked => { root.active-tab = "themes"; }
+                                CompassIcon {
+                                    tint: root.active-tab == "themes" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[3] : SidebarNavItem {
+                                label: "Appearance";
+                                active: root.active-tab == "appearance";
+                                clicked => { root.active-tab = "appearance"; }
+                                SettingsIcon {
+                                    tint: root.active-tab == "appearance" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+
+                            // Group: Accounts
+                            if root.tab-vis[4] || root.tab-vis[5] || root.tab-vis[6] : Rectangle { height: 6px; }
+                            if root.tab-vis[4] || root.tab-vis[5] || root.tab-vis[6] : Text {
+                                text: "Accounts";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                            }
+                            if root.tab-vis[4] : SidebarNavItem {
+                                label: "Account";
+                                active: root.active-tab == "account";
+                                clicked => { root.active-tab = "account"; }
+                                UserIcon {
+                                    tint: root.active-tab == "account" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[5] : SidebarNavItem {
+                                label: "Connections";
+                                active: root.active-tab == "connections";
+                                clicked => { root.active-tab = "connections"; }
+                                CompassIcon {
+                                    tint: root.active-tab == "connections" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[6] : SidebarNavItem {
+                                label: "Discord";
+                                active: root.active-tab == "discord";
+                                clicked => { root.active-tab = "discord"; }
+                                MusicNoteIcon {
+                                    tint: root.active-tab == "discord" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+
+                            // Group: App
+                            if root.tab-vis[7] || root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] : Rectangle { height: 6px; }
+                            if root.tab-vis[7] || root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] : Text {
+                                text: "App";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                            }
+                            if root.tab-vis[7] : SidebarNavItem {
+                                label: "General";
+                                active: root.active-tab == "general";
+                                clicked => { root.active-tab = "general"; }
+                                HomeIcon {
+                                    tint: root.active-tab == "general" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[8] : SidebarNavItem {
+                                label: "Downloads";
+                                active: root.active-tab == "downloads";
+                                clicked => { root.active-tab = "downloads"; }
+                                DownloadIcon {
+                                    tint: root.active-tab == "downloads" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[9] : SidebarNavItem {
+                                label: "Keyboard shortcuts";
+                                active: root.active-tab == "shortcuts";
+                                clicked => { root.active-tab = "shortcuts"; }
+                                LyricsIcon {
+                                    tint: root.active-tab == "shortcuts" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[10] : SidebarNavItem {
+                                label: "About";
+                                active: root.active-tab == "about";
+                                clicked => { root.active-tab = "about"; }
+                                SettingsIcon {
+                                    tint: root.active-tab == "about" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // Right content column: sticky breadcrumb header + scrollable settings body
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0px;
+
+                // Sticky top header (`Settings > <Category>` + close `X`)
+                Rectangle {
+                    height: 50px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 14px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "Settings";
+                                font-size: 13px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: ">";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.active-tab-title;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+
+                            if root.settings-saved-note != "" : Text {
+                                text: root.settings-saved-note;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    label: "Close settings";
+                                    size: 30px;
+                                    clicked => { root.close-modal(); }
+                                    CloseIcon {
+                                        tint: Theme.text-primary;
+                                        icon-size: 15px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ModalDivider {}
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: body-col.preferred-height;
+
+                    body-col := VerticalLayout {
+                        padding: 20px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        if root.active-tab == "playback" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+
+                                SettingSwitchRow {
+                                    title: "Autoplay Radio";
+                                    description: "Automatically queue similar songs from YouTube Music Radio when your queue runs low.";
+                                    checked: root.autoplay-enabled;
+                                    toggled => { root.toggle-autoplay(); }
+                                }
+
+                                ModalDivider {}
+
+                                SettingSwitchRow {
+                                    title: "Segmented HLS audio (itag=234)";
+                                    description: "Use low-memory segmented AAC streaming to bypass YouTube 1 MiB progressive cutoffs.";
+                                    checked: root.prefer-hls;
+                                    toggled => { root.toggle-prefer-hls(); }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "lyrics" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+
+                                SettingSwitchRow {
+                                    title: "Auto-scroll synced lyrics";
+                                    description: "Follow the active lyric line automatically in both the compact drawer and full-stage Spicy Lyrics view.";
+                                    checked: root.lyrics-autoscroll;
+                                    toggled => { root.toggle-lyrics-autoscroll(); }
+                                }
+
+                                ModalDivider {}
+
+                                SettingSwitchRow {
+                                    title: "Instrumental break markers";
+                                    description: "Show three-dot visual markers during long song intros and instrumental interludes.";
+                                    checked: root.lyrics-show-instrumental;
+                                    toggled => { root.toggle-lyrics-instrumental(); }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "themes" : HorizontalLayout {
+                            spacing: 14px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-md;
+                                background: #241d21;
+                                border-width: Theme.dark-mode ? 2px : 1px;
+                                border-color: Theme.dark-mode ? Theme.accent : Theme.border-subtle;
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (!Theme.dark-mode) {
+                                            root.toggle-dark-mode();
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #1a1518; border-width: 1px; border-color: #3d3037; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #ffb09c; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f5cba7; }
+                                    }
+                                    Text {
+                                        text: "Espresso Mocha (Dark)";
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        color: #fdf6f0;
+                                    }
+                                    Text {
+                                        text: Theme.dark-mode ? "Active theme (WCAG AA contrast)" : "Click to switch to Dark Espresso Mocha";
+                                        font-size: 12px;
+                                        color: #ccb8b0;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-md;
+                                background: #faf3ec;
+                                border-width: !Theme.dark-mode ? 2px : 1px;
+                                border-color: !Theme.dark-mode ? Theme.accent : Theme.border-subtle;
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (Theme.dark-mode) {
+                                            root.toggle-dark-mode();
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #efe1d6; border-width: 1px; border-color: #dfd0c5; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #9e301e; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #b85d38; }
+                                    }
+                                    Text {
+                                        text: "Oat-Milk Latte (Light)";
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        color: #2b1e1a;
+                                    }
+                                    Text {
+                                        text: !Theme.dark-mode ? "Active theme (WCAG AA contrast)" : "Click to switch to Light Oat-Milk Latte";
+                                        font-size: 12px;
+                                        color: #5c443e;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "appearance" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+
+                                SettingSwitchRow {
+                                    title: "Frosted Glass Transparency";
+                                    description: "Translucent window backdrop blurred natively by your desktop compositor at 0 MB extra RAM.";
+                                    checked: Theme.glass-mode;
+                                    toggled => { root.toggle-glass-mode(); }
+                                }
+
+                                ModalDivider {}
+
+                                SettingSwitchRow {
+                                    title: "Compact Sidebar";
+                                    description: "Collapse the left navigation rail to icon-only mode to maximize shelf space.";
+                                    checked: root.sidebar-collapsed;
+                                    toggled => { root.toggle-sidebar(); }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "account" : AccountSettingsPane {
+                            is-authenticated: root.is-authenticated;
+                            google-login-busy: root.google-login-busy;
+                            auth-status-note: root.auth-status-note;
+                            account-name: root.account-name;
+                            account-handle: root.account-handle;
+                            account-email: root.account-email;
+                            account-avatar: root.account-avatar;
+                            has-account-avatar: root.has-account-avatar;
+                            account-channels: root.account-channels;
+                            cookies-from-browser <=> root.cookies-from-browser;
+                            cookies-file <=> root.cookies-file;
+                            start-google-login => { root.start-google-login(); }
+                            sign-out-account => { root.sign-out-account(); }
+                            select-account-channel(pid) => { root.select-account-channel(pid); }
+                            select-cookie-browser(b) => { root.select-cookie-browser(b); }
+                            save-cookies(b, f) => { root.save-cookies(b, f); }
+                            refresh-auth => { root.refresh-auth(); }
+                        }
+
+                        if root.active-tab == "connections" : TransferSettingsPane {
+                            spotify-signed-in: root.spotify-signed-in;
+                            spotify-login-busy: root.spotify-login-busy;
+                            spotify-account-name: root.spotify-account-name;
+                            transfer-badge: root.transfer-badge;
+                            transfer-input <=> root.transfer-input;
+                            start-spotify-login => { root.start-spotify-login(); }
+                            connect-spotify-sp-dc(c) => { root.connect-spotify-sp-dc(c); }
+                            sign-out-spotify => { root.sign-out-spotify(); }
+                            open-transfer-studio(i) => { root.open-transfer-studio(i); }
+                            export-liked-csv => { root.export-liked-csv(); }
+                        }
+
+                        if root.active-tab == "discord" : DiscordSettingsPane {
+                            discord-rpc-enabled: root.discord-rpc-enabled;
+                            discord-show-paused: root.discord-show-paused;
+                            discord-hide-details: root.discord-hide-details;
+                            discord-show-logo: root.discord-show-logo;
+                            discord-logo-url <=> root.discord-logo-url;
+                            discord-show-button: root.discord-show-button;
+                            discord-app-name-mode: root.discord-app-name-mode;
+                            discord-custom-app-name <=> root.discord-custom-app-name;
+                            discord-status-text: root.discord-status-text;
+                            discord-client-id <=> root.discord-client-id;
+                            now-id: root.now-id;
+                            now-title: root.now-title;
+                            now-artist: root.now-artist;
+                            now-album: root.now-album;
+                            now-cover: root.now-cover;
+                            now-has-cover: root.now-has-cover;
+                            is-playing: root.is-playing;
+                            progress-ratio: root.progress-ratio;
+                            elapsed-label: root.elapsed-label;
+                            duration-label: root.duration-label;
+                            toggle-discord-rpc => { root.toggle-discord-rpc(); }
+                            toggle-discord-show-paused => { root.toggle-discord-show-paused(); }
+                            toggle-discord-hide-details => { root.toggle-discord-hide-details(); }
+                            toggle-discord-show-logo => { root.toggle-discord-show-logo(); }
+                            toggle-discord-show-button => { root.toggle-discord-show-button(); }
+                            set-discord-app-name-mode(m) => { root.set-discord-app-name-mode(m); }
+                            save-discord-custom-app-name(n) => { root.save-discord-custom-app-name(n); }
+                            set-discord-status-text(m) => { root.set-discord-status-text(m); }
+                            save-discord-logo-url(u) => { root.save-discord-logo-url(u); }
+                            save-discord-client-id(id) => { root.save-discord-client-id(id); }
+                            reset-discord-settings => { root.reset-discord-settings(); }
+                        }
+
+                        if root.active-tab == "general" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+
+                                SettingSwitchRow {
+                                    title: "Keep playing in System Tray on close";
+                                    description: "Closing the window hides Lyra to the tray and evicts all decoded UI thumbnails so background playback stays under 30 MB RAM.";
+                                    checked: root.close-to-tray;
+                                    toggled => { root.toggle-close-to-tray(); }
+                                }
+
+                                ModalDivider {}
+
+                                SettingSwitchRow {
+                                    title: "Offline Layout Preview (Placeholder Data)";
+                                    description: "Preview shelves, queue, and lyrics with sample placeholder items when offline.";
+                                    checked: root.preview-placeholders;
+                                    toggled => { root.toggle-preview-placeholders(); }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "downloads" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "yt-dlp binary path";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                }
+                                Text {
+                                    text: "Used for offline M4A downloads (with ffmpeg metadata & cover art), browser cookie import, and stream fallback.";
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-canvas;
+                                        border-width: ytdlp-in.has-focus ? 2px : 1px;
+                                        border-color: ytdlp-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            ytdlp-in := TextInput {
+                                                text <=> root.yt-dlp-path;
+                                                font-size: 13px;
+                                                color: Theme.text-primary;
+                                                single-line: true;
+                                                vertical-alignment: center;
+                                                accepted => { root.save-yt-dlp-path(root.yt-dlp-path); }
+                                            }
+                                        }
+                                    }
+
+                                    PillButton {
+                                        text: "Save Path";
+                                        primary: true;
+                                        clicked => { root.save-yt-dlp-path(root.yt-dlp-path); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == "shortcuts" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                ShortcutRow { action-label: "Play / Pause"; keys: "Space"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Seek backward / forward 5s"; keys: "Left / Right"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Mute / Unmute"; keys: "M"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Toggle Queue drawer"; keys: "Q"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Toggle Full-Stage Lyrics"; keys: "L"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Open / Close Settings"; keys: "Ctrl + ,"; }
+                                ModalDivider {}
+                                ShortcutRow { action-label: "Close Settings, Drawer, or Lyrics"; keys: "Esc"; }
+                            }
+                        }
+
+                        if root.active-tab == "about" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            HorizontalLayout {
+                                padding: 18px;
+                                spacing: 16px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    CatHeadphoneLogo { size: 52px; }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Lyra 0.1.0";
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        color: Theme.text-primary;
+                                    }
+                                    Text {
+                                        text: "Ultra-lightweight cross-platform YouTube Music desktop client built with Rust, Slint software renderer, bounded ring-buffer streaming, and zero Electron bloat.";
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

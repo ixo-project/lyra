@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { CloseIcon } from "icons.slint";
+import { CloseIcon, ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
 import {
     TrackItem, LyricLineItem, IconButton, PillButton, MoodChip, TrackGridRow, StateBanner
 } from "components.slint";
@@ -8,6 +8,7 @@ component DrawerLyricsPane inherits Flickable {
     in property <[LyricLineItem]> lyric-lines: [];
     in property <string> lyrics-status: "empty";
     in property <int> active-lyric-index: -1;
+    in property <bool> lyrics-autoscroll: true;
 
     callback open-lyrics-stage();
     callback select-lyric-line(int);
@@ -21,7 +22,7 @@ component DrawerLyricsPane inherits Flickable {
     }
 
     changed active-lyric-index => {
-        if (root.active-lyric-index >= 0 && root.lyrics-status == "synced") {
+        if (root.lyrics-autoscroll && root.active-lyric-index >= 0 && root.lyrics-status == "synced") {
             if (self.content-height > self.height) {
                 self.content-y = -max(
                     0px,
@@ -166,17 +167,24 @@ export component RightDrawer inherits Rectangle {
     in-out property <string> active-drawer: "queue"; // "queue" | "lyrics"
     in property <string> now-id: "";
     in property <[TrackItem]> queue-items: [];
+    in property <int> queue-page: 1;
+    in property <int> queue-total-pages: 1;
+    in property <int> queue-total-count: 0;
     in property <[LyricLineItem]> lyric-lines: [];
     in property <string> lyrics-status: "empty";
     in property <int> active-lyric-index: -1;
+    in property <bool> lyrics-autoscroll: true;
 
     callback close-drawer();
     callback open-lyrics-stage();
     callback play-track(string);
     callback toggle-like-track(string);
+    callback download-track(string);
     callback hover-track(string);
     callback remove-queue-item(string);
     callback clear-upcoming-queue();
+    callback queue-prev-page();
+    callback queue-next-page();
     callback select-lyric-line(int);
 
     width: 328px;
@@ -234,18 +242,51 @@ export component RightDrawer inherits Rectangle {
                     message: "Play a track from Home or Search to build your Up Next queue.";
                 }
 
-                if root.queue-items.length > 1 : HorizontalLayout {
-                    alignment: space-between;
-                    Text {
-                        text: "Up next (" + root.queue-items.length + " tracks)";
-                        font-size: 11px;
-                        font-weight: 600;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
+                if root.queue-total-count > 0 : VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Up next (" + root.queue-total-count + " tracks)";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        if root.queue-total-count > 1 : PillButton {
+                            text: "Clear up next";
+                            clicked => { root.clear-upcoming-queue(); }
+                        }
                     }
-                    PillButton {
-                        text: "Clear up next";
-                        clicked => { root.clear-upcoming-queue(); }
+
+                    if root.queue-total-pages > 1 : HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Page " + root.queue-page + " / " + root.queue-total-pages;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            IconButton {
+                                label: "Previous queue page";
+                                size: 24px;
+                                bordered: true;
+                                enabled: root.queue-page > 1;
+                                clicked => { root.queue-prev-page(); }
+                                ChevronLeftIcon { tint: Theme.text-primary; icon-size: 12px; }
+                            }
+                            IconButton {
+                                label: "Next queue page";
+                                size: 24px;
+                                bordered: true;
+                                enabled: root.queue-page < root.queue-total-pages;
+                                clicked => { root.queue-next-page(); }
+                                ChevronRightIcon { tint: Theme.text-primary; icon-size: 12px; }
+                            }
+                        }
                     }
                 }
 
@@ -258,6 +299,7 @@ export component RightDrawer inherits Rectangle {
                         active: root.now-id == qitem.id;
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
                         hovered(id) => { root.hover-track(id); }
                     }
 
@@ -283,6 +325,7 @@ export component RightDrawer inherits Rectangle {
             lyric-lines: root.lyric-lines;
             lyrics-status: root.lyrics-status;
             active-lyric-index: root.active-lyric-index;
+            lyrics-autoscroll: root.lyrics-autoscroll;
             open-lyrics-stage => { root.open-lyrics-stage(); }
             select-lyric-line(id) => { root.select-lyric-line(id); }
         }

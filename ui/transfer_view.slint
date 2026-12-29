@@ -1,0 +1,1836 @@
+import { Theme } from "theme.slint";
+import {
+    ChevronLeftIcon, ChevronRightIcon, PlayIcon, MusicNoteIcon, CheckIcon, SearchIcon, HeartIcon
+} from "icons.slint";
+import {
+    IconButton, MoodChip, PillButton,
+    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem
+} from "components.slint";
+
+/// Clean Aeri-style segmented filter pill (solid contrast when active, soft surface inactive).
+component FilterTabPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Theme.radius-pill;
+    background: root.active
+        ? Theme.text-primary
+        : (ft-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    border-width: ft-fs.has-focus ? 2px : (root.active ? 0px : 1px);
+    border-color: ft-fs.has-focus ? Theme.focus-ring : Theme.border-subtle;
+
+    accessible-role: button;
+    accessible-label: root.text;
+
+    ft-fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ft-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.bg-bar : Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Full-stage Aeri 1:1 Playlist Transfer & Split-Pane Song Matcher view.
+/// Mounted ONLY while `active-view == "transfer"` (0 widget RAM on Home/Search/Library/Tray).
+export component TransferView inherits VerticalLayout {
+    in property <bool> is-authenticated: false;
+    in property <bool> spotify-signed-in: false;
+    in property <bool> spotify-login-busy: false;
+    in property <string> spotify-account-name: "";
+    in property <[SpotifyPlaylistItem]> spotify-playlists: [];
+    in property <int> spotify-pl-page: 1;
+    in property <int> spotify-pl-total-pages: 1;
+    in property <string> selected-spotify-id: "";
+
+    in-out property <string> transfer-input: "";
+    in-out property <string> transfer-playlist-name: "";
+    in property <string> transfer-destination: "playlist";
+    in property <string> transfer-status: "idle";
+    in property <string> transfer-message: "";
+    in property <string> transfer-current-song: "";
+    in property <int> transfer-done: 0;
+    in property <int> transfer-total: 0;
+    in property <string> transfer-filter: "all";
+    in property <int> transfer-matched-count: 0;
+    in property <int> transfer-review-count: 0;
+    in property <int> transfer-not-found-count: 0;
+    in property <int> transfer-duplicate-count: 0;
+    in property <int> transfer-included-count: 0;
+    in property <int> transfer-unreviewed-count: 0;
+    in property <int> transfer-page: 1;
+    in property <int> transfer-total-pages: 1;
+    in property <[TransferRowItem]> transfer-rows: [];
+    in property <string> created-playlist-id: "";
+
+    // Split-Pane Master-Detail Inspector state ("Check tracks (N)")
+    in property <int> inspect-row-index: -1;
+    in property <string> inspect-tab: "review";
+    in property <int> inspect-list-page: 1;
+    in property <int> inspect-list-total-pages: 1;
+    in property <[TransferRowItem]> inspect-master-rows: [];
+    in property <string> inspect-source-title: "";
+    in property <string> inspect-source-artist: "";
+    in property <string> inspect-source-duration: "";
+    in property <image> inspect-source-cover;
+    in property <bool> inspect-has-source-cover: false;
+    in property <string> inspect-reason: "";
+    in property <string> inspect-counter-label: "";
+    in property <bool> inspect-using-current-pick: true;
+    in-out property <string> inspect-custom-query: "";
+    in property <bool> inspect-searching: false;
+    in property <[TransferCandidateItem]> inspect-candidates: [];
+
+    property <bool> show-custom-search: false;
+    property <length> inspect-master-scroll-y: 0px;
+    property <length> inspect-cand-scroll-y: 0px;
+
+    changed inspect-row-index => {
+        root.inspect-cand-scroll-y = 0px;
+    }
+
+    changed inspect-searching => {
+        if (!root.inspect-searching) {
+            root.inspect-cand-scroll-y = 0px;
+        }
+    }
+
+    changed inspect-tab => {
+        root.inspect-master-scroll-y = 0px;
+    }
+
+    changed inspect-list-page => {
+        root.inspect-master-scroll-y = 0px;
+    }
+
+    callback open-connections-settings();
+    callback open-account-settings();
+    callback start-spotify-login();
+    callback sign-out-spotify();
+    callback refresh-spotify-library();
+    callback select-spotify-playlist(string);
+    callback spotify-pl-prev-page();
+    callback spotify-pl-next-page();
+
+    callback start-playlist-transfer(string);
+    callback cancel-playlist-transfer();
+    callback clear-playlist-transfer();
+    callback set-transfer-filter(string);
+    callback set-transfer-destination(string);
+    callback transfer-prev-page();
+    callback transfer-next-page();
+    callback toggle-transfer-row(int);
+    callback preview-transfer-track(string);
+    callback open-transfer-inspector(int);
+    callback start-doubtful-review();
+    callback close-transfer-inspector();
+    callback set-inspect-tab(string);
+    callback inspect-list-prev-page();
+    callback inspect-list-next-page();
+    callback select-inspect-candidate(int);
+    callback search-inspect-custom(string);
+    callback confirm-inspect-row();
+    callback skip-inspect-row();
+    callback keep-rest-doubtful();
+    callback commit-playlist-transfer(string, string);
+    callback open-created-playlist(string);
+    callback export-liked-csv();
+
+    spacing: 16px;
+    alignment: start;
+
+    // Breadcrumb: Settings > Connections > Transfer
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+
+        Rectangle {
+            height: 22px;
+            Text {
+                text: "Settings > Connections";
+                font-size: 12px;
+                font-weight: 600;
+                color: bc-ta.has-hover ? Theme.accent : Theme.text-muted;
+                vertical-alignment: center;
+            }
+            bc-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-connections-settings(); }
+            }
+        }
+        Text {
+            text: "> Transfer from Spotify & Apple Music";
+            font-size: 12px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    // =========================================================================
+    // SCREEN 1: Aeri 2-Column Setup ("1 - WHAT TO COPY" | "2 - ACCOUNT" & "3 - NEW PLAYLIST")
+    // =========================================================================
+    if root.transfer-status == "idle" || root.transfer-status == "error" : VerticalLayout {
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 10px;
+                background: #1db954;
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        MusicNoteIcon { tint: #0f1c12; icon-size: 18px; }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Transfer from Spotify & Apple Music";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "Copy your Liked Songs or any playlist into YouTube Music. It runs in the background, so you can keep listening.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                }
+            }
+        }
+
+        if root.transfer-message != "" : Rectangle {
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: root.transfer-status == "error" ? Theme.accent-warm : Theme.accent;
+
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.transfer-message;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: root.transfer-status == "error" ? Theme.accent-warm : Theme.accent;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        setup-cols := HorizontalLayout {
+            spacing: 16px;
+
+            // Left column: 1 - WHAT TO COPY (flexible min-width so half-screen tiling never clips)
+            Rectangle {
+                horizontal-stretch: 3;
+                min-width: 220px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "1  WHAT TO COPY";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+
+                        if root.spotify-signed-in && root.spotify-pl-total-pages > 1 : HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: root.spotify-pl-page + " / " + root.spotify-pl-total-pages;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                label: "Previous Spotify playlists";
+                                size: 24px;
+                                bordered: true;
+                                enabled: root.spotify-pl-page > 1;
+                                clicked => { root.spotify-pl-prev-page(); }
+                                ChevronLeftIcon { tint: Theme.text-primary; icon-size: 12px; }
+                            }
+                            IconButton {
+                                label: "Next Spotify playlists";
+                                size: 24px;
+                                bordered: true;
+                                enabled: root.spotify-pl-page < root.spotify-pl-total-pages;
+                                clicked => { root.spotify-pl-next-page(); }
+                                ChevronRightIcon { tint: Theme.text-primary; icon-size: 12px; }
+                            }
+                        }
+                    }
+
+                    if root.spotify-signed-in && root.spotify-playlists.length > 0 : VerticalLayout {
+                        spacing: 6px;
+
+                        for pl in root.spotify-playlists : Rectangle {
+                            height: 54px;
+                            border-radius: Theme.radius-sm;
+                            background: pl.selected ? Theme.bg-active : (pl-ta.has-hover ? Theme.bg-hover : Theme.bg-canvas);
+                            border-width: 1px;
+                            border-color: pl.selected ? Theme.accent : Theme.border-subtle;
+
+                            pl-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-spotify-playlist(pl.id); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    horizontal-stretch: 1;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 38px;
+                                            height: 38px;
+                                            border-radius: 6px;
+                                            background: pl.is-liked ? #5a46c8 : Theme.bg-elevated;
+                                            clip: true;
+
+                                            if pl.has-cover : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: pl.cover;
+                                                image-fit: cover;
+                                            }
+                                            if !pl.has-cover && pl.is-liked : HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    HeartIcon { tint: #ffffff; filled: true; icon-size: 16px; }
+                                                }
+                                            }
+                                            if !pl.has-cover && !pl.is-liked : HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MusicNoteIcon { tint: Theme.text-muted; icon-size: 16px; }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: pl.title;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: pl.subtitle;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                // Checkbox on the right (exact Aeri Screenshot 5 look)
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 4px;
+                                        background: pl.selected ? Theme.accent : transparent;
+                                        border-width: 1.5px;
+                                        border-color: pl.selected ? Theme.accent : Theme.border-control;
+
+                                        if pl.selected : HorizontalLayout {
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                CheckIcon { tint: Theme.play-circle-fg; icon-size: 12px; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.spotify-signed-in : Text {
+                        text: "Sign in to Spotify on the right to see your Liked Songs and private playlists, or paste any public Spotify / Apple Music playlist link below.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Or paste any playlist link (Spotify, Apple Music, .csv / .m3u)";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle {
+                            height: 38px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-canvas;
+                            border-width: link-in.has-focus ? 2px : 1px;
+                            border-color: link-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    clip: true;
+
+                                    if root.transfer-input == "" : Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: "https://open.spotify.com/playlist/... or https://music.apple.com/...";
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    link-in := TextInput {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text <=> root.transfer-input;
+                                        font-size: 13px;
+                                        color: Theme.text-primary;
+                                        single-line: true;
+                                        vertical-alignment: center;
+                                        accepted => {
+                                            root.start-playlist-transfer(
+                                                root.transfer-input != "" ? root.transfer-input : root.selected-spotify-id
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right column: 2 - SPOTIFY ACCOUNT & 3 - NEW YOUTUBE MUSIC PLAYLIST
+            VerticalLayout {
+                horizontal-stretch: 2;
+                min-width: 240px;
+                spacing: 12px;
+                alignment: start;
+
+                // Card 2: Spotify account
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border-glass;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "2  SPOTIFY ACCOUNT";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: Theme.text-muted;
+                        }
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: root.spotify-signed-in ? root.spotify-account-name : "Not connected";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.spotify-signed-in
+                                    ? "Connected - works with Free and Premium"
+                                    : "Public links work without signing in";
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if root.spotify-signed-in : PillButton {
+                                text: root.spotify-login-busy ? "Syncing..." : "Refresh";
+                                enabled: !root.spotify-login-busy;
+                                clicked => { root.refresh-spotify-library(); }
+                            }
+                            if root.spotify-signed-in : PillButton {
+                                text: "Disconnect";
+                                clicked => { root.sign-out-spotify(); }
+                            }
+                            if !root.spotify-signed-in : PillButton {
+                                text: root.spotify-login-busy ? "Signing in..." : "Sign in to Spotify";
+                                enabled: !root.spotify-login-busy;
+                                clicked => { root.start-spotify-login(); }
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: New YouTube Music Playlist
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border-glass;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "3  NEW YOUTUBE MUSIC PLAYLIST";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: Theme.text-muted;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            FilterTabPill {
+                                text: "Playlist";
+                                active: root.transfer-destination == "playlist";
+                                clicked => { root.set-transfer-destination("playlist"); }
+                            }
+                            FilterTabPill {
+                                text: "Liked Music";
+                                active: root.transfer-destination == "liked";
+                                clicked => { root.set-transfer-destination("liked"); }
+                            }
+                            FilterTabPill {
+                                text: "Queue";
+                                active: root.transfer-destination == "queue";
+                                clicked => { root.set-transfer-destination("queue"); }
+                            }
+                        }
+
+                        if root.transfer-destination == "playlist" : VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Name";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                            }
+                            Rectangle {
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-canvas;
+                                border-width: nm-in.has-focus ? 2px : 1px;
+                                border-color: nm-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        clip: true;
+                                        if root.transfer-playlist-name == "" : Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "Same as on Spotify / Apple Music";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        nm-in := TextInput {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text <=> root.transfer-playlist-name;
+                                            font-size: 13px;
+                                            color: Theme.text-primary;
+                                            single-line: true;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "Private - only you can see it";
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                    }
+                }
+
+                // Start transfer button
+                PillButton {
+                    height: 38px;
+                    text: "Start transfer";
+                    primary: true;
+                    enabled: root.transfer-input != "" || root.selected-spotify-id != "";
+                    clicked => {
+                        root.start-playlist-transfer(
+                            root.transfer-input != "" ? root.transfer-input : root.selected-spotify-id
+                        );
+                    }
+                }
+
+                Text {
+                    text: root.transfer-input != "" || root.selected-spotify-id != ""
+                        ? "Matches run in the background so you can keep listening."
+                        : "Select a playlist on the left, or paste a Spotify / Apple Music link.";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // SCREEN 2: Aeri Match Overview ("Copying <name>", Progress Stepper, 4 KPI Cards, Table)
+    // =========================================================================
+    if root.inspect-row-index < 0 && (root.transfer-status == "matching" || root.transfer-status == "ready" || root.transfer-status == "committing" || root.transfer-status == "done") : VerticalLayout {
+        spacing: 14px;
+
+        // Top Title + Primary Action ("Check tracks (N)" / "Create playlist")
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.transfer-playlist-name != ""
+                        ? "Copying " + root.transfer-playlist-name
+                        : "Copying playlist";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.transfer-status == "matching"
+                        ? "Searching YouTube Music in the background. You can keep listening or browse anywhere."
+                        : (root.transfer-status == "done"
+                            ? root.transfer-message
+                            : "Every song has been searched. Look over the matches below, then check the ones that need a look.");
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                if root.transfer-status == "ready" && root.transfer-unreviewed-count > 0 : VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: "Check tracks (" + root.transfer-unreviewed-count + ")";
+                        primary: true;
+                        clicked => { root.start-doubtful-review(); }
+                    }
+                }
+
+                if root.transfer-status == "ready" && root.transfer-unreviewed-count == 0 : VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: root.transfer-destination == "queue"
+                            ? "Play " + root.transfer-included-count + " Songs"
+                            : (root.transfer-destination == "liked"
+                                ? "Add " + root.transfer-included-count + " to Liked Music"
+                                : "Create playlist (" + root.transfer-included-count + ")");
+                        primary: true;
+                        enabled: root.transfer-included-count > 0
+                            && (root.transfer-destination == "queue" || root.is-authenticated);
+                        clicked => {
+                            root.commit-playlist-transfer(root.transfer-playlist-name, root.transfer-destination);
+                        }
+                    }
+                }
+
+                if root.transfer-status == "done" && root.created-playlist-id != "" : VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: "Open & Play Playlist";
+                        primary: true;
+                        clicked => { root.open-created-playlist(root.created-playlist-id); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: root.transfer-status == "matching" ? "Cancel" : "Start over";
+                        clicked => {
+                            if (root.transfer-status == "matching") {
+                                root.cancel-playlist-transfer();
+                            } else {
+                                root.clear-playlist-transfer();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Progress & 4-Step Pipeline Card (exact Aeri Screenshot 6 card)
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-glass;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: root.transfer-done + "";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.transfer-total > 0
+                                ? "of " + root.transfer-total + "  -  Searched"
+                                : "Reading source playlist...";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.transfer-current-song != "" : Text {
+                        text: "Checking: " + root.transfer-current-song;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.bg-canvas;
+                    clip: true;
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: 6px;
+                        width: root.transfer-total > 0
+                            ? parent.width * (root.transfer-done / root.transfer-total)
+                            : parent.width * 0.14;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+
+                // 4-step pipeline status row (clean unnumbered steps with checkmarks)
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        if root.transfer-total > 0 : VerticalLayout {
+                            alignment: center;
+                            CheckIcon { tint: Theme.accent; icon-size: 11px; }
+                        }
+                        Text {
+                            text: "Read playlist";
+                            font-size: 11px;
+                            font-weight: root.transfer-total > 0 ? 700 : 500;
+                            color: root.transfer-total > 0 ? Theme.text-primary : Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        if root.transfer-status == "ready" || root.transfer-status == "committing" || root.transfer-status == "done" : VerticalLayout {
+                            alignment: center;
+                            CheckIcon { tint: Theme.accent; icon-size: 11px; }
+                        }
+                        Text {
+                            text: "Search YouTube Music";
+                            font-size: 11px;
+                            font-weight: root.transfer-status == "matching" || root.transfer-status == "ready" || root.transfer-status == "done" ? 700 : 500;
+                            color: root.transfer-status == "matching" ? Theme.accent : (root.transfer-status == "ready" || root.transfer-status == "done" ? Theme.text-primary : Theme.text-muted);
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        if (root.transfer-status == "ready" && root.transfer-unreviewed-count == 0) || root.transfer-status == "committing" || root.transfer-status == "done" : VerticalLayout {
+                            alignment: center;
+                            CheckIcon { tint: Theme.accent; icon-size: 11px; }
+                        }
+                        Text {
+                            text: "Check doubtful songs";
+                            font-size: 11px;
+                            font-weight: root.transfer-status == "ready" && root.transfer-unreviewed-count > 0 ? 700 : 500;
+                            color: root.transfer-status == "ready" && root.transfer-unreviewed-count > 0 ? Theme.accent : (root.transfer-status == "done" ? Theme.text-primary : Theme.text-muted);
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        if root.transfer-status == "done" : VerticalLayout {
+                            alignment: center;
+                            CheckIcon { tint: Theme.accent; icon-size: 11px; }
+                        }
+                        Text {
+                            text: "Create playlist";
+                            font-size: 11px;
+                            font-weight: root.transfer-status == "committing" || root.transfer-status == "done" ? 700 : 500;
+                            color: root.transfer-status == "committing" || root.transfer-status == "done" ? Theme.accent : Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4 KPI Summary Stat Cards (exact Aeri Screenshot 6 cards)
+        if root.transfer-status != "matching" : HorizontalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 64px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: root.transfer-filter == "matched" ? 1.5px : 1px;
+                border-color: root.transfer-filter == "matched" ? Theme.accent : Theme.border-subtle;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-transfer-filter("matched"); }
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.transfer-matched-count + ""; font-size: 18px; font-weight: 700; color: Theme.text-primary; }
+                    Text { text: "Matched"; font-size: 11px; color: Theme.text-muted; }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 64px;
+                border-radius: Theme.radius-md;
+                background: root.transfer-filter == "review" ? Theme.bg-active : Theme.bg-elevated;
+                border-width: root.transfer-filter == "review" ? 1.5px : 1px;
+                border-color: root.transfer-filter == "review" ? Theme.accent : Theme.border-subtle;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-transfer-filter("review"); }
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.transfer-review-count + "";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: root.transfer-review-count > 0 ? Theme.accent : Theme.text-primary;
+                    }
+                    Text {
+                        text: "Needs a look";
+                        font-size: 11px;
+                        color: root.transfer-review-count > 0 ? Theme.accent : Theme.text-muted;
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 64px;
+                border-radius: Theme.radius-md;
+                background: root.transfer-filter == "not_found" ? Theme.bg-active : Theme.bg-elevated;
+                border-width: root.transfer-filter == "not_found" ? 1.5px : 1px;
+                border-color: root.transfer-filter == "not_found" ? Theme.accent : Theme.border-subtle;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-transfer-filter("not_found"); }
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.transfer-not-found-count + ""; font-size: 18px; font-weight: 700; color: Theme.text-primary; }
+                    Text { text: "Not found"; font-size: 11px; color: Theme.text-muted; }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 64px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                VerticalLayout {
+                    padding: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.transfer-duplicate-count + ""; font-size: 18px; font-weight: 700; color: Theme.text-primary; }
+                    Text { text: "Duplicates, added once"; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                }
+            }
+        }
+
+        // Filter pills + pagination + Side-by-side table
+        if root.transfer-status != "matching" : VerticalLayout {
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    FilterTabPill {
+                        text: "All";
+                        active: root.transfer-filter == "all";
+                        clicked => { root.set-transfer-filter("all"); }
+                    }
+                    FilterTabPill {
+                        text: "Matched (" + root.transfer-matched-count + ")";
+                        active: root.transfer-filter == "matched";
+                        clicked => { root.set-transfer-filter("matched"); }
+                    }
+                    FilterTabPill {
+                        text: "Needs a look (" + root.transfer-review-count + ")";
+                        active: root.transfer-filter == "review";
+                        clicked => { root.set-transfer-filter("review"); }
+                    }
+                    FilterTabPill {
+                        text: "Not found (" + root.transfer-not-found-count + ")";
+                        active: root.transfer-filter == "not_found";
+                        clicked => { root.set-transfer-filter("not_found"); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Text {
+                        text: "Page " + root.transfer-page + " / " + root.transfer-total-pages;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        label: "Previous matches page";
+                        size: 28px;
+                        bordered: true;
+                        enabled: root.transfer-page > 1;
+                        clicked => { root.transfer-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; icon-size: 13px; }
+                    }
+                    IconButton {
+                        label: "Next matches page";
+                        size: 28px;
+                        bordered: true;
+                        enabled: root.transfer-page < root.transfer-total-pages;
+                        clicked => { root.transfer-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; icon-size: 13px; }
+                    }
+                }
+            }
+
+            table-card := Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+
+                    // Column headers (# | SOURCE | > | YOUTUBE MUSIC | STATUS)
+                    // Inner positioned elements decouple preferred-width to 0px so both
+                    // horizontal-stretch: 1 cells split 100% of remaining width 50/50 cleanly.
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-bottom: 4px;
+                        spacing: 14px;
+                        Text { width: 36px; text: "#"; font-size: 10px; font-weight: 700; color: Theme.text-muted; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 16px;
+                            clip: true;
+                            Text { x: 0px; y: 0px; width: parent.width; text: "SOURCE"; font-size: 10px; font-weight: 700; color: Theme.text-muted; }
+                        }
+                        Rectangle { width: 24px; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 16px;
+                            clip: true;
+                            Text { x: 0px; y: 0px; width: parent.width; text: "YOUTUBE MUSIC"; font-size: 10px; font-weight: 700; color: Theme.text-muted; }
+                        }
+                        Text { width: 124px; text: "STATUS"; font-size: 10px; font-weight: 700; color: Theme.text-muted; }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    if root.transfer-rows.length == 0 : Text {
+                        text: "No tracks in this filter.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+
+                    for row in root.transfer-rows : Rectangle {
+                        height: 56px;
+                        border-radius: Theme.radius-sm;
+                        background: row-ta.has-hover ? Theme.bg-hover : transparent;
+                        opacity: row.included ? 1.0 : 0.65;
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-transfer-inspector(row.index); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 14px;
+
+                            Text {
+                                width: 36px;
+                                text: row.track-number + "";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            // SOURCE column (decoupled inner layout -> exact 50% width, zero zig-zag)
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 38px;
+                                            height: 38px;
+                                            border-radius: 6px;
+                                            background: Theme.bg-canvas;
+                                            clip: true;
+                                            if row.has-source-cover : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: row.source-cover;
+                                                image-fit: cover;
+                                            }
+                                            if !row.has-source-cover : HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MusicNoteIcon { tint: Theme.text-muted; icon-size: 15px; }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: row.source-title;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: row.source-artist;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                width: 24px;
+                                alignment: center;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    ChevronRightIcon { tint: Theme.text-muted; icon-size: 13px; }
+                                }
+                            }
+
+                            // YOUTUBE MUSIC column (decoupled inner layout -> exact 50% width, zero zig-zag)
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 38px;
+                                            height: 38px;
+                                            border-radius: 6px;
+                                            background: Theme.bg-canvas;
+                                            clip: true;
+                                            if row.has-match-cover : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: row.match-cover;
+                                                image-fit: cover;
+                                            }
+                                            if !row.has-match-cover : HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MusicNoteIcon { tint: Theme.text-muted; icon-size: 15px; }
+                                                }
+                                            }
+                                            if row.has-match : Rectangle {
+                                                background: rplay-ta.has-hover ? #00000099 : transparent;
+                                                if rplay-ta.has-hover : HorizontalLayout {
+                                                    alignment: center;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        PlayIcon { tint: #ffffff; icon-size: 14px; }
+                                                    }
+                                                }
+                                                rplay-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.preview-transfer-track(row.match-id); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: row.has-match ? row.match-title : "No match found";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: row.has-match ? Theme.text-primary : Theme.accent-warm;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: row.has-match ? row.match-subtitle : row.reason;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // STATUS column (dot + label)
+                            HorizontalLayout {
+                                width: 124px;
+                                spacing: 7px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 4px;
+                                        background: row.status == "review" || row.status == "not_found"
+                                            ? Theme.accent
+                                            : (row.status == "skipped" ? Theme.text-muted : Theme.text-primary);
+                                    }
+                                }
+                                Text {
+                                    text: row.status == "by_title"
+                                        ? "Matched"
+                                        : (row.status == "matched"
+                                            ? "Matched"
+                                            : (row.status == "reviewed"
+                                                ? "Reviewed"
+                                                : (row.status == "review"
+                                                    ? "Needs a look"
+                                                    : (row.status == "duplicate"
+                                                        ? "Duplicate"
+                                                        : (row.status == "skipped" ? "Skipped" : "Not found")))));
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: row.status == "review" || row.status == "not_found"
+                                        ? Theme.accent
+                                        : Theme.text-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    // Bottom Commit Bar
+                    HorizontalLayout {
+                        padding-top: 6px;
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            MoodChip {
+                                text: "Private playlist";
+                                active: root.transfer-destination == "playlist";
+                                clicked => { root.set-transfer-destination("playlist"); }
+                            }
+                            MoodChip {
+                                text: "Liked Music";
+                                active: root.transfer-destination == "liked";
+                                clicked => { root.set-transfer-destination("liked"); }
+                            }
+                            MoodChip {
+                                text: "Play in Queue";
+                                active: root.transfer-destination == "queue";
+                                clicked => { root.set-transfer-destination("queue"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if root.transfer-destination != "queue" && !root.is-authenticated : PillButton {
+                                text: "Sign in with Google";
+                                clicked => { root.open-account-settings(); }
+                            }
+
+                            PillButton {
+                                text: root.transfer-status == "committing"
+                                    ? "Creating..."
+                                    : (root.transfer-destination == "queue"
+                                        ? "Play " + root.transfer-included-count + " Songs"
+                                        : (root.transfer-destination == "liked"
+                                            ? "Add " + root.transfer-included-count + " to Liked Music"
+                                            : "Create playlist (" + root.transfer-included-count + " songs)"));
+                                primary: true;
+                                enabled: root.transfer-status != "committing"
+                                    && root.transfer-included-count > 0
+                                    && (root.transfer-destination == "queue" || root.is-authenticated);
+                                clicked => {
+                                    root.commit-playlist-transfer(root.transfer-playlist-name, root.transfer-destination);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // SCREEN 3: Aeri Split-Pane Master-Detail "Check tracks (N)" (Screenshot 7)
+    // =========================================================================
+    if root.inspect-row-index >= 0 : VerticalLayout {
+        spacing: 14px;
+
+        // Top Header
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: "Check tracks (" + root.transfer-unreviewed-count + ")";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "These didn't match cleanly. Pick the right one, skip it, or keep the current pick. Click a cover to play it.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: "< All songs";
+                        clicked => { root.close-transfer-inspector(); }
+                    }
+                }
+                if root.transfer-unreviewed-count > 0 : VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: "Keep current picks for the rest";
+                        clicked => { root.keep-rest-doubtful(); }
+                    }
+                }
+            }
+        }
+
+        // Split-Pane Master-Detail Layout
+        HorizontalLayout {
+            spacing: 16px;
+
+            // Left Master Panel (300px track list: Needs a look / Matched)
+            Rectangle {
+                width: 300px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FilterTabPill {
+                            text: "Needs a look (" + root.transfer-review-count + ")";
+                            active: root.inspect-tab == "review";
+                            clicked => { root.set-inspect-tab("review"); }
+                        }
+                        FilterTabPill {
+                            text: "Matched (" + root.transfer-matched-count + ")";
+                            active: root.inspect-tab == "matched";
+                            clicked => { root.set-inspect-tab("matched"); }
+                        }
+                    }
+
+                    Flickable {
+                        height: min(440px, max(54px, root.inspect-master-rows.length * 54px));
+                        content-y <=> root.inspect-master-scroll-y;
+                        content-width: self.width;
+                        content-height: master-list.preferred-height;
+
+                        master-list := VerticalLayout {
+                            width: parent.width;
+                            spacing: 6px;
+                            alignment: start;
+
+                            for item in root.inspect-master-rows : Rectangle {
+                                height: 48px;
+                                border-radius: Theme.radius-sm;
+                                background: item.index == root.inspect-row-index
+                                    ? Theme.bg-active
+                                    : (m-ta.has-hover ? Theme.bg-hover : transparent);
+                                border-width: 1px;
+                                border-color: item.index == root.inspect-row-index ? Theme.accent : transparent;
+                                opacity: item.included ? 1.0 : 0.5;
+
+                                m-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-transfer-inspector(item.index); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 34px;
+                                            height: 34px;
+                                            border-radius: 5px;
+                                            background: Theme.bg-canvas;
+                                            clip: true;
+                                            if item.has-source-cover : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: item.source-cover;
+                                                image-fit: cover;
+                                            }
+                                            if !item.has-source-cover : HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MusicNoteIcon { tint: Theme.text-muted; icon-size: 14px; }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text {
+                                            text: item.source-title;
+                                            font-size: 12px;
+                                            font-weight: item.index == root.inspect-row-index ? 700 : 600;
+                                            color: Theme.text-primary;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: item.source-artist;
+                                            font-size: 10px;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.inspect-list-total-pages > 1 : HorizontalLayout {
+                        alignment: space-between;
+                        padding-top: 4px;
+                        IconButton {
+                            label: "Previous review list page";
+                            size: 26px;
+                            bordered: true;
+                            enabled: root.inspect-list-page > 1;
+                            clicked => { root.inspect-list-prev-page(); }
+                            ChevronLeftIcon { tint: Theme.text-primary; icon-size: 12px; }
+                        }
+                        Text {
+                            text: root.inspect-list-page + " / " + root.inspect-list-total-pages;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        IconButton {
+                            label: "Next review list page";
+                            size: 26px;
+                            bordered: true;
+                            enabled: root.inspect-list-page < root.inspect-list-total-pages;
+                            clicked => { root.inspect-list-next-page(); }
+                            ChevronRightIcon { tint: Theme.text-primary; icon-size: 12px; }
+                        }
+                    }
+                }
+            }
+
+            // Right Detail Panel (Candidate Radio Picker Card)
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    // Source song header
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 8px;
+                            background: Theme.bg-canvas;
+                            clip: true;
+                            if root.inspect-has-source-cover : Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.inspect-source-cover;
+                                image-fit: cover;
+                            }
+                            if !root.inspect-has-source-cover : HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    MusicNoteIcon { tint: Theme.accent; icon-size: 20px; }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: root.inspect-counter-label;
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                text: root.inspect-source-title;
+                                font-size: 17px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.inspect-source-duration != ""
+                                    ? root.inspect-source-artist + "  (" + root.inspect-source-duration + ")"
+                                    : root.inspect-source-artist;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Sub-header: PICK THE RIGHT ONE ON YOUTUBE MUSIC + Search YouTube Music toggle
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+                        Text {
+                            text: root.inspect-candidates.length > 0
+                                ? "PICK THE RIGHT ONE ON YOUTUBE MUSIC (" + root.inspect-candidates.length + ")"
+                                : "PICK THE RIGHT ONE ON YOUTUBE MUSIC";
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        PillButton {
+                            text: root.show-custom-search ? "Hide search" : "Search YouTube Music";
+                            clicked => { root.show-custom-search = !root.show-custom-search; }
+                        }
+                    }
+
+                    // Inline custom search input ("Find it yourself")
+                    if root.show-custom-search || root.inspect-candidates.length == 0 : HorizontalLayout {
+                        spacing: 8px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-canvas;
+                            border-width: csq-in.has-focus ? 2px : 1px;
+                            border-color: csq-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SearchIcon { tint: Theme.text-muted; icon-size: 14px; }
+                                }
+                                csq-in := TextInput {
+                                    horizontal-stretch: 1;
+                                    text <=> root.inspect-custom-query;
+                                    font-size: 13px;
+                                    color: Theme.text-primary;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accepted => { root.search-inspect-custom(root.inspect-custom-query); }
+                                }
+                            }
+                        }
+
+                        PillButton {
+                            text: root.inspect-searching ? "Searching..." : "Search";
+                            enabled: !root.inspect-searching && root.inspect-custom-query != "";
+                            clicked => { root.search-inspect-custom(root.inspect-custom-query); }
+                        }
+                    }
+
+                    if root.inspect-candidates.length == 0 : Text {
+                        text: "No candidates yet. Type a shorter title above and press Enter.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+
+                    // Scrollable Radio Candidate List (up to 16 results from custom search)
+                    if root.inspect-candidates.length > 0 : Flickable {
+                        height: min(392px, max(64px, root.inspect-candidates.length * 66px));
+                        content-y <=> root.inspect-cand-scroll-y;
+                        content-width: self.width;
+                        content-height: cand-list.preferred-height;
+
+                        cand-list := VerticalLayout {
+                            width: parent.width;
+                            spacing: 8px;
+                            alignment: start;
+
+                            for cand in root.inspect-candidates : Rectangle {
+                                height: 58px;
+                                border-radius: Theme.radius-sm;
+                                background: cand.selected ? Theme.bg-active : (cd-ta.has-hover ? Theme.bg-hover : Theme.bg-canvas);
+                                border-width: cand.selected ? 1.5px : 1px;
+                                border-color: cand.selected ? Theme.accent : Theme.border-subtle;
+                                clip: true;
+
+                                cd-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-inspect-candidate(cand.cand-index); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        horizontal-stretch: 1;
+
+                                        // Radio indicator
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 16px;
+                                                height: 16px;
+                                                border-radius: 8px;
+                                                border-width: 1.5px;
+                                                border-color: cand.selected ? Theme.accent : Theme.border-control;
+                                                if cand.selected : Rectangle {
+                                                    x: 4px;
+                                                    y: 4px;
+                                                    width: 8px;
+                                                    height: 8px;
+                                                    border-radius: 4px;
+                                                    background: Theme.accent;
+                                                }
+                                            }
+                                        }
+
+                                        // 40x40 Cover with click-to-play preview
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 40px;
+                                                border-radius: 6px;
+                                                background: Theme.bg-elevated;
+                                                clip: true;
+
+                                                if cand.has-cover : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: cand.cover;
+                                                    image-fit: cover;
+                                                }
+                                                if !cand.has-cover : HorizontalLayout {
+                                                    alignment: center;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        MusicNoteIcon { tint: Theme.text-muted; icon-size: 16px; }
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    background: cp-ta.has-hover ? #00000099 : transparent;
+                                                    if cp-ta.has-hover : HorizontalLayout {
+                                                        alignment: center;
+                                                        VerticalLayout {
+                                                            alignment: center;
+                                                            PlayIcon { tint: #ffffff; icon-size: 14px; }
+                                                        }
+                                                    }
+                                                    cp-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.preview-transfer-track(cand.video-id); }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text {
+                                                text: cand.title;
+                                                font-size: 13px;
+                                                font-weight: cand.selected ? 700 : 600;
+                                                color: Theme.text-primary;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: cand.subtitle;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    // Right badges: CURRENT PICK + SONG/VIDEO + duration
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+
+                                        if cand.is-current-pick : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 20px;
+                                                border-radius: 4px;
+                                                background: Theme.bg-active;
+                                                border-width: 1px;
+                                                border-color: Theme.accent;
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 6px;
+                                                    Text {
+                                                        text: "CURRENT PICK";
+                                                        font-size: 9px;
+                                                        font-weight: 700;
+                                                        color: Theme.accent;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 20px;
+                                                border-radius: 4px;
+                                                background: Theme.bg-elevated;
+                                                border-width: 1px;
+                                                border-color: Theme.border-control;
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 6px;
+                                                    Text {
+                                                        text: cand.kind-label;
+                                                        font-size: 9px;
+                                                        font-weight: 700;
+                                                        color: Theme.text-muted;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            text: cand.duration;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom action bar: Skip this song | Keep current pick / Use selected
+                    HorizontalLayout {
+                        padding-top: 6px;
+                        alignment: space-between;
+
+                        PillButton {
+                            text: "Skip this song";
+                            clicked => { root.skip-inspect-row(); }
+                        }
+
+                        PillButton {
+                            text: root.inspect-using-current-pick ? "Keep current pick" : "Use selected";
+                            primary: true;
+                            enabled: root.inspect-candidates.length > 0;
+                            clicked => { root.confirm-inspect-row(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

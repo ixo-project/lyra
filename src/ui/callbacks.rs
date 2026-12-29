@@ -6,27 +6,32 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::core::AppCommand;
 use crate::innertube::{SearchFilter, Track};
+use crate::integrations::discord_rpc::DiscordRpcBridge;
 use crate::integrations::media_controls::MediaControlsBridge;
 use crate::lyrics::LyricsState;
-use crate::ui::state::{ShellState, filter_placeholder_by_mood};
+use crate::ui::settings_callbacks::wire_settings;
+use crate::ui::state::{QUEUE_PAGE_SIZE, ShellState, filter_placeholder_by_mood};
+use crate::ui::transfer_callbacks::wire_transfer;
 use crate::ui::{AppWindow, UiImageCache, UiModels, dispatch_refresh, sync_ui};
 
 #[derive(Clone)]
-struct UiCtx {
-    state: Rc<RefCell<ShellState>>,
-    img_cache: Rc<RefCell<UiImageCache>>,
-    models: Rc<UiModels>,
-    media: Rc<RefCell<Option<MediaControlsBridge>>>,
-    cmd_tx: UnboundedSender<AppCommand>,
+pub(super) struct UiCtx {
+    pub(super) state: Rc<RefCell<ShellState>>,
+    pub(super) img_cache: Rc<RefCell<UiImageCache>>,
+    pub(super) models: Rc<UiModels>,
+    pub(super) media: Rc<RefCell<Option<MediaControlsBridge>>>,
+    pub(super) discord: Rc<RefCell<DiscordRpcBridge>>,
+    pub(super) cmd_tx: UnboundedSender<AppCommand>,
 }
 
 impl UiCtx {
-    fn sync(&self, app: &AppWindow) {
+    pub(super) fn sync(&self, app: &AppWindow) {
         sync_ui(
             &mut self.state.borrow_mut(),
             &mut self.img_cache.borrow_mut(),
             &self.models,
             &mut self.media.borrow_mut(),
+            &mut self.discord.borrow_mut(),
             app,
             &self.cmd_tx,
         );
@@ -39,6 +44,7 @@ pub(super) fn wire_callbacks(
     img_cache: Rc<RefCell<UiImageCache>>,
     models: Rc<UiModels>,
     media: Rc<RefCell<Option<MediaControlsBridge>>>,
+    discord: Rc<RefCell<DiscordRpcBridge>>,
     cmd_tx: UnboundedSender<AppCommand>,
 ) {
     let ctx = UiCtx {
@@ -46,10 +52,13 @@ pub(super) fn wire_callbacks(
         img_cache,
         models,
         media,
+        discord,
         cmd_tx,
     };
     wire_navigation(app, &ctx);
-    wire_settings_and_search(app, &ctx);
+    wire_settings(app, &ctx);
+    wire_transfer(app, &ctx);
+    wire_search(app, &ctx);
     wire_shelves_and_playback(app, &ctx);
 }
 
@@ -66,6 +75,15 @@ fn wire_navigation(app: &AppWindow, ctx: &UiCtx) {
                     let _ = c.cmd_tx.send(AppCommand::LoadExplore);
                 } else if !s.preview_enabled && view == "home" && s.live_home_tracks.is_empty() {
                     dispatch_refresh(&mut s, &c.cmd_tx);
+                } else if !s.preview_enabled
+                    && view == "library"
+                    && s.is_authenticated
+                    && s.library_state != "ready"
+                    && s.library_state != "loading"
+                {
+                    s.library_state = "loading".to_string();
+                    s.library_error.clear();
+                    let _ = c.cmd_tx.send(AppCommand::LoadLibrary);
                 }
             }
             c.sync(&app);
@@ -128,6 +146,12 @@ fn wire_navigation(app: &AppWindow, ctx: &UiCtx) {
             } else {
                 name
             };
+            if next.as_str() == "queue" {
+                let mut s = c.state.borrow_mut();
+                if let Some(idx) = s.queue.current_index() {
+                    s.queue_page = (idx / QUEUE_PAGE_SIZE) + 1;
+                }
+            }
             app.set_right_drawer(next);
             c.sync(&app);
         }
@@ -157,87 +181,50 @@ fn wire_navigation(app: &AppWindow, ctx: &UiCtx) {
     });
 }
 
-fn wire_settings_and_search(app: &AppWindow, ctx: &UiCtx) {
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_toggle_sidebar(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.sidebar_collapsed = !s.config.sidebar_collapsed;
-            app.set_sidebar_collapsed(s.config.sidebar_collapsed);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_toggle_dark_mode(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.dark_mode = !s.config.dark_mode;
-            app.set_dark_mode(s.config.dark_mode);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_toggle_glass_mode(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.glass_mode = !s.config.glass_mode;
-            app.set_glass_mode(s.config.glass_mode);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_save_yt_dlp_path(move |path| {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            let trimmed = path.trim();
-            s.config.yt_dlp_path = if trimmed.is_empty() {
-                "yt-dlp".to_string()
-            } else {
-                trimmed.to_string()
-            };
-            app.set_yt_dlp_path(SharedString::from(&s.config.yt_dlp_path));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_select_cookie_browser(move |browser| {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.cookies_from_browser = browser.trim().to_string();
-            app.set_cookies_from_browser(SharedString::from(&s.config.cookies_from_browser));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_save_cookies(move |browser, file| {
-        if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.cookies_from_browser = browser.trim().to_string();
-            s.config.cookies_file = file.trim().to_string();
-            app.set_cookies_from_browser(SharedString::from(&s.config.cookies_from_browser));
-            app.set_cookies_file(SharedString::from(&s.config.cookies_file));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-        }
-    });
-
+fn wire_search(app: &AppWindow, ctx: &UiCtx) {
     let weak = app.as_weak();
     let c = ctx.clone();
     app.on_submit_search(move |query| {
         if let Some(app) = weak.upgrade() {
+            let trimmed = query.trim().to_string();
+            if let Some(link) = crate::transfer::sources::detect_external_music_url(&trimmed) {
+                if link.is_single_track() {
+                    {
+                        let mut s = c.state.borrow_mut();
+                        s.submitted_query = trimmed.clone();
+                        s.history.navigate("search");
+                        s.content_state = "loading".to_string();
+                        let _ = c.cmd_tx.send(AppCommand::ResolveExternalMusicLink {
+                            url: trimmed,
+                        });
+                    }
+                    c.sync(&app);
+                    return;
+                } else {
+                    {
+                        let mut s = c.state.borrow_mut();
+                        s.history.navigate("transfer");
+                        s.transfer_status = "matching".to_string();
+                        s.transfer_message.clear();
+                        s.transfer_current_song.clear();
+                        s.transfer_done = 0;
+                        s.transfer_total = 0;
+                        s.transfer_session = None;
+                        s.inspect_row_index = None;
+                        s.created_playlist_id.clear();
+                    }
+                    app.set_settings_open(false);
+                    app.set_transfer_input(SharedString::from(&trimmed));
+                    let _ = c.cmd_tx.send(AppCommand::StartPlaylistTransfer {
+                        input: trimmed,
+                    });
+                    c.sync(&app);
+                    return;
+                }
+            }
             {
                 let mut s = c.state.borrow_mut();
-                s.submitted_query = query.trim().to_string();
+                s.submitted_query = trimmed;
                 s.history.navigate("search");
                 if !s.preview_enabled && !s.submitted_query.is_empty() {
                     s.content_state = "loading".to_string();
@@ -304,35 +291,6 @@ fn wire_settings_and_search(app: &AppWindow, ctx: &UiCtx) {
             c.sync(&app);
         }
     });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
-    app.on_toggle_preview_placeholders(move || {
-        if let Some(app) = weak.upgrade() {
-            {
-                let mut s = c.state.borrow_mut();
-                s.preview_enabled = !s.preview_enabled;
-                s.mixes_page = 1;
-                s.listen_page = 1;
-                let _ = c.cmd_tx.send(AppCommand::AudioStop);
-                if !s.preview_enabled {
-                    s.queue.clear_all();
-                    s.now_track = None;
-                    s.lyrics_state = LyricsState::Idle;
-                    s.last_active_lyric_idx = None;
-                    s.autoplay_inflight_seed = None;
-                    s.is_playing = false;
-                    s.set_buffering(false);
-                    s.stream_active = false;
-                    s.progress_ratio = 0.0;
-                    s.elapsed_ms = 0;
-                    s.elapsed_secs = 0;
-                    dispatch_refresh(&mut s, &c.cmd_tx);
-                }
-            }
-            c.sync(&app);
-        }
-    });
 }
 
 fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
@@ -367,7 +325,8 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
             {
                 let mut s = c.state.borrow_mut();
                 let tracks: Vec<Track> = if s.preview_enabled {
-                    filter_placeholder_by_mood(&s.placeholder.tracks, &s.active_mood)
+                    let mood = s.active_mood.clone();
+                    filter_placeholder_by_mood(&s.placeholder_catalog().tracks, &mood)
                         .into_iter()
                         .cloned()
                         .collect()
@@ -411,6 +370,30 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
             {
                 let mut s = c.state.borrow_mut();
                 s.listen_page = s.listen_page.saturating_add(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_history_prev_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.history_page = s.history_page.saturating_sub(1).max(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_history_next_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.history_page = s.history_page.saturating_add(1);
             }
             c.sync(&app);
         }
@@ -476,8 +459,23 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
             {
                 let mut s = c.state.borrow_mut();
                 let key = id.to_string();
-                if !s.liked_ids.remove(&key) {
-                    s.liked_ids.insert(key);
+                let liked = if s.liked_ids.remove(&key) {
+                    s.live_liked_tracks.retain(|t| t.video_id != key);
+                    false
+                } else {
+                    s.liked_ids.insert(key.clone());
+                    if let Some(track) = s.find_track(&key)
+                        && !s.live_liked_tracks.iter().any(|t| t.video_id == key)
+                    {
+                        s.live_liked_tracks.insert(0, track);
+                    }
+                    true
+                };
+                if s.is_authenticated && !s.preview_enabled {
+                    let _ = c.cmd_tx.send(AppCommand::SetTrackLiked {
+                        video_id: key,
+                        liked,
+                    });
                 }
             }
             c.sync(&app);
@@ -490,11 +488,185 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
         if let Some(app) = weak.upgrade() {
             {
                 let mut s = c.state.borrow_mut();
-                if let Some(id) = s.now_track.as_ref().map(|t| t.video_id.clone())
-                    && !s.liked_ids.remove(&id)
-                {
-                    s.liked_ids.insert(id);
+                if let Some(track) = s.now_track.clone() {
+                    let id = track.video_id.clone();
+                    let liked = if s.liked_ids.remove(&id) {
+                        s.live_liked_tracks.retain(|t| t.video_id != id);
+                        false
+                    } else {
+                        s.liked_ids.insert(id.clone());
+                        if !s.live_liked_tracks.iter().any(|t| t.video_id == id) {
+                            s.live_liked_tracks.insert(0, track);
+                        }
+                        true
+                    };
+                    if s.is_authenticated && !s.preview_enabled {
+                        let _ = c.cmd_tx.send(AppCommand::SetTrackLiked {
+                            video_id: id,
+                            liked,
+                        });
+                    }
                 }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_download_track(move |id| {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if !s.preview_enabled
+                    && let Some(track) = s.find_track(id.as_str())
+                {
+                    s.download_status = format!("Queued offline download: {}...", track.title);
+                    let _ = c.cmd_tx.send(AppCommand::DownloadTrack { track });
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_download_now(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if !s.preview_enabled
+                    && let Some(track) = s.now_track.clone()
+                {
+                    s.download_status = format!("Queued offline download: {}...", track.title);
+                    let _ = c.cmd_tx.send(AppCommand::DownloadTrack { track });
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_remove_download(move |id| {
+        if let Some(app) = weak.upgrade() {
+            let _ = c.cmd_tx.send(AppCommand::RemoveDownload {
+                video_id: id.to_string(),
+            });
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_play_all_liked(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                let tracks: Vec<Track> = if s.preview_enabled {
+                    s.placeholder_catalog()
+                        .tracks
+                        .iter()
+                        .map(|(t, _)| t.clone())
+                        .collect()
+                } else {
+                    s.live_liked_tracks.clone()
+                };
+                if let Some(first) = s.play_track_list(tracks, 0)
+                    && !s.preview_enabled
+                {
+                    let _ = c.cmd_tx.send(AppCommand::PlayTrack { track: first });
+                    if let Some(next_id) = s.next_queue_video_id() {
+                        let _ = c.cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
+                    }
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_library_prev_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.library_page = s.library_page.saturating_sub(1).max(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_library_next_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.library_page = s.library_page.saturating_add(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_library_pl_prev_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.library_pl_page = s.library_pl_page.saturating_sub(1).max(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_library_pl_next_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.library_pl_page = s.library_pl_page.saturating_add(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_play_all_downloads(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                let tracks: Vec<Track> = s.downloads.iter().map(|d| d.to_track()).collect();
+                if let Some(first) = s.play_track_list(tracks, 0) {
+                    let _ = c.cmd_tx.send(AppCommand::PlayTrack { track: first });
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_downloads_prev_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.downloads_page = s.downloads_page.saturating_sub(1).max(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_downloads_next_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.downloads_page = s.downloads_page.saturating_add(1);
             }
             c.sync(&app);
         }
@@ -508,16 +680,17 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
                 let mut s = c.state.borrow_mut();
                 if s.preview_enabled {
                     let mood = s
-                        .placeholder
+                        .placeholder_catalog()
                         .cards
                         .iter()
                         .find(|(card, _)| card.id == card_id.as_str())
                         .map(|(_, m)| m.clone())
                         .unwrap_or_default();
-                    let tracks: Vec<Track> = filter_placeholder_by_mood(&s.placeholder.tracks, &mood)
-                        .into_iter()
-                        .cloned()
-                        .collect();
+                    let tracks: Vec<Track> =
+                        filter_placeholder_by_mood(&s.placeholder_catalog().tracks, &mood)
+                            .into_iter()
+                            .cloned()
+                            .collect();
                     if s.play_track_list(tracks, 0).is_some() {
                         app.set_right_drawer(SharedString::from("queue"));
                     }
@@ -538,19 +711,27 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
         if let Some(app) = weak.upgrade() {
             {
                 let mut s = c.state.borrow_mut();
-                let mood = s
-                    .placeholder
-                    .playlists
-                    .iter()
-                    .find(|p| p.id == pl_id.as_str())
-                    .map(|p| p.mood.clone())
-                    .unwrap_or_default();
-                let tracks: Vec<Track> = filter_placeholder_by_mood(&s.placeholder.tracks, &mood)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                if s.play_track_list(tracks, 0).is_some() {
-                    app.set_right_drawer(SharedString::from("queue"));
+                if s.preview_enabled {
+                    let mood = s
+                        .placeholder_catalog()
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == pl_id.as_str())
+                        .map(|p| p.mood.clone())
+                        .unwrap_or_default();
+                    let tracks: Vec<Track> =
+                        filter_placeholder_by_mood(&s.placeholder_catalog().tracks, &mood)
+                            .into_iter()
+                            .cloned()
+                            .collect();
+                    if s.play_track_list(tracks, 0).is_some() {
+                        app.set_right_drawer(SharedString::from("queue"));
+                    }
+                } else {
+                    s.status_notice = "Loading playlist tracks...".to_string();
+                    let _ = c.cmd_tx.send(AppCommand::OpenCollection {
+                        browse_id: pl_id.to_string(),
+                    });
                 }
             }
             c.sync(&app);
@@ -573,7 +754,27 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
                                 s.stream_active = true;
                                 s.set_buffering(true);
                                 s.status_notice.clear();
-                                let _ = c.cmd_tx.send(AppCommand::PlayTrack { track });
+                                let start_at_secs = s.elapsed_secs as f32;
+                                if start_at_secs > 1.0 {
+                                    s.seek_hold_until = Some(
+                                        std::time::Instant::now()
+                                            + std::time::Duration::from_millis(900),
+                                    );
+                                }
+                                let _ = c.cmd_tx.send(AppCommand::PlayTrackAt {
+                                    track,
+                                    start_at_secs,
+                                });
+                                if let Some(next_id) = s.next_queue_video_id() {
+                                    let _ = c
+                                        .cmd_tx
+                                        .send(AppCommand::PrefetchTrack { video_id: next_id });
+                                }
+                                if let Some(seed) = s.take_autoplay_seed_if_needed() {
+                                    let _ = c.cmd_tx.send(AppCommand::LoadAutoplayRadio {
+                                        seed_video_id: seed,
+                                    });
+                                }
                             }
                         } else {
                             let _ = c.cmd_tx.send(AppCommand::AudioPause);
@@ -686,7 +887,32 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
             {
                 let mut s = c.state.borrow_mut();
                 s.queue.clear_upcoming();
+                s.queue_page = 1;
                 s.autoplay_inflight_seed = None;
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_queue_prev_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.queue_page = s.queue_page.saturating_sub(1).max(1);
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_queue_next_page(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.queue_page = s.queue_page.saturating_add(1);
             }
             c.sync(&app);
         }
@@ -758,9 +984,28 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_preview_volume(move |ratio| {
+        if let Some(app) = weak.upgrade() {
+            let (vol, muted) = {
+                let mut s = c.state.borrow_mut();
+                s.config.volume = ratio.clamp(0.0, 1.0);
+                s.muted = s.config.volume <= 0.001;
+                let _ = c.cmd_tx.send(AppCommand::AudioVolume {
+                    volume: s.config.volume,
+                    muted: s.muted,
+                });
+                (s.config.volume, s.muted)
+            };
+            app.set_volume_ratio(vol);
+            app.set_muted(muted);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_set_volume(move |ratio| {
         if let Some(app) = weak.upgrade() {
-            {
+            let (vol, muted) = {
                 let mut s = c.state.borrow_mut();
                 s.config.volume = ratio.clamp(0.0, 1.0);
                 s.muted = s.config.volume <= 0.001;
@@ -769,8 +1014,10 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
                     muted: s.muted,
                 });
                 let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
-            }
-            c.sync(&app);
+                (s.config.volume, s.muted)
+            };
+            app.set_volume_ratio(vol);
+            app.set_muted(muted);
         }
     });
 

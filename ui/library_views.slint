@@ -1,0 +1,514 @@
+import { Theme } from "theme.slint";
+import { ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
+import {
+    TrackItem, ShelfCardItem, IconButton, PillButton, TrackGridRow, SquareShelfCard, StateBanner
+} from "components.slint";
+
+export component LibraryView inherits VerticalLayout {
+    in property <bool> is-authenticated: false;
+    in property <string> account-badge: "";
+    in property <bool> preview-placeholders: false;
+    in property <string> library-state: "empty";
+    in property <string> library-error: "";
+    in property <string> now-id: "";
+    in property <int> library-page: 1;
+    in property <int> library-total-pages: 1;
+    in property <[TrackItem]> library-col-1: [];
+    in property <[TrackItem]> library-col-2: [];
+    in property <[TrackItem]> library-col-3: [];
+    in property <int> library-pl-page: 1;
+    in property <int> library-pl-total-pages: 1;
+    in property <[ShelfCardItem]> library-playlists: [];
+    in property <int> history-page: 1;
+    in property <int> history-total-pages: 1;
+    in property <[TrackItem]> history-col-1: [];
+    in property <[TrackItem]> history-col-2: [];
+    in property <[TrackItem]> history-col-3: [];
+
+    callback open-settings();
+    callback open-import-modal();
+    callback export-liked-csv();
+    callback refresh-library();
+    callback play-all-liked();
+    callback library-prev-page();
+    callback library-next-page();
+    callback library-pl-prev-page();
+    callback library-pl-next-page();
+    callback history-prev-page();
+    callback history-next-page();
+    callback play-track(string);
+    callback toggle-like-track(string);
+    callback download-track(string);
+    callback hover-track(string);
+    callback open-shelf-card(string);
+
+    spacing: 22px;
+    alignment: start;
+
+    HorizontalLayout {
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Text {
+                text: "Library";
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+
+            if root.is-authenticated : Rectangle {
+                border-radius: Theme.radius-pill;
+                background: Theme.bg-active;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+
+                    Text {
+                        text: root.account-badge != "" ? root.account-badge : "Connected";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            PillButton {
+                text: "Import Spotify / Apple";
+                clicked => { root.open-import-modal(); }
+            }
+
+            if root.is-authenticated || root.preview-placeholders : PillButton {
+                text: "Export CSV";
+                clicked => { root.export-liked-csv(); }
+            }
+
+            if root.is-authenticated || root.preview-placeholders : PillButton {
+                text: "Refresh";
+                clicked => { root.refresh-library(); }
+            }
+        }
+    }
+
+    if !root.is-authenticated && !root.preview-placeholders : StateBanner {
+        state: "empty";
+        cat-kind: "box";
+        title: "Sign in to load your YouTube Music Library";
+        message: "Sign in with your Google account in Settings to load your Liked Music, personal playlists, and listening history.";
+        action-label: "Sign in with Google";
+        action-clicked => { root.open-settings(); }
+    }
+
+    if (root.is-authenticated || root.preview-placeholders) && root.library-state != "ready" : StateBanner {
+        state: root.library-state;
+        cat-kind: "box";
+        title: "Your Library is empty";
+        message: root.library-state == "error"
+            ? root.library-error
+            : (root.library-state == "loading"
+                ? "Loading Liked Music and personal playlists from YouTube Music..."
+                : "No liked songs or playlists were returned for this account.");
+        action-label: root.library-state == "loading" ? "" : "Retry";
+        action-clicked => { root.refresh-library(); }
+    }
+
+    if (root.is-authenticated || root.preview-placeholders) && root.library-state == "ready" : VerticalLayout {
+        spacing: 26px;
+
+        // Shelf 1: Liked Music (3x4 paged, <= 12 tracks/page)
+        VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Liked Music";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Page " + root.library-page + " / " + root.library-total-pages;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    PillButton {
+                        text: "Play all";
+                        primary: true;
+                        enabled: root.library-col-1.length > 0;
+                        clicked => { root.play-all-liked(); }
+                    }
+
+                    IconButton {
+                        label: "Previous liked music page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.library-page > 1;
+                        clicked => { root.library-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+
+                    IconButton {
+                        label: "Next liked music page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.library-page < root.library-total-pages;
+                        clicked => { root.library-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            if root.library-col-1.length == 0 : StateBanner {
+                state: "empty";
+                cat-kind: "box";
+                title: "No liked tracks yet";
+                message: "Click the heart button on any song to save it to your Liked Music.";
+            }
+
+            if root.library-col-1.length > 0 : HorizontalLayout {
+                spacing: 14px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.library-col-1 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.library-col-2 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.library-col-3 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+            }
+        }
+
+        // Shelf 2: Your Playlists (<= 6 visible cards/page)
+        if root.library-playlists.length > 0 : VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Your Playlists";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Page " + root.library-pl-page + " / " + root.library-pl-total-pages;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    IconButton {
+                        label: "Previous playlists page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.library-pl-page > 1;
+                        clicked => { root.library-pl-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+
+                    IconButton {
+                        label: "Next playlists page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.library-pl-page < root.library-pl-total-pages;
+                        clicked => { root.library-pl-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            Flickable {
+                height: 200px;
+                content-height: 200px;
+                content-width: lib-pl-row.preferred-width;
+
+                lib-pl-row := HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    for card in root.library-playlists : SquareShelfCard {
+                        item: card;
+                        clicked(id) => { root.open-shelf-card(id); }
+                    }
+                }
+            }
+        }
+
+        // Shelf 3: Recent Listening History (3x4 paged, <= 12 tracks/page)
+        if root.history-col-1.length > 0 : VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Recent History";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Page " + root.history-page + " / " + root.history-total-pages;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    IconButton {
+                        label: "Previous history page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.history-page > 1;
+                        clicked => { root.history-prev-page(); }
+                        ChevronLeftIcon { tint: Theme.text-primary; }
+                    }
+
+                    IconButton {
+                        label: "Next history page";
+                        size: 32px;
+                        bordered: true;
+                        enabled: root.history-page < root.history-total-pages;
+                        clicked => { root.history-next-page(); }
+                        ChevronRightIcon { tint: Theme.text-primary; }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 14px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.history-col-1 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.history-col-2 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    for item in root.history-col-3 : TrackGridRow {
+                        item: item;
+                        active: root.now-id == item.id;
+                        play-clicked(id) => { root.play-track(id); }
+                        like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
+                        hovered(id) => { root.hover-track(id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DownloadsView inherits VerticalLayout {
+    in property <string> now-id: "";
+    in property <[TrackItem]> download-items: [];
+    in property <int> downloads-page: 1;
+    in property <int> downloads-total-pages: 1;
+    in property <string> downloads-summary: "";
+    in property <string> download-status: "";
+
+    callback play-all-downloads();
+    callback downloads-prev-page();
+    callback downloads-next-page();
+    callback play-track(string);
+    callback toggle-like-track(string);
+    callback remove-download(string);
+
+    spacing: 16px;
+    alignment: start;
+
+    HorizontalLayout {
+        alignment: space-between;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: "Offline Downloads";
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+            if root.downloads-summary != "" : Text {
+                text: root.downloads-summary;
+                font-size: 12px;
+                color: Theme.text-muted;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+
+            PillButton {
+                text: "Play all offline";
+                primary: true;
+                enabled: root.download-items.length > 0;
+                clicked => { root.play-all-downloads(); }
+            }
+
+            if root.downloads-total-pages > 1 : IconButton {
+                label: "Previous downloads page";
+                size: 32px;
+                bordered: true;
+                enabled: root.downloads-page > 1;
+                clicked => { root.downloads-prev-page(); }
+                ChevronLeftIcon { tint: Theme.text-primary; }
+            }
+
+            if root.downloads-total-pages > 1 : IconButton {
+                label: "Next downloads page";
+                size: 32px;
+                bordered: true;
+                enabled: root.downloads-page < root.downloads-total-pages;
+                clicked => { root.downloads-next-page(); }
+                ChevronRightIcon { tint: Theme.text-primary; }
+            }
+        }
+    }
+
+    if root.download-status != "" : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-active;
+        border-width: 1px;
+        border-color: Theme.accent;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+
+            Text {
+                text: root.download-status;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    if root.download-items.length == 0 : StateBanner {
+        state: "empty";
+        cat-kind: "box";
+        title: "No offline downloads yet";
+        message: "Click the download icon on any track row or in the player bar to save M4A audio with cover art and metadata tags for offline playback.";
+    }
+
+    if root.download-items.length > 0 : VerticalLayout {
+        spacing: 8px;
+        for item in root.download-items : TrackGridRow {
+            item: item;
+            active: root.now-id == item.id;
+            show-remove-download: true;
+            play-clicked(id) => { root.play-track(id); }
+            like-clicked(id) => { root.toggle-like-track(id); }
+            remove-download-clicked(id) => { root.remove-download(id); }
+        }
+    }
+}

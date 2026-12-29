@@ -1,14 +1,23 @@
 use std::collections::HashSet;
 
 use crate::core::config::AppConfig;
-use crate::core::queue::PlaybackQueue;
-use crate::innertube::{MoodChipModel, ShelfCard, Track};
+use crate::core::queue::{PlaybackQueue, RepeatMode};
+use crate::core::session::SavedSession;
+use crate::downloader::{DownloadEntry, format_bytes};
+use crate::innertube::{AccountProfile, MoodChipModel, ShelfCard, Track};
 use crate::lyrics::{LyricLine, LyricsState};
+use crate::transfer::TransferSession;
+use crate::transfer::spotify_account::SpotifyPlaylistSummary;
 
 pub const MIXES_COLS: usize = 3;
 pub const MIXES_ROWS: usize = 4;
 pub const MIXES_PAGE_SIZE: usize = MIXES_COLS * MIXES_ROWS; // 12 tracks per shelf page
 pub const LISTEN_PAGE_SIZE: usize = 6; // max 6 visible square cards
+pub const DOWNLOADS_PAGE_SIZE: usize = 12; // max 12 visible offline rows
+pub const TRANSFER_PAGE_SIZE: usize = 8; // max 8 visible transfer review rows
+pub const SPOTIFY_PL_PAGE_SIZE: usize = 6; // max 6 visible Spotify playlist checklist rows
+pub const INSPECT_LIST_PAGE_SIZE: usize = 12; // max 12 visible split-pane master rows (scrollable)
+pub const QUEUE_PAGE_SIZE: usize = 8; // max 8 visible queue drawer rows (all fetch thumbs)
 pub const SIDEBAR_PLAYLIST_LIMIT: usize = 5;
 pub const THUMBNAIL_LRU_CAP: usize = 32;
 
@@ -168,6 +177,7 @@ pub fn build_placeholder_catalog() -> PlaceholderCatalog {
                     album: Some((*album).to_string()),
                     duration_secs: Some(*secs),
                     thumbnail_url: None,
+                    is_video: false,
                 },
                 (*mood).to_string(),
             )
@@ -236,26 +246,31 @@ pub fn build_placeholder_lyrics(track_title: &str) -> Vec<LyricLine> {
             timestamp_ms: Some(0),
             text: format!("[Placeholder] Intro for {track_title}"),
             is_instrumental: false,
+            words: Vec::new(),
         },
         LyricLine {
             timestamp_ms: Some(28_000),
             text: "[Placeholder] First synced line - click any line to seek".to_string(),
             is_instrumental: false,
+            words: Vec::new(),
         },
         LyricLine {
             timestamp_ms: Some(64_000),
             text: "[Placeholder] Synced lyrics highlight automatically during playback".to_string(),
             is_instrumental: false,
+            words: Vec::new(),
         },
         LyricLine {
             timestamp_ms: Some(108_000),
             text: "[Placeholder] Fallback order: LRCLIB synced -> YouTube Music -> plain".to_string(),
             is_instrumental: false,
+            words: Vec::new(),
         },
         LyricLine {
             timestamp_ms: Some(152_000),
             text: "[Placeholder] Outro fade".to_string(),
             is_instrumental: false,
+            words: Vec::new(),
         },
     ]
 }
@@ -299,7 +314,7 @@ pub struct ShellState {
     pub config: AppConfig,
     pub history: NavHistory,
     pub preview_enabled: bool,
-    pub placeholder: PlaceholderCatalog,
+    placeholder: Option<PlaceholderCatalog>,
 
     // Live InnerTube state
     pub content_state: String,
@@ -312,6 +327,51 @@ pub struct ShellState {
     pub live_search_tracks: Vec<Track>,
     pub live_search_cards: Vec<ShelfCard>,
 
+    // Account Auth & Library state
+    pub is_authenticated: bool,
+    pub google_login_busy: bool,
+    pub auth_status_note: String,
+    pub account_profile: Option<AccountProfile>,
+    pub library_state: String,
+    pub library_error: String,
+    pub live_liked_tracks: Vec<Track>,
+    pub live_library_playlists: Vec<ShelfCard>,
+    pub live_history_tracks: Vec<Track>,
+    pub library_page: usize,
+    pub library_pl_page: usize,
+    pub history_page: usize,
+
+    // Spotify Account & Full-Stage Playlist Transfer state (cleared on demand for 0 MB idle RAM)
+    pub spotify_signed_in: bool,
+    pub spotify_login_busy: bool,
+    pub spotify_account_name: String,
+    pub spotify_playlists: Vec<SpotifyPlaylistSummary>,
+    pub spotify_pl_page: usize,
+    pub selected_spotify_id: String,
+    pub transfer_session: Option<TransferSession>,
+    pub transfer_status: String,
+    pub transfer_message: String,
+    pub transfer_current_song: String,
+    pub transfer_done: usize,
+    pub transfer_total: usize,
+    pub transfer_filter: String,
+    pub transfer_destination: String,
+    pub transfer_page: usize,
+    pub created_playlist_id: String,
+    pub inspect_row_index: Option<usize>,
+    pub inspect_tab: String,
+    pub inspect_list_page: usize,
+    pub inspect_searching: bool,
+
+    // Offline Downloads state
+    pub downloads: Vec<DownloadEntry>,
+    pub downloaded_ids: HashSet<String>,
+    pub downloads_page: usize,
+    pub download_status: String,
+
+    // Window / Tray visibility state
+    pub window_hidden: bool,
+
     pub active_mood: String,
     pub submitted_query: String,
     pub search_filter: String,
@@ -321,21 +381,29 @@ pub struct ShellState {
     // Playback & Queue state
     pub liked_ids: HashSet<String>,
     pub queue: PlaybackQueue,
+    pub queue_page: usize,
     pub now_track: Option<Track>,
     pub lyrics_state: LyricsState,
     pub last_active_lyric_idx: Option<usize>,
+    pub last_active_lyric_progress: f32,
     pub autoplay_inflight_seed: Option<String>,
     pub is_playing: bool,
     pub is_buffering: bool,
     pub buffering_since: Option<std::time::Instant>,
+    pub buffering_timer_armed: bool,
     pub stream_active: bool,
     pub progress_ratio: f32,
     pub elapsed_ms: u64,
     pub elapsed_secs: u32,
     pub live_duration_secs: Option<u32>,
+    pub last_ui_elapsed_secs: Option<u32>,
+    pub last_ui_duration_secs: Option<u32>,
+    pub last_ui_progress_ratio: f32,
     pub muted: bool,
     /// After a user seek, ignore stale position events until the engine catches up.
     pub seek_hold_until: Option<std::time::Instant>,
+    last_saved_session: Option<SavedSession>,
+    last_session_save_at: Option<std::time::Instant>,
 }
 
 impl ShellState {
@@ -344,7 +412,7 @@ impl ShellState {
             config,
             history: NavHistory::new("home"),
             preview_enabled: false,
-            placeholder: build_placeholder_catalog(),
+            placeholder: None,
             content_state: "loading".to_string(),
             error_message: String::new(),
             status_notice: String::new(),
@@ -354,6 +422,43 @@ impl ShellState {
             live_explore_cards: Vec::new(),
             live_search_tracks: Vec::new(),
             live_search_cards: Vec::new(),
+            is_authenticated: false,
+            google_login_busy: false,
+            auth_status_note: String::new(),
+            account_profile: None,
+            library_state: "empty".to_string(),
+            library_error: String::new(),
+            live_liked_tracks: Vec::new(),
+            live_library_playlists: Vec::new(),
+            live_history_tracks: Vec::new(),
+            library_page: 1,
+            library_pl_page: 1,
+            history_page: 1,
+            spotify_signed_in: false,
+            spotify_login_busy: false,
+            spotify_account_name: String::new(),
+            spotify_playlists: Vec::new(),
+            spotify_pl_page: 1,
+            selected_spotify_id: String::new(),
+            transfer_session: None,
+            transfer_status: "idle".to_string(),
+            transfer_message: String::new(),
+            transfer_current_song: String::new(),
+            transfer_done: 0,
+            transfer_total: 0,
+            transfer_filter: "all".to_string(),
+            transfer_destination: "playlist".to_string(),
+            transfer_page: 1,
+            created_playlist_id: String::new(),
+            inspect_row_index: None,
+            inspect_tab: "review".to_string(),
+            inspect_list_page: 1,
+            inspect_searching: false,
+            downloads: Vec::new(),
+            downloaded_ids: HashSet::new(),
+            downloads_page: 1,
+            download_status: String::new(),
+            window_hidden: false,
             active_mood: String::new(),
             submitted_query: String::new(),
             search_filter: "Songs".to_string(),
@@ -361,21 +466,128 @@ impl ShellState {
             listen_page: 1,
             liked_ids: HashSet::new(),
             queue: PlaybackQueue::new(),
+            queue_page: 1,
             now_track: None,
             lyrics_state: LyricsState::Idle,
             last_active_lyric_idx: None,
+            last_active_lyric_progress: -1.0,
             autoplay_inflight_seed: None,
             is_playing: false,
             is_buffering: false,
             buffering_since: None,
+            buffering_timer_armed: false,
             stream_active: false,
             progress_ratio: 0.0,
             elapsed_ms: 0,
             elapsed_secs: 0,
             live_duration_secs: None,
+            last_ui_elapsed_secs: None,
+            last_ui_duration_secs: None,
+            last_ui_progress_ratio: -1.0,
             muted: false,
             seek_hold_until: None,
+            last_saved_session: None,
+            last_session_save_at: None,
         }
+    }
+
+    /// Restores the last saved playback session (paused, ready to resume at saved position).
+    pub fn restore_saved_session(&mut self, saved: SavedSession) {
+        let repeat = RepeatMode::from_str_lossy(&saved.repeat_mode);
+        let Some(track) = self.queue.restore_session(
+            saved.queue,
+            saved.current_index,
+            saved.shuffle,
+            repeat,
+        ) else {
+            return;
+        };
+        let dur = saved.duration_secs.or(track.duration_secs);
+        let clamped_elapsed = match dur {
+            Some(d) if d > 0 => saved.elapsed_secs.min(d),
+            _ => saved.elapsed_secs,
+        };
+        let ratio = dur
+            .filter(|&d| d > 0)
+            .map(|d| (clamped_elapsed as f32 / d as f32).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+
+        self.now_track = Some(track);
+        self.live_duration_secs = dur;
+        self.elapsed_secs = clamped_elapsed;
+        self.elapsed_ms = u64::from(clamped_elapsed) * 1000;
+        self.progress_ratio = ratio;
+        self.queue_page = self
+            .queue
+            .current_index()
+            .map(|i| (i / QUEUE_PAGE_SIZE) + 1)
+            .unwrap_or(1);
+        self.is_playing = false;
+        self.stream_active = false;
+        self.set_buffering(false);
+        self.lyrics_state = LyricsState::Idle;
+        self.last_active_lyric_idx = None;
+        self.last_active_lyric_progress = -1.0;
+        self.last_ui_elapsed_secs = None;
+        self.last_ui_duration_secs = None;
+        self.last_ui_progress_ratio = -1.0;
+        self.last_saved_session = self.snapshot_session();
+        self.last_session_save_at = Some(std::time::Instant::now());
+    }
+
+    pub fn snapshot_session(&self) -> Option<SavedSession> {
+        if self.preview_enabled {
+            return None;
+        }
+        let repeat_str = self.queue.repeat_mode().as_str();
+        SavedSession::from_playback(
+            self.queue.items(),
+            self.queue.current_index(),
+            self.now_track.as_ref(),
+            self.elapsed_secs,
+            self.live_duration_secs,
+            self.queue.is_shuffle(),
+            repeat_str,
+        )
+    }
+
+    /// Returns `Some(snapshot)` when the persisted `session.json` should be updated:
+    /// immediately on track/queue/mode changes (or when `force` is true on Pause/Hide),
+    /// and at most once every 15 seconds while playing to checkpoint elapsed time.
+    pub fn take_session_to_save(&mut self, force: bool) -> Option<Option<SavedSession>> {
+        if self.preview_enabled {
+            return None;
+        }
+        let snap = self.snapshot_session();
+        if snap == self.last_saved_session {
+            return None;
+        }
+        let structural_change = match (&snap, &self.last_saved_session) {
+            (Some(a), Some(b)) => {
+                a.current_index != b.current_index
+                    || a.shuffle != b.shuffle
+                    || a.repeat_mode != b.repeat_mode
+                    || a.queue.len() != b.queue.len()
+                    || a.queue.get(a.current_index).map(|t| t.video_id.as_str())
+                        != b.queue.get(b.current_index).map(|t| t.video_id.as_str())
+            }
+            _ => true,
+        };
+        let elapsed_due = self
+            .last_session_save_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
+        if force || structural_change || elapsed_due {
+            self.last_saved_session = snap.clone();
+            self.last_session_save_at = Some(std::time::Instant::now());
+            Some(snap)
+        } else {
+            None
+        }
+    }
+
+    /// Lazily constructs the sample catalog only when placeholder preview is enabled (0 B idle).
+    pub fn placeholder_catalog(&mut self) -> &PlaceholderCatalog {
+        self.placeholder.get_or_insert_with(build_placeholder_catalog)
     }
 
     pub fn find_track(&self, id: &str) -> Option<Track> {
@@ -388,11 +600,88 @@ impl ShellState {
         if let Some(t) = self.live_search_tracks.iter().find(|t| t.video_id == id) {
             return Some(t.clone());
         }
+        if let Some(t) = self.live_liked_tracks.iter().find(|t| t.video_id == id) {
+            return Some(t.clone());
+        }
+        if let Some(t) = self.live_history_tracks.iter().find(|t| t.video_id == id) {
+            return Some(t.clone());
+        }
+        if let Some(dl) = self.downloads.iter().find(|d| d.video_id == id) {
+            return Some(dl.to_track());
+        }
         self.placeholder
-            .tracks
-            .iter()
-            .find(|(t, _)| t.video_id == id)
+            .as_ref()
+            .and_then(|p| p.tracks.iter().find(|(t, _)| t.video_id == id))
             .map(|(t, _)| t.clone())
+    }
+
+    pub fn find_transfer_track(&self, video_id: &str) -> Option<Track> {
+        let session = self.transfer_session.as_ref()?;
+        for row in &session.rows {
+            if let Some(cand) = row
+                .candidates
+                .iter()
+                .find(|c| c.track.video_id == video_id)
+            {
+                return Some(cand.track.clone());
+            }
+        }
+        None
+    }
+
+    pub fn transfer_sidebar_badge(&self) -> String {
+        match self.transfer_status.as_str() {
+            "matching" => {
+                if self.transfer_total > 0 {
+                    format!("{}/{}", self.transfer_done, self.transfer_total)
+                } else {
+                    "Reading...".to_string()
+                }
+            }
+            "committing" => "Adding...".to_string(),
+            "ready" => {
+                if let Some(sess) = &self.transfer_session {
+                    let unrev = sess.unreviewed_doubtful_indices().len();
+                    if unrev > 0 {
+                        format!("Review ({unrev})")
+                    } else {
+                        "Ready".to_string()
+                    }
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn transfer_progress_ratio(&self) -> f32 {
+        match self.transfer_status.as_str() {
+            "matching" => {
+                if self.transfer_total > 0 {
+                    (self.transfer_done as f32 / self.transfer_total as f32).clamp(0.05, 1.0)
+                } else {
+                    0.12
+                }
+            }
+            "ready" | "committing" | "done" => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    pub fn set_downloads(&mut self, entries: Vec<DownloadEntry>) {
+        self.downloaded_ids = entries.iter().map(|e| e.video_id.clone()).collect();
+        self.downloads = entries;
+    }
+
+    pub fn downloads_summary(&self) -> String {
+        if self.downloads.is_empty() {
+            return String::new();
+        }
+        let count = self.downloads.len();
+        let total_bytes: u64 = self.downloads.iter().map(|d| d.file_size_bytes).sum();
+        let noun = if count == 1 { "track" } else { "tracks" };
+        format!("{count} {noun} saved offline ({})", format_bytes(total_bytes))
     }
 
     pub fn set_buffering(&mut self, buffering: bool) {
@@ -402,6 +691,9 @@ impl ShellState {
         } else {
             None
         };
+        if !buffering {
+            self.buffering_timer_armed = false;
+        }
     }
 
     /// Delays showing "Loading audio stream..." for 400 ms so fast/prefetched starts
@@ -423,8 +715,17 @@ impl ShellState {
             self.lyrics_state = LyricsState::Loading;
         }
         self.last_active_lyric_idx = None;
+        self.last_active_lyric_progress = -1.0;
         self.live_duration_secs = track.duration_secs;
+        self.last_ui_elapsed_secs = None;
+        self.last_ui_duration_secs = None;
+        self.last_ui_progress_ratio = -1.0;
         self.now_track = Some(track);
+        self.queue_page = self
+            .queue
+            .current_index()
+            .map(|i| (i / QUEUE_PAGE_SIZE) + 1)
+            .unwrap_or(1);
         self.progress_ratio = 0.0;
         self.elapsed_ms = 0;
         self.elapsed_secs = 0;
@@ -457,9 +758,10 @@ impl ShellState {
         self.queue.next_video_id()
     }
 
-    /// Returns a radio seed when Up Next has <= 2 remaining tracks and no identical fetch is in flight.
+    /// Returns a radio seed when autoplay is enabled, Up Next has <= 2 remaining tracks,
+    /// and no identical fetch is in flight.
     pub fn take_autoplay_seed_if_needed(&mut self) -> Option<String> {
-        if self.preview_enabled {
+        if self.preview_enabled || !self.config.autoplay_enabled {
             return None;
         }
         let seed = self.queue.autoplay_seed()?;

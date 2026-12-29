@@ -1,0 +1,263 @@
+import { Theme } from "theme.slint";
+import { MusicNoteIcon } from "icons.slint";
+import { PillButton } from "components.slint";
+
+/// Aeri-inspired Settings > Connections pane inside the Settings popup modal:
+/// Grouped Import card (Transfer Studio, Spotify account, Paste sp_dc cookie) + CSV Export.
+export component TransferSettingsPane inherits VerticalLayout {
+    in property <bool> spotify-signed-in: false;
+    in property <bool> spotify-login-busy: false;
+    in property <string> spotify-account-name: "";
+    in property <string> transfer-badge: "";
+    in-out property <string> transfer-input: "";
+
+    property <bool> show-sp-dc-input: false;
+    property <string> sp-dc-draft: "";
+
+    callback start-spotify-login();
+    callback connect-spotify-sp-dc(string);
+    callback sign-out-spotify();
+    callback open-transfer-studio(string);
+    callback export-liked-csv();
+
+    spacing: 14px;
+    alignment: start;
+
+    Text {
+        text: "Import";
+        font-size: 14px;
+        font-weight: 700;
+        color: Theme.text-primary;
+    }
+
+    // Grouped Aeri-style Import card
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            // Row 1: Transfer from Spotify & Apple Music -> Open
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    horizontal-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 38px;
+                            height: 38px;
+                            border-radius: 10px;
+                            background: #1db954;
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    MusicNoteIcon { tint: #0f1c12; icon-size: 18px; }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "Transfer from Spotify & Apple Music";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "Copy your Liked Songs or any playlist into YouTube Music. It runs in the background, so you can keep listening.";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        text: root.transfer-badge != "" ? "Open (" + root.transfer-badge + ")" : "Open";
+                        primary: true;
+                        clicked => { root.open-transfer-studio(""); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // Row 2: Spotify account
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Spotify account";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: root.spotify-signed-in
+                            ? "Signed in as " + root.spotify-account-name + " (Liked Songs and private playlists unlocked)."
+                            : (root.spotify-login-busy
+                                ? "Finish signing in inside the Spotify window that opened."
+                                : "Not signed in. Needed for Liked Songs and private playlists. Public playlists work without it.");
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    if !root.spotify-signed-in : PillButton {
+                        text: root.spotify-login-busy ? "Signing in..." : "Sign in to Spotify";
+                        enabled: !root.spotify-login-busy;
+                        clicked => { root.start-spotify-login(); }
+                    }
+                    if root.spotify-signed-in : PillButton {
+                        text: "Disconnect";
+                        clicked => { root.sign-out-spotify(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // Row 3: Sign in with cookies (sp_dc fallback)
+            VerticalLayout {
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Sign in with cookies";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "Paste the sp_dc cookie from open.spotify.com in your browser.";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            text: root.show-sp-dc-input ? "Hide" : "Paste sp_dc cookie";
+                            clicked => { root.show-sp-dc-input = !root.show-sp-dc-input; }
+                        }
+                    }
+                }
+
+                if root.show-sp-dc-input : HorizontalLayout {
+                    spacing: 8px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: spdc-in.has-focus ? 2px : 1px;
+                        border-color: spdc-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spdc-in := TextInput {
+                                text <=> root.sp-dc-draft;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => {
+                                    root.connect-spotify-sp-dc(root.sp-dc-draft);
+                                    root.sp-dc-draft = "";
+                                }
+                            }
+                        }
+                    }
+
+                    PillButton {
+                        text: "Connect";
+                        primary: true;
+                        enabled: root.sp-dc-draft != "" && !root.spotify-login-busy;
+                        clicked => {
+                            root.connect-spotify-sp-dc(root.sp-dc-draft);
+                            root.sp-dc-draft = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Export";
+        font-size: 14px;
+        font-weight: 700;
+        color: Theme.text-primary;
+    }
+
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 12px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: "Export Playlist Backup (CSV & M3U)";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "Save your Liked Music or active Queue into Exportify-compatible CSV and M3U files in Downloads/lyra-exports.";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: "Export CSV";
+                    clicked => { root.export-liked-csv(); }
+                }
+            }
+        }
+    }
+}

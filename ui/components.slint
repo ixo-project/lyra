@@ -1,5 +1,7 @@
 import { Theme } from "theme.slint";
-import { HeartIcon, MusicNoteIcon, PlayIcon, PauseIcon } from "icons.slint";
+import {
+    HeartIcon, MusicNoteIcon, PlayIcon, PauseIcon, DownloadIcon, CheckIcon, TrashIcon
+} from "icons.slint";
 import { CatAssets, CatStateIllustration } from "cat_art.slint";
 
 /// Shared playback flag so every track row can show Pause for the active track.
@@ -13,6 +15,7 @@ export struct TrackItem {
     subtitle: string,
     duration: string,
     liked: bool,
+    downloaded: bool,
     is-placeholder: bool,
     cover: image,
     has-cover: bool,
@@ -42,6 +45,60 @@ export struct LyricLineItem {
     distance: int,
     is-instrumental: bool,
     seekable: bool,
+    line-progress: float,
+}
+
+export struct AccountChannelItem {
+    name: string,
+    handle: string,
+    page-id: string,
+    selected: bool,
+}
+
+export struct TransferRowItem {
+    index: int,
+    track-number: int,
+    source-title: string,
+    source-artist: string,
+    source-duration: string,
+    source-cover: image,
+    has-source-cover: bool,
+    match-id: string,
+    match-title: string,
+    match-subtitle: string,
+    match-duration: string,
+    match-cover: image,
+    has-match-cover: bool,
+    score-label: string,
+    reason: string,
+    status: string,
+    included: bool,
+    reviewed: bool,
+    has-match: bool,
+}
+
+export struct TransferCandidateItem {
+    cand-index: int,
+    video-id: string,
+    title: string,
+    subtitle: string,
+    duration: string,
+    score-label: string,
+    kind-label: string,
+    is-current-pick: bool,
+    selected: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct SpotifyPlaylistItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    is-liked: bool,
+    selected: bool,
+    cover: image,
+    has-cover: bool,
 }
 
 export component IconButton inherits Rectangle {
@@ -106,18 +163,18 @@ export component PillButton inherits Rectangle {
     in property <bool> primary: false;
     callback clicked();
 
-    height: 32px;
+    height: 34px;
     min-width: 72px;
     border-radius: Theme.radius-pill;
     background: !root.enabled
         ? Theme.bg-elevated
         : (root.primary
-            ? (ta.has-hover ? Theme.bg-active : Theme.bg-elevated)
+            ? (ta.has-hover ? Theme.accent-warm : Theme.play-circle-bg)
             : (ta.has-hover ? Theme.bg-hover : Theme.bg-elevated));
-    border-width: fs.has-focus ? 2px : 1px;
+    border-width: fs.has-focus ? 2px : (root.primary && root.enabled ? 0px : 1px);
     border-color: fs.has-focus
         ? Theme.focus-ring
-        : (root.primary ? Theme.accent : Theme.border-control);
+        : Theme.border-control;
     opacity: root.enabled ? 1.0 : 0.45;
 
     accessible-role: button;
@@ -145,15 +202,15 @@ export component PillButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
+        padding-left: 16px;
+        padding-right: 16px;
         alignment: center;
 
         Text {
             text: root.text;
             font-size: 12px;
-            font-weight: 600;
-            color: root.primary ? Theme.accent : Theme.text-primary;
+            font-weight: root.primary ? 700 : 600;
+            color: (root.primary && root.enabled) ? Theme.play-circle-fg : Theme.text-primary;
             vertical-alignment: center;
         }
     }
@@ -290,8 +347,11 @@ export component SidebarNavItem inherits Rectangle {
 export component TrackGridRow inherits Rectangle {
     in property <TrackItem> item;
     in property <bool> active: false;
+    in property <bool> show-remove-download: false;
     callback play-clicked(string);
     callback like-clicked(string);
+    callback download-clicked(string);
+    callback remove-download-clicked(string);
     callback hovered(string);
 
     height: 64px;
@@ -303,6 +363,9 @@ export component TrackGridRow inherits Rectangle {
     border-color: row-fs.has-focus
         ? Theme.focus-ring
         : (root.active ? Theme.accent : Theme.border-glass);
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 150ms; easing: ease-out; }
 
     HorizontalLayout {
         padding-left: 8px;
@@ -426,6 +489,46 @@ export component TrackGridRow inherits Rectangle {
             }
         }
 
+        if !root.active && root.item.duration != "" && root.item.duration != "--:--" : Text {
+            text: root.item.duration;
+            font-size: 11px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+
+        if !root.item.is-placeholder && !root.show-remove-download : VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: root.item.downloaded ? "Saved offline" : "Save track offline";
+                size: 28px;
+                active: root.item.downloaded;
+                clicked => { root.download-clicked(root.item.id); }
+
+                if root.item.downloaded : CheckIcon {
+                    tint: Theme.accent;
+                    icon-size: 14px;
+                }
+                if !root.item.downloaded : DownloadIcon {
+                    tint: Theme.text-muted;
+                    icon-size: 14px;
+                }
+            }
+        }
+
+        if root.show-remove-download : VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: "Delete offline download";
+                size: 28px;
+                clicked => { root.remove-download-clicked(root.item.id); }
+
+                TrashIcon {
+                    tint: Theme.text-muted;
+                    icon-size: 14px;
+                }
+            }
+        }
+
         VerticalLayout {
             alignment: center;
             IconButton {
@@ -456,6 +559,9 @@ export component SquareShelfCard inherits Rectangle {
     border-color: fs.has-focus
         ? Theme.focus-ring
         : (ta.has-hover ? Theme.accent : Theme.border-glass);
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 150ms; easing: ease-out; }
 
     accessible-role: button;
     accessible-label: "Open " + root.item.title;
@@ -609,6 +715,99 @@ export component StateBanner inherits Rectangle {
                     clicked => { root.action-clicked(); }
                 }
             }
+        }
+    }
+}
+
+/// Accessible pill toggle switch (zero continuous animations, WCAG AA borders).
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <string> label: "";
+    callback toggled();
+
+    width: 44px;
+    height: 24px;
+    border-radius: Theme.radius-pill;
+    background: root.checked ? Theme.accent : Theme.bg-canvas;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.checked ? Theme.accent : Theme.border-control);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.toggled();
+            }
+        }
+    }
+
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        x: root.checked ? 23px : 3px;
+        y: 3px;
+        border-radius: Theme.radius-pill;
+        background: root.checked ? Theme.play-circle-fg : Theme.text-muted;
+    }
+}
+
+/// Standard settings row with title, helper text, and a right-aligned ToggleSwitch.
+export component SettingSwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description: "";
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    spacing: 16px;
+    alignment: space-between;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 3px;
+
+        Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.enabled ? Theme.text-primary : Theme.text-muted;
+        }
+
+        if root.description != "" : Text {
+            text: root.description;
+            font-size: 12px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        ToggleSwitch {
+            label: root.title;
+            checked: root.checked;
+            enabled: root.enabled;
+            toggled => { root.toggled(); }
         }
     }
 }

@@ -1,0 +1,383 @@
+import { Theme } from "theme.slint";
+import { UserIcon, CheckIcon } from "icons.slint";
+import { AccountChannelItem, MoodChip, PillButton } from "components.slint";
+
+/// Aeri-inspired Settings > Account pane:
+/// 1-click "Sign in with Google" via isolated `lyra-login` helper (0 MB permanent RAM)
+/// + full YouTube profile card, multi-channel switcher, and collapsible cookie fallback.
+export component AccountSettingsPane inherits VerticalLayout {
+    in property <bool> is-authenticated: false;
+    in property <bool> google-login-busy: false;
+    in property <string> auth-status-note: "";
+    in property <string> account-name: "";
+    in property <string> account-handle: "";
+    in property <string> account-email: "";
+    in property <image> account-avatar;
+    in property <bool> has-account-avatar: false;
+    in property <[AccountChannelItem]> account-channels: [];
+
+    in-out property <string> cookies-from-browser: "";
+    in-out property <string> cookies-file: "";
+    property <bool> show-cookies-fallback: false;
+
+    callback start-google-login();
+    callback sign-out-account();
+    callback select-account-channel(string);
+    callback select-cookie-browser(string);
+    callback save-cookies(string, string);
+    callback refresh-auth();
+
+    spacing: 14px;
+    alignment: start;
+
+    // Signed-in Profile Card
+    if root.is-authenticated : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    horizontal-stretch: 1;
+
+                    Rectangle {
+                        width: 52px;
+                        height: 52px;
+                        border-radius: 26px;
+                        background: Theme.bg-active;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        clip: true;
+
+                        if root.has-account-avatar : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.account-avatar;
+                            image-fit: cover;
+                        }
+                        if !root.has-account-avatar : UserIcon {
+                            x: 15px;
+                            y: 15px;
+                            tint: Theme.accent;
+                            icon-size: 22px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: root.account-name != "" ? root.account-name : "YouTube Music Account";
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 20px;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.bg-active;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: "Connected";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.account-handle != "" || root.account-email != "" : Text {
+                            text: root.account-handle != "" && root.account-email != ""
+                                ? root.account-handle + "  (" + root.account-email + ")"
+                                : (root.account-handle != "" ? root.account-handle : root.account-email);
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            text: "Refresh";
+                            clicked => { root.refresh-auth(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            text: "Sign out";
+                            clicked => { root.sign-out-account(); }
+                        }
+                    }
+                }
+            }
+
+            if root.auth-status-note != "" : Text {
+                text: root.auth-status-note;
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Multi-channel switcher (Brand & Personal YouTube channels)
+    if root.is-authenticated && root.account-channels.length > 1 : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text {
+                text: "YouTube channel";
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+
+            Text {
+                text: "Each channel under your Google account has its own home recommendations, library, likes, playlists, and history.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            for ch in root.account-channels : Rectangle {
+                height: 46px;
+                border-radius: Theme.radius-sm;
+                background: ch.selected ? Theme.bg-active : (ch-ta.has-hover ? Theme.bg-hover : Theme.bg-canvas);
+                border-width: 1px;
+                border-color: ch.selected ? Theme.accent : Theme.border-subtle;
+
+                ch-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-account-channel(ch.page-id); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: ch.name;
+                            font-size: 13px;
+                            font-weight: ch.selected ? 700 : 600;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+                        if ch.handle != "" : Text {
+                            text: ch.handle;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    if ch.selected : VerticalLayout {
+                        alignment: center;
+                        CheckIcon {
+                            tint: Theme.accent;
+                            icon-size: 16px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Signed-out Google Sign-In Hero Card
+    if !root.is-authenticated : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            Text {
+                text: "Sign in to YouTube Music";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+
+            Text {
+                text: "Sign in with your Google account to load your personalized Home mixes, Liked Music, playlists, history, and create playlists from Spotify or Apple Music transfers.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "Lyra opens a temporary native Google sign-in window and closes it immediately after saving your session locally (0600 on Unix, 0 MB extra RAM while listening).";
+                font-size: 11px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                PillButton {
+                    text: root.google-login-busy ? "Waiting for Google sign-in..." : "Sign in with Google";
+                    primary: true;
+                    enabled: !root.google-login-busy;
+                    clicked => { root.start-google-login(); }
+                }
+
+                PillButton {
+                    text: root.show-cookies-fallback ? "Hide cookie options" : "Sign in with cookies";
+                    clicked => { root.show-cookies-fallback = !root.show-cookies-fallback; }
+                }
+            }
+
+            if root.auth-status-note != "" : Text {
+                text: root.auth-status-note;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.accent;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Collapsible fallback: paste Cookie header / cookies.txt / browser import
+    if root.show-cookies-fallback || root.is-authenticated : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Advanced: Manual Cookies or Browser Import";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                if root.is-authenticated : PillButton {
+                    text: root.show-cookies-fallback ? "Hide" : "Expand";
+                    clicked => { root.show-cookies-fallback = !root.show-cookies-fallback; }
+                }
+            }
+
+            if root.show-cookies-fallback : VerticalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: "Paste a Cookie header copied from DevTools (music.youtube.com), a Netscape cookies.txt path, or import from an installed browser.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+
+                Flickable {
+                    height: 36px;
+                    content-height: 36px;
+                    content-width: browser-row.preferred-width;
+
+                    browser-row := HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        for browser in ["None", "firefox", "brave", "chromium", "chrome", "zen"] : MoodChip {
+                            text: browser;
+                            active: (browser == "None" && root.cookies-from-browser == "")
+                                || root.cookies-from-browser == browser;
+                            clicked => {
+                                root.select-cookie-browser(browser == "None" ? "" : browser);
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Paste raw Cookie header or cookies.txt file path";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text-muted;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: cfile-in.has-focus ? 2px : 1px;
+                        border-color: cfile-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            cfile-in := TextInput {
+                                text <=> root.cookies-file;
+                                font-size: 13px;
+                                color: Theme.text-primary;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
+                            }
+                        }
+                    }
+
+                    PillButton {
+                        text: "Connect";
+                        primary: true;
+                        clicked => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
+                    }
+                }
+            }
+        }
+    }
+}

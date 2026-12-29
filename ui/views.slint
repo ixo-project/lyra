@@ -29,6 +29,7 @@ export component HomeView inherits VerticalLayout {
     callback listen-next-page();
     callback play-track(string);
     callback toggle-like-track(string);
+    callback download-track(string);
     callback hover-track(string);
     callback open-shelf-card(string);
 
@@ -152,6 +153,7 @@ export component HomeView inherits VerticalLayout {
                         active: root.now-id == item.id;
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -164,6 +166,7 @@ export component HomeView inherits VerticalLayout {
                         active: root.now-id == item.id;
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -176,6 +179,7 @@ export component HomeView inherits VerticalLayout {
                         active: root.now-id == item.id;
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
+                        download-clicked(id) => { root.download-track(id); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -234,323 +238,6 @@ export component HomeView inherits VerticalLayout {
                         item: card;
                         clicked(id) => { root.open-shelf-card(id); }
                     }
-                }
-            }
-        }
-    }
-}
-
-export component SettingsView inherits VerticalLayout {
-    in-out property <string> yt-dlp-path: "yt-dlp";
-    in-out property <string> cookies-from-browser: "";
-    in-out property <string> cookies-file: "";
-    in property <string> settings-saved-note: "";
-    in property <bool> preview-placeholders: false;
-
-    callback toggle-dark-mode();
-    callback toggle-glass-mode();
-    callback save-yt-dlp-path(string);
-    callback select-cookie-browser(string);
-    callback save-cookies(string, string);
-    callback toggle-preview-placeholders();
-
-    spacing: 16px;
-    alignment: start;
-
-    Text {
-        text: "Settings";
-        font-size: 22px;
-        font-weight: 700;
-        color: Theme.text-primary;
-    }
-
-    // Espresso Mocha Dark / Oat-Milk Latte Light toggle
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-elevated;
-        border-width: 1px;
-        border-color: Theme.border-glass;
-
-        HorizontalLayout {
-            padding: 16px;
-            alignment: space-between;
-
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: "Cafe Theme";
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.text-primary;
-                }
-                Text {
-                    text: Theme.dark-mode
-                        ? "Dark Espresso Mocha theme active (WCAG AA contrast verified)."
-                        : "Light Oat-Milk Latte theme active (WCAG AA contrast verified).";
-                    font-size: 12px;
-                    color: Theme.text-muted;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                PillButton {
-                    text: Theme.dark-mode ? "Switch to Latte" : "Switch to Mocha";
-                    clicked => { root.toggle-dark-mode(); }
-                }
-            }
-        }
-    }
-
-    // Frosted Glass Window Transparency toggle (0 MB extra RAM via compositor blur)
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-elevated;
-        border-width: 1px;
-        border-color: Theme.border-glass;
-
-        HorizontalLayout {
-            padding: 16px;
-            alignment: space-between;
-
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: "Frosted Glass Transparency";
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.text-primary;
-                }
-                Text {
-                    text: Theme.glass-mode
-                        ? "Translucent ARGB window active (compositor blurs wallpaper at 0 MB app RAM)."
-                        : "Opaque solid surfaces active (best for non-composited window managers).";
-                    font-size: 12px;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                PillButton {
-                    text: Theme.glass-mode ? "Switch to Solid" : "Enable Glass";
-                    primary: Theme.glass-mode;
-                    clicked => { root.toggle-glass-mode(); }
-                }
-            }
-        }
-    }
-
-    // yt-dlp binary path
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-elevated;
-        border-width: 1px;
-        border-color: Theme.border-glass;
-
-        VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
-
-            Text {
-                text: "yt-dlp binary path";
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.text-primary;
-            }
-            Text {
-                text: "Used only for audio stream URL resolution (cached 4 hours) and offline downloads.";
-                font-size: 12px;
-                color: Theme.text-muted;
-                wrap: word-wrap;
-            }
-
-            HorizontalLayout {
-                spacing: 10px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.bg-canvas;
-                    border-width: ytdlp-input.has-focus ? 2px : 1px;
-                    border-color: ytdlp-input.has-focus ? Theme.focus-ring : Theme.border-control;
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        ytdlp-input := TextInput {
-                            text <=> root.yt-dlp-path;
-                            font-size: 13px;
-                            color: Theme.text-primary;
-                            single-line: true;
-                            vertical-alignment: center;
-                            accepted => { root.save-yt-dlp-path(root.yt-dlp-path); }
-                        }
-                    }
-                }
-
-                PillButton {
-                    text: "Save Path";
-                    clicked => { root.save-yt-dlp-path(root.yt-dlp-path); }
-                }
-            }
-
-            if root.settings-saved-note != "" : Text {
-                text: root.settings-saved-note;
-                font-size: 12px;
-                color: Theme.text-muted;
-            }
-        }
-    }
-
-    // YouTube Cookies (Bot-Check Fix & Account Auth via yt-dlp)
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-elevated;
-        border-width: 1px;
-        border-color: Theme.border-glass;
-
-        VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
-
-            Text {
-                text: "YouTube Cookies (Bot-Check Fix)";
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.text-primary;
-            }
-            Text {
-                text: "Optional local browser cookies or Netscape cookies.txt for yt-dlp when YouTube asks for bot verification. Never asks for your Google password.";
-                font-size: 12px;
-                color: Theme.text-muted;
-                wrap: word-wrap;
-            }
-
-            Flickable {
-                height: 36px;
-                content-height: 36px;
-                content-width: browser-row.preferred-width;
-
-                browser-row := HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    for browser in ["None", "firefox", "brave", "chromium", "chrome", "zen"] : MoodChip {
-                        text: browser;
-                        active: (browser == "None" && root.cookies-from-browser == "")
-                            || root.cookies-from-browser == browser;
-                        clicked => {
-                            root.select-cookie-browser(browser == "None" ? "" : browser);
-                        }
-                    }
-                }
-            }
-
-            Text {
-                text: "Browser or profile (e.g. firefox, brave, chromium)";
-                font-size: 12px;
-                font-weight: 600;
-                color: Theme.text-muted;
-            }
-
-            Rectangle {
-                height: 36px;
-                border-radius: Theme.radius-sm;
-                background: Theme.bg-canvas;
-                border-width: browser-input.has-focus ? 2px : 1px;
-                border-color: browser-input.has-focus ? Theme.focus-ring : Theme.border-control;
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    browser-input := TextInput {
-                        text <=> root.cookies-from-browser;
-                        font-size: 13px;
-                        color: Theme.text-primary;
-                        single-line: true;
-                        vertical-alignment: center;
-                        accepted => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
-                    }
-                }
-            }
-
-            Text {
-                text: "Or Netscape cookies.txt file path (takes priority if set)";
-                font-size: 12px;
-                font-weight: 600;
-                color: Theme.text-muted;
-            }
-
-            HorizontalLayout {
-                spacing: 10px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 36px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.bg-canvas;
-                    border-width: cfile-input.has-focus ? 2px : 1px;
-                    border-color: cfile-input.has-focus ? Theme.focus-ring : Theme.border-control;
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        cfile-input := TextInput {
-                            text <=> root.cookies-file;
-                            font-size: 13px;
-                            color: Theme.text-primary;
-                            single-line: true;
-                            vertical-alignment: center;
-                            accepted => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
-                        }
-                    }
-                }
-
-                PillButton {
-                    text: "Save Cookies";
-                    primary: true;
-                    clicked => { root.save-cookies(root.cookies-from-browser, root.cookies-file); }
-                }
-            }
-        }
-    }
-
-    // Offline placeholder layout preview toggle
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-elevated;
-        border-width: 1px;
-        border-color: Theme.border-glass;
-
-        HorizontalLayout {
-            padding: 16px;
-            alignment: space-between;
-
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: "Offline Layout Preview (Placeholder Data)";
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.text-primary;
-                }
-                Text {
-                    text: "Test shelves, queue, and lyrics with clearly marked placeholder rows when offline.";
-                    font-size: 12px;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                PillButton {
-                    text: root.preview-placeholders ? "Disable Preview" : "Enable Preview";
-                    primary: root.preview-placeholders;
-                    clicked => { root.toggle-preview-placeholders(); }
                 }
             }
         }

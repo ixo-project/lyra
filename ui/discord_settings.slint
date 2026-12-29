@@ -1,0 +1,704 @@
+import { Theme } from "theme.slint";
+import { MusicNoteIcon } from "icons.slint";
+import { CatAssets } from "cat_art.slint";
+import { PillButton, MoodChip, SettingSwitchRow } from "components.slint";
+
+component DiscordDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+/// Aeri-inspired Discord Rich Presence settings pane with live Profile Card + Member List preview
+/// and overlapping circular Lyra mascot badge (0 extra RAM, reuses existing decoded assets).
+export component DiscordSettingsPane inherits VerticalLayout {
+    in property <bool> discord-rpc-enabled: true;
+    in property <bool> discord-show-paused: true;
+    in property <bool> discord-hide-details: false;
+    in property <bool> discord-show-logo: true;
+    in-out property <string> discord-logo-url: "";
+    in property <bool> discord-show-button: true;
+    in property <string> discord-app-name-mode: "lyra";
+    in-out property <string> discord-custom-app-name: "Lyra";
+    in property <string> discord-status-text: "title_artist";
+    in-out property <string> discord-client-id: "";
+
+    // Live playback state for zero-cost Preview card
+    in property <string> now-id: "";
+    in property <string> now-title: "";
+    in property <string> now-artist: "";
+    in property <string> now-album: "";
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <bool> is-playing: false;
+    in property <float> progress-ratio: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+
+    callback toggle-discord-rpc();
+    callback toggle-discord-show-paused();
+    callback toggle-discord-hide-details();
+    callback toggle-discord-show-logo();
+    callback toggle-discord-show-button();
+    callback set-discord-app-name-mode(string);
+    callback save-discord-custom-app-name(string);
+    callback set-discord-status-text(string);
+    callback save-discord-logo-url(string);
+    callback save-discord-client-id(string);
+    callback reset-discord-settings();
+
+    property <bool> show-advanced: false;
+
+    property <string> pv-title: root.now-id != "" ? root.now-title : "Happier";
+    property <string> pv-artist: root.now-id != "" ? root.now-artist : "Marshmello, Bastille";
+    property <string> pv-album: root.now-id != "" ? root.now-album : "Happier";
+    property <bool> pv-playing: root.now-id != "" ? root.is-playing : true;
+    property <string> pv-elapsed: root.now-id != "" ? root.elapsed-label : "0:21";
+    property <string> pv-duration: root.now-id != "" ? root.duration-label : "3:34";
+    property <float> pv-ratio: root.now-id != "" ? max(0.0, min(1.0, root.progress-ratio)) : 0.14;
+    property <string> pv-app-name: root.discord-hide-details
+        ? (root.discord-app-name-mode == "ytm"
+            ? "YouTube Music"
+            : (root.discord-app-name-mode == "custom" && root.discord-custom-app-name != ""
+                ? root.discord-custom-app-name
+                : "Lyra"))
+        : (root.discord-app-name-mode == "ytm"
+            ? "YouTube Music"
+            : (root.discord-app-name-mode == "title"
+                ? root.pv-title
+                : (root.discord-app-name-mode == "artist"
+                    ? root.pv-artist
+                    : (root.discord-app-name-mode == "custom" && root.discord-custom-app-name != ""
+                        ? root.discord-custom-app-name
+                        : "Lyra"))));
+    property <string> pv-line1: root.discord-status-text == "title_artist"
+        ? (root.pv-title + " - " + root.pv-artist)
+        : root.pv-title;
+    property <string> pv-member-text: root.discord-hide-details
+        ? ("Listening to " + root.pv-app-name)
+        : (root.discord-status-text == "app"
+            ? ("Listening to " + root.pv-app-name)
+            : (root.discord-status-text == "artist"
+                ? root.pv-artist
+                : (root.discord-status-text == "title"
+                    ? root.pv-title
+                    : (root.pv-title + " - " + root.pv-artist))));
+    property <string> pv-badge: !root.discord-rpc-enabled
+        ? "Disabled"
+        : (!root.pv-playing && !root.discord-show-paused
+            ? "Hidden"
+            : (root.pv-playing ? "Playing" : "Paused"));
+
+    spacing: 16px;
+    alignment: start;
+
+    // 1. Grouped switches card (exact Aeri top card with Reset action)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: end;
+                PillButton {
+                    text: "Reset";
+                    clicked => { root.reset-discord-settings(); }
+                }
+            }
+
+            SettingSwitchRow {
+                title: "Rich Presence";
+                description: "Show the song you're playing on your Discord profile.";
+                checked: root.discord-rpc-enabled;
+                toggled => { root.toggle-discord-rpc(); }
+            }
+
+            DiscordDivider {}
+
+            SettingSwitchRow {
+                title: "Show when paused";
+                description: "Keep the card visible while paused. The timer is hidden in Discord until playback resumes.";
+                checked: root.discord-show-paused;
+                enabled: root.discord-rpc-enabled;
+                toggled => { root.toggle-discord-show-paused(); }
+            }
+
+            DiscordDivider {}
+
+            SettingSwitchRow {
+                title: "Hide details";
+                description: "Show only that music is playing. No track details, artwork, time or buttons are shared.";
+                checked: root.discord-hide-details;
+                enabled: root.discord-rpc-enabled;
+                toggled => { root.toggle-discord-hide-details(); }
+            }
+
+            DiscordDivider {}
+
+            SettingSwitchRow {
+                title: "Lyra logo badge";
+                description: "Show the circular Lyra cat badge on the corner of the album cover.";
+                checked: root.discord-show-logo;
+                enabled: root.discord-rpc-enabled;
+                toggled => { root.toggle-discord-show-logo(); }
+            }
+
+            DiscordDivider {}
+
+            SettingSwitchRow {
+                title: "Listen on YouTube Music button";
+                description: "Add a link button on your profile card so others can open the song.";
+                checked: root.discord-show-button;
+                enabled: root.discord-rpc-enabled && !root.discord-hide-details;
+                toggled => { root.toggle-discord-show-button(); }
+            }
+        }
+    }
+
+    // 2. Preview section (Profile card + Member list side by side)
+    VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Preview";
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: root.pv-badge;
+                font-size: 11px;
+                font-weight: 600;
+                color: root.discord-rpc-enabled ? Theme.accent : Theme.text-muted;
+            }
+        }
+
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-glass;
+
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 14px;
+
+                // Left: Profile card
+                VerticalLayout {
+                    horizontal-stretch: 3;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Profile card";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                    }
+
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        opacity: (root.discord-rpc-enabled && (root.pv-playing || root.discord-show-paused)) ? 1.0 : 0.42;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Listening to " + root.pv-app-name;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: "...";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: Theme.text-muted;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+
+                                // 58x58 cover slot with overlapping circular Lyra mascot badge
+                                Rectangle {
+                                    width: 58px;
+                                    height: 58px;
+                                    background: transparent;
+
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 54px;
+                                        height: 54px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-elevated;
+                                        border-width: 1px;
+                                        border-color: Theme.border-glass;
+                                        clip: true;
+
+                                        Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: root.discord-hide-details
+                                                ? (root.discord-show-logo ? CatAssets.mascot : CatAssets.vibing)
+                                                : (root.now-has-cover ? root.now-cover : CatAssets.vibing);
+                                            image-fit: cover;
+                                        }
+                                    }
+
+                                    if root.discord-show-logo && !root.discord-hide-details : Rectangle {
+                                        x: 36px;
+                                        y: 36px;
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: Theme.radius-pill;
+                                        background: Theme.bg-elevated;
+                                        border-width: 2px;
+                                        border-color: Theme.bg-canvas;
+                                        clip: true;
+
+                                        Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: CatAssets.mascot;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: root.discord-hide-details ? root.pv-app-name : root.pv-line1;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: Theme.text-primary;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: root.discord-hide-details ? "Listening to music" : root.pv-artist;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+
+                                    if !root.discord-hide-details : Text {
+                                        text: root.pv-album;
+                                        font-size: 11px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            if root.pv-playing && !root.discord-hide-details : HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.pv-elapsed;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 4px;
+                                    y: 4px;
+                                    border-radius: Theme.radius-pill;
+                                    background: Theme.border-subtle;
+                                    Rectangle {
+                                        width: parent.width * root.pv-ratio;
+                                        height: 100%;
+                                        border-radius: Theme.radius-pill;
+                                        background: Theme.accent;
+                                    }
+                                }
+                                Text {
+                                    text: root.pv-duration;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+
+                            if root.discord-show-button && !root.discord-hide-details : Rectangle {
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+
+                                Text {
+                                    text: "Listen on YouTube Music";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right: Member list
+                VerticalLayout {
+                    horizontal-stretch: 2;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Member list";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                    }
+
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        opacity: (root.discord-rpc-enabled && (root.pv-playing || root.discord-show-paused)) ? 1.0 : 0.42;
+
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                background: transparent;
+
+                                Rectangle {
+                                    width: 30px;
+                                    height: 30px;
+                                    border-radius: Theme.radius-pill;
+                                    background: Theme.bg-elevated;
+                                    border-width: 1px;
+                                    border-color: Theme.border-glass;
+                                    clip: true;
+
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: CatAssets.mascot;
+                                        image-fit: contain;
+                                    }
+                                }
+
+                                Rectangle {
+                                    x: 21px;
+                                    y: 21px;
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: Theme.radius-pill;
+                                    background: #3ba55c;
+                                    border-width: 2px;
+                                    border-color: Theme.bg-canvas;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Your Profile";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        MusicNoteIcon {
+                                            tint: #3ba55c;
+                                            icon-size: 12px;
+                                        }
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.pv-member-text;
+                                        font-size: 11px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Only others see the buttons.";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Discord status section (Status text, App name, Optional Advanced)
+    VerticalLayout {
+        spacing: 8px;
+
+        Text {
+            text: "Discord status";
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.text-primary;
+        }
+
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-glass;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Status text";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: root.discord-status-text == "title_artist"
+                            ? "Shows both lines under your name as 'Line 1 - Line 2'. The profile card's first line shows both as well."
+                            : (root.discord-status-text == "title"
+                                ? "Shows the song title under your name in the member list."
+                                : (root.discord-status-text == "artist"
+                                    ? "Shows the artist name under your name in the member list."
+                                    : "Shows 'Listening to " + root.pv-app-name + "' under your name in the member list."));
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        MoodChip {
+                            text: "Line 1 + Line 2";
+                            active: root.discord-status-text == "title_artist";
+                            clicked => { root.set-discord-status-text("title_artist"); }
+                        }
+                        MoodChip {
+                            text: "Line 1 (Song)";
+                            active: root.discord-status-text == "title";
+                            clicked => { root.set-discord-status-text("title"); }
+                        }
+                        MoodChip {
+                            text: "Line 2 (Artist)";
+                            active: root.discord-status-text == "artist";
+                            clicked => { root.set-discord-status-text("artist"); }
+                        }
+                        MoodChip {
+                            text: "App name";
+                            active: root.discord-status-text == "app";
+                            clicked => { root.set-discord-status-text("app"); }
+                        }
+                    }
+                }
+
+                DiscordDivider {}
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "App name";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Controls the 'Listening to ...' heading on your Discord profile card.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        MoodChip {
+                            text: "Lyra";
+                            active: root.discord-app-name-mode == "lyra";
+                            clicked => { root.set-discord-app-name-mode("lyra"); }
+                        }
+                        MoodChip {
+                            text: "Song title";
+                            active: root.discord-app-name-mode == "title";
+                            clicked => { root.set-discord-app-name-mode("title"); }
+                        }
+                        MoodChip {
+                            text: "Artist";
+                            active: root.discord-app-name-mode == "artist";
+                            clicked => { root.set-discord-app-name-mode("artist"); }
+                        }
+                        MoodChip {
+                            text: "YouTube Music";
+                            active: root.discord-app-name-mode == "ytm";
+                            clicked => { root.set-discord-app-name-mode("ytm"); }
+                        }
+                        MoodChip {
+                            text: "Custom";
+                            active: root.discord-app-name-mode == "custom";
+                            clicked => { root.set-discord-app-name-mode("custom"); }
+                        }
+                    }
+
+                    if root.discord-app-name-mode == "custom" : HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-canvas;
+                            border-width: custom-app-in.has-focus ? 2px : 1px;
+                            border-color: custom-app-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                custom-app-in := TextInput {
+                                    text <=> root.discord-custom-app-name;
+                                    font-size: 13px;
+                                    color: Theme.text-primary;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accepted => { root.save-discord-custom-app-name(root.discord-custom-app-name); }
+                                }
+                            }
+                        }
+                        PillButton {
+                            text: "Apply";
+                            primary: true;
+                            clicked => { root.save-discord-custom-app-name(root.discord-custom-app-name); }
+                        }
+                    }
+                }
+
+                DiscordDivider {}
+
+                HorizontalLayout {
+                    alignment: start;
+                    MoodChip {
+                        text: root.show-advanced ? "Hide Advanced" : "Advanced (Logo URL & Client ID)";
+                        active: root.show-advanced;
+                        clicked => { root.show-advanced = !root.show-advanced; }
+                    }
+                }
+
+                if root.show-advanced : VerticalLayout {
+                    spacing: 10px;
+
+                    Text {
+                        text: "Lyra badge image URL (must be a public HTTPS image URL or Discord Developer Portal asset key)";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-canvas;
+                            border-width: logo-in.has-focus ? 2px : 1px;
+                            border-color: logo-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                logo-in := TextInput {
+                                    text <=> root.discord-logo-url;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accepted => { root.save-discord-logo-url(root.discord-logo-url); }
+                                }
+                            }
+                        }
+                        PillButton {
+                            text: "Apply Logo";
+                            clicked => { root.save-discord-logo-url(root.discord-logo-url); }
+                        }
+                    }
+
+                    Text {
+                        text: "Optional Custom Discord Client ID (leave default unless using your own Developer Portal app)";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-canvas;
+                            border-width: cid-in.has-focus ? 2px : 1px;
+                            border-color: cid-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                cid-in := TextInput {
+                                    text <=> root.discord-client-id;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accepted => { root.save-discord-client-id(root.discord-client-id); }
+                                }
+                            }
+                        }
+                        PillButton {
+                            text: "Apply ID";
+                            clicked => { root.save-discord-client-id(root.discord-client-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
