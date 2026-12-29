@@ -51,14 +51,14 @@ Every feature PR/change MUST respect these budgets:
 ## 4. Security & Privacy Rules
 
 - **Never** ask users for their Google password directly.
-- Account auth uses user-provided `cookies.txt` (Netscape format) or local browser cookie import (`yt-dlp --cookies-from-browser`).
+- Account auth uses either the isolated `lyra-login` native OS WebView helper (`crates/lyra-login`, which runs as a separate short-lived process on Google's real sign-in page and exits immediately after saving `0600` cookies so the main `lyra` binary links zero WebKit/GTK), user-provided `cookies.txt` / pasted `Cookie:` header, or local browser cookie import (`yt-dlp --cookies-from-browser`).
 - On Unix, store cookie/session files with restrictive permissions (`0600`).
 - Never commit cookies, auth tokens, or personal downloads to git.
 
 ## 5. Code & Workflow Conventions
 
 - Prefer small, cohesive modules aligned with `docs/SYSTEM_DESIGN.md`:
-  - `src/innertube/`, `src/resolver/`, `src/audio/`, `src/core/`, `src/lyrics/`, `src/auth/`, `src/downloader/`, `src/integrations/`, `src/ui/`, `ui/app.slint`
+  - `crates/lyra-login/`, `src/innertube/`, `src/resolver/`, `src/audio/`, `src/core/`, `src/lyrics/`, `src/auth/`, `src/transfer/`, `src/downloader/`, `src/integrations/`, `src/ui/`, `ui/app.slint`
 - Keep UI thread non-blocking: all network, disk, decoding, and subprocess work runs off the UI thread and sends updates via channels / `slint::invoke_from_event_loop`.
 - Write unit tests for pure logic (InnerTube JSON parsers with local fixtures, LRC/lyrics normalization & parsing, queue/shuffle/repeat, resolver TTL cache).
 - Run `cargo check && cargo test` before finishing any coding task.
