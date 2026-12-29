@@ -38,9 +38,7 @@ impl MediaControlsBridge {
         // On Windows, `souvlaki::MediaControls::new` panics with `.expect(...)` if `hwnd` is
         // `None`, so bail out cleanly whenever a valid Win32 HWND is not available.
         #[cfg(target_os = "windows")]
-        if hwnd.is_none() {
-            return None;
-        }
+        let hwnd = Some(hwnd?);
 
         let config = PlatformConfig {
             dbus_name: "lyra",
