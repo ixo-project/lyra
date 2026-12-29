@@ -1,0 +1,84 @@
+name: Auto-Retry macOS Runner Failures
+
+on:
+  workflow_run:
+    workflows: ["CI", "Release"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: auto-retry-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry-macos:
+    name: Retry macOS runner acquisition failure
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'timed_out') &&
+      github.event.workflow_run.run_attempt <= 3
+    steps:
+      - name: Inspect failed jobs and rerun if macOS failed to acquire a runner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+        run: |
+          set -euo pipefail
+
+          JOBS_JSON="$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100" | jq -s '[.[].jobs[]]')"
+
+          ANALYSIS="$(echo "${JOBS_JSON}" | jq -r '
+            def is_macos:
+              ((.name // "") | ascii_downcase | contains("macos")) or
+              ((.labels // []) | any(ascii_downcase | contains("macos")));
+
+            def is_failed_job:
+              (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure");
+
+            def has_user_step_failure:
+              ((.steps // []) | map(select(
+                .conclusion == "failure" and
+                .name != "Set up job" and
+                .name != "Complete job"
+              )) | length) > 0;
+
+            def is_runner_or_infra_failure:
+              (.runner_id == null or .runner_id == 0) or
+              ((.steps // []) | length == 0) or
+              (has_user_step_failure | not);
+
+            (map(select(is_failed_job))) as $failed |
+            ($failed | map(select(is_macos and is_runner_or_infra_failure))) as $retryable_macos |
+            ($failed | map(select((is_macos and is_runner_or_infra_failure) | not))) as $non_retryable |
+            {
+              failed_count: ($failed | length),
+              retryable_macos_count: ($retryable_macos | length),
+              non_retryable_count: ($non_retryable | length),
+              retryable_jobs: ($retryable_macos | map(.name)),
+              non_retryable_jobs: ($non_retryable | map(.name))
+            }
+          ')"
+
+          echo "Workflow: ${WORKFLOW_NAME} (run #${RUN_ID}, attempt ${ATTEMPT})"
+          echo "${ANALYSIS}"
+
+          RETRYABLE="$(echo "${ANALYSIS}" | jq -r '.retryable_macos_count')"
+          NON_RETRYABLE="$(echo "${ANALYSIS}" | jq -r '.non_retryable_count')"
+
+          if [ "${RETRYABLE}" -eq 0 ] || [ "${NON_RETRYABLE}" -gt 0 ]; then
+            echo "Skipping auto-retry: failure is not isolated to a macOS runner acquisition/infrastructure issue."
+            exit 0
+          fi
+
+          DELAY=$((ATTEMPT * 30))
+          echo "Detected macOS runner acquisition/infrastructure failure. Waiting ${DELAY}s before retrying failed jobs (attempt $((ATTEMPT + 1)) of 4)..."
+          sleep "${DELAY}"
+
+          gh api -X POST "repos/${REPO}/actions/runs/${RUN_ID}/rerun-failed-jobs"
+          echo "Triggered rerun-failed-jobs for run #${RUN_ID}."

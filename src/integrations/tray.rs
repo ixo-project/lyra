@@ -17,6 +17,7 @@ pub enum TrayAction {
 
 /// Converts packed RGBA8 pixels `[r, g, b, a]` to big-endian ARGB32 `[a, r, g, b]`
 /// required by freedesktop `org.kde.StatusNotifierItem` `IconPixmap`.
+#[cfg(any(target_os = "linux", test))]
 pub fn rgba_to_argb_be(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
     for px in rgba.as_chunks::<4>().0 {
