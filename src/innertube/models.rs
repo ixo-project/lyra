@@ -1,4 +1,6 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub video_id: String,
     pub title: String,
@@ -6,6 +8,7 @@ pub struct Track {
     pub album: Option<String>,
     pub duration_secs: Option<u32>,
     pub thumbnail_url: Option<String>,
+    pub is_video: bool,
 }
 
 impl Track {
@@ -58,6 +61,32 @@ pub struct HomeFeed {
     pub moods: Vec<MoodChipModel>,
     pub tracks: Vec<Track>,
     pub cards: Vec<ShelfCard>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountChannel {
+    pub name: String,
+    pub handle: String,
+    pub page_id: String,
+    pub avatar_url: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProfile {
+    pub name: String,
+    pub email: String,
+    pub handle: String,
+    pub avatar_url: Option<String>,
+    pub page_id: String,
+    pub channels: Vec<AccountChannel>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryFeed {
+    pub liked_tracks: Vec<Track>,
+    pub playlists: Vec<ShelfCard>,
+    pub history_tracks: Vec<Track>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

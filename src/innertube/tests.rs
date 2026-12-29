@@ -349,6 +349,16 @@ fn upgrades_google_cdn_thumbnail_dimensions_without_touching_ytimg() {
 
     let ytimg = "https://i.ytimg.com/vi/abc123/hqdefault.jpg";
     assert_eq!(upgrade_google_thumb_url(ytimg, 320), ytimg);
+
+    let avatar_s88 = "https://yt3.ggpht.com/ytc/avatar=s88-c-k-c0x00ffffff-no-rj";
+    assert_eq!(
+        upgrade_google_thumb_url(avatar_s88, 96),
+        "https://yt3.ggpht.com/ytc/avatar=s96-c-k-c0x00ffffff-no-rj"
+    );
+    assert_eq!(
+        upgrade_google_thumb_url("//yt3.ggpht.com/a=s88", 96),
+        "https://yt3.ggpht.com/a=s96-c"
+    );
 }
 
 #[test]
@@ -418,4 +428,252 @@ fn parses_innertube_plain_and_timed_lyrics_fixtures() {
     );
 
     assert_eq!(parse_lyrics_response(&json!({})), None);
+}
+
+#[test]
+fn parses_library_playlists_from_grid_and_filters_synthetic_entries() {
+    use crate::innertube::parse::parse_library_playlists;
+
+    let fixture = json!({
+        "contents": {
+            "singleColumnBrowseResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [{
+                                    "gridRenderer": {
+                                        "items": [
+                                            {
+                                                "musicTwoRowItemRenderer": {
+                                                    "title": { "runs": [{ "text": "Episodes for Later" }] },
+                                                    "subtitle": { "runs": [{ "text": "Auto playlist" }] },
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": { "browseId": "VLSE" }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "musicTwoRowItemRenderer": {
+                                                    "title": { "runs": [{ "text": "Late Night Lo-Fi" }] },
+                                                    "subtitle": { "runs": [{ "text": "Playlist" }, { "text": " • " }, { "text": "32 songs" }] },
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": { "browseId": "VLPL_custom_01" }
+                                                    },
+                                                    "thumbnailRenderer": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [
+                                                                    { "url": "https://lh3.googleusercontent.com/pl=w120-h120", "width": 120 }
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+
+    let playlists = parse_library_playlists(&fixture);
+    assert_eq!(playlists.len(), 1);
+    assert_eq!(playlists[0].id, "VLPL_custom_01");
+    assert_eq!(playlists[0].title, "Late Night Lo-Fi");
+    assert_eq!(
+        playlists[0].thumbnail_url.as_deref(),
+        Some("https://lh3.googleusercontent.com/pl=w256-h256-l90-rj")
+    );
+}
+
+#[test]
+fn parses_account_menu_and_multi_channel_accounts_list() {
+    use crate::innertube::parse::{parse_account_menu, parse_accounts_list};
+
+    let menu_fixture = json!({
+        "actions": [{
+            "openPopupAction": {
+                "popup": {
+                    "multiPageMenuRenderer": {
+                        "header": {
+                            "activeAccountHeaderRenderer": {
+                                "accountName": { "runs": [{ "text": "Reyhand Astra" }] },
+                                "email": { "runs": [{ "text": "reyhand@example.com" }] },
+                                "channelHandle": { "runs": [{ "text": "@reyhandastra" }] },
+                                "accountPhoto": {
+                                    "thumbnails": [
+                                        { "url": "https://yt3.ggpht.com/avatar=s88-c-k-c0x00ffffff-no-rj", "width": 88 }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }]
+    });
+
+    let profile = parse_account_menu(&menu_fixture).expect("profile expected");
+    assert_eq!(profile.name, "Reyhand Astra");
+    assert_eq!(profile.email, "reyhand@example.com");
+    assert_eq!(profile.handle, "@reyhandastra");
+    assert_eq!(
+        profile.avatar_url.as_deref(),
+        Some("https://yt3.ggpht.com/avatar=s96-c-k-c0x00ffffff-no-rj")
+    );
+
+    let list_fixture = json!({
+        "actions": [{
+            "getMultiPageMenuAction": {
+                "menu": {
+                    "multiPageMenuRenderer": {
+                        "sections": [{
+                            "accountSectionListRenderer": {
+                                "contents": [{
+                                    "accountItemSectionRenderer": {
+                                        "contents": [
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Personal Account" },
+                                                    "accountByline": { "simpleText": "@personal" },
+                                                    "isSelected": true,
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "accountStateToken": { "obfuscatedGaiaId": "111" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Music Brand Channel" },
+                                                    "channelHandle": { "runs": [{ "text": "@musicbrand" }] },
+                                                    "isSelected": false,
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "pageIdToken": { "pageId": "109876543210987654321" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }]
+                    }
+                }
+            }
+        }]
+    });
+
+    let channels = parse_accounts_list(&list_fixture);
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].name, "Personal Account");
+    assert_eq!(channels[0].page_id, "");
+    assert!(channels[0].selected);
+    assert_eq!(channels[1].name, "Music Brand Channel");
+    assert_eq!(channels[1].handle, "@musicbrand");
+    assert_eq!(channels[1].page_id, "109876543210987654321");
+}
+
+#[test]
+fn parses_search_top_result_card_and_orders_catalog_before_personal_library() {
+    let fixture = json!({
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "musicCardShelfRenderer": {
+                                            "title": { "runs": [{ "text": "august" }] },
+                                            "subtitle": {
+                                                "runs": [
+                                                    { "text": "Song" },
+                                                    { "text": " • " },
+                                                    { "text": "Taylor Swift" },
+                                                    { "text": " • " },
+                                                    { "text": "folklore" },
+                                                    { "text": " • " },
+                                                    { "text": "4:22" }
+                                                ]
+                                            },
+                                            "onTap": {
+                                                "watchEndpoint": { "videoId": "vid_august_top" }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "musicShelfRenderer": {
+                                            "title": { "runs": [{ "text": "From your library" }] },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": { "videoId": "vid_lib_cardigan" },
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "cardigan" }] }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Taylor Swift" }] }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "musicShelfRenderer": {
+                                            "title": { "runs": [{ "text": "Songs" }] },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": { "videoId": "vid_cat_august_live" },
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "august (the long pond studio sessions)" }] }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Taylor Swift" }] }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+
+    let page = parse_search_response(&fixture);
+    assert_eq!(page.tracks.len(), 3);
+    assert_eq!(page.tracks[0].video_id, "vid_august_top");
+    assert_eq!(page.tracks[0].title, "august");
+    assert_eq!(page.tracks[0].duration_secs, Some(262));
+    assert_eq!(page.tracks[1].video_id, "vid_cat_august_live");
+    assert_eq!(page.tracks[2].video_id, "vid_lib_cardigan");
 }

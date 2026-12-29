@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::innertube::models::{
-    HomeFeed, InnertubeLyrics, InnertubeTimedLyric, MoodChipModel, SearchPage, ShelfCard, Track,
-    WatchNextPage,
+    AccountChannel, AccountProfile, HomeFeed, InnertubeLyrics, InnertubeTimedLyric, MoodChipModel,
+    SearchPage, ShelfCard, Track, WatchNextPage,
 };
 
 pub enum ParsedShelfItem {
@@ -33,9 +33,20 @@ pub fn parse_duration_secs(label: &str) -> Option<u32> {
     Some(total)
 }
 
+fn normalize_thumb_scheme(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Selects the smallest thumbnail meeting `target_min_width` (keeps decoded payloads small).
 pub fn pick_thumbnail_url(thumbnails: &Value, target_min_width: u64) -> Option<String> {
-    let list = thumbnails.as_array()?;
+    let list = thumbnails
+        .as_array()
+        .or_else(|| thumbnails.get("sources").and_then(Value::as_array))?;
     if list.is_empty() {
         return None;
     }
@@ -43,35 +54,45 @@ pub fn pick_thumbnail_url(thumbnails: &Value, target_min_width: u64) -> Option<S
         let width = entry.get("width").and_then(Value::as_u64).unwrap_or(0);
         if width >= target_min_width
             && let Some(url) = entry.get("url").and_then(Value::as_str)
+            && !url.trim().is_empty()
         {
-            return Some(url.to_string());
+            return Some(normalize_thumb_scheme(url));
         }
     }
     list.last()
         .and_then(|e| e.get("url"))
         .and_then(Value::as_str)
-        .map(ToString::to_string)
+        .filter(|u| !u.trim().is_empty())
+        .map(normalize_thumb_scheme)
 }
 
-/// Upgrades Google image CDN thumbnail size tokens (`=w120-h120...` or `=s120...`)
-/// so album cards receive crisp source images before Lanczos3 downscaling.
+/// Upgrades Google image CDN thumbnail size tokens while keeping `=w...` for album art and
+/// `=s...` for Google/YouTube account avatars (`yt3.ggpht.com` rejects `=w...` with HTTP 400).
 pub fn upgrade_google_thumb_url(url: &str, target_px: u32) -> String {
-    if !url.contains("googleusercontent.com/") && !url.contains("ggpht.com/") {
-        return url.to_string();
+    let normalized = normalize_thumb_scheme(url);
+    if !normalized.contains("googleusercontent.com/") && !normalized.contains("ggpht.com/") {
+        return normalized;
     }
-    let Some(slash_idx) = url.rfind('/') else {
-        return url.to_string();
+    let Some(slash_idx) = normalized.rfind('/') else {
+        return normalized;
     };
-    let tail = &url[slash_idx + 1..];
+    let tail = &normalized[slash_idx + 1..];
     let Some(eq_rel) = tail.rfind('=') else {
-        return url.to_string();
+        return normalized;
     };
     let params = &tail[eq_rel + 1..];
-    if params.starts_with('w') || params.starts_with('s') {
-        let base = &url[..slash_idx + 1 + eq_rel];
+    let base = &normalized[..slash_idx + 1 + eq_rel];
+    if params.starts_with('w') {
         return format!("{base}=w{target_px}-h{target_px}-l90-rj");
     }
-    url.to_string()
+    if let Some(after_s) = params.strip_prefix('s') {
+        let rest = after_s.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.is_empty() {
+            return format!("{base}=s{target_px}-c");
+        }
+        return format!("{base}=s{target_px}{rest}");
+    }
+    normalized
 }
 
 fn joined_runs(value: &Value) -> String {
@@ -216,8 +237,28 @@ pub fn parse_responsive_track(item: &Value) -> Option<Track> {
 
     let thumbnail_url = item
         .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
-        .and_then(|t| pick_thumbnail_url(t, 120))
-        .map(|u| upgrade_google_thumb_url(&u, 160));
+        .and_then(|t| pick_thumbnail_url(t, 96))
+        .map(|u| upgrade_google_thumb_url(&u, 96));
+
+    let video_type = item
+        .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        .or_else(|| {
+            item.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        })
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let has_video_run = item
+        .pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs")
+        .and_then(Value::as_array)
+        .is_some_and(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                .any(|t| t.trim().eq_ignore_ascii_case("video"))
+        });
+    let is_video = matches!(
+        video_type,
+        "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OMV"
+    ) || has_video_run;
 
     Some(Track {
         video_id,
@@ -226,6 +267,7 @@ pub fn parse_responsive_track(item: &Value) -> Option<Track> {
         album,
         duration_secs,
         thumbnail_url,
+        is_video,
     })
 }
 
@@ -247,8 +289,8 @@ pub fn parse_responsive_card(item: &Value) -> Option<ShelfCard> {
 
     let thumbnail_url = item
         .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
-        .and_then(|t| pick_thumbnail_url(t, 256))
-        .map(|u| upgrade_google_thumb_url(&u, 320));
+        .and_then(|t| pick_thumbnail_url(t, 224))
+        .map(|u| upgrade_google_thumb_url(&u, 256));
 
     Some(ShelfCard {
         id: browse_id,
@@ -275,8 +317,8 @@ pub fn parse_two_row_item(item: &Value) -> Option<ParsedShelfItem> {
         .and_then(Value::as_str)
     {
         let thumbnail_url = thumbs
-            .and_then(|t| pick_thumbnail_url(t, 120))
-            .map(|u| upgrade_google_thumb_url(&u, 160));
+            .and_then(|t| pick_thumbnail_url(t, 96))
+            .map(|u| upgrade_google_thumb_url(&u, 96));
         let (artists, album, duration_secs) = item
             .pointer("/subtitle/runs")
             .and_then(Value::as_array)
@@ -289,6 +331,7 @@ pub fn parse_two_row_item(item: &Value) -> Option<ParsedShelfItem> {
             album,
             duration_secs,
             thumbnail_url,
+            is_video: false,
         }));
     }
 
@@ -297,8 +340,8 @@ pub fn parse_two_row_item(item: &Value) -> Option<ParsedShelfItem> {
         .and_then(Value::as_str)
     {
         let thumbnail_url = thumbs
-            .and_then(|t| pick_thumbnail_url(t, 256))
-            .map(|u| upgrade_google_thumb_url(&u, 320));
+            .and_then(|t| pick_thumbnail_url(t, 224))
+            .map(|u| upgrade_google_thumb_url(&u, 256));
         return Some(ParsedShelfItem::Card(ShelfCard {
             id: browse_id.to_string(),
             is_video: false,
@@ -318,6 +361,117 @@ fn find_continuation(container: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn parse_card_shelf_top_result(
+    card_shelf: &Value,
+    tracks: &mut Vec<Track>,
+    cards: &mut Vec<ShelfCard>,
+    sub_tracks: &mut Vec<Track>,
+    sub_cards: &mut Vec<ShelfCard>,
+    seen_tracks: &mut HashSet<String>,
+    seen_cards: &mut HashSet<String>,
+) {
+    let title = card_shelf
+        .get("title")
+        .map(joined_runs)
+        .unwrap_or_default();
+
+    let watch_video_id = card_shelf
+        .pointer("/onTap/watchEndpoint/videoId")
+        .or_else(|| {
+            card_shelf.pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
+        })
+        .or_else(|| {
+            card_shelf
+                .get("buttons")
+                .and_then(Value::as_array)
+                .and_then(|btns| {
+                    btns.iter().find_map(|b| {
+                        b.pointer("/buttonRenderer/command/watchEndpoint/videoId")
+                    })
+                })
+        })
+        .and_then(Value::as_str);
+
+    if !title.is_empty() {
+        if let Some(video_id) = watch_video_id {
+            if seen_tracks.insert(video_id.to_string()) {
+                let (artists, album, duration_secs) = card_shelf
+                    .pointer("/subtitle/runs")
+                    .and_then(Value::as_array)
+                    .map(|r| parse_metadata_runs(r))
+                    .unwrap_or_default();
+                let thumbnail_url = card_shelf
+                    .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                    .and_then(|t| pick_thumbnail_url(t, 96))
+                    .map(|u| upgrade_google_thumb_url(&u, 96));
+                let video_type = card_shelf
+                    .pointer("/onTap/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let has_video_run = card_shelf
+                    .pointer("/subtitle/runs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|runs| {
+                        runs.iter()
+                            .filter_map(|r| r.get("text").and_then(Value::as_str))
+                            .any(|t| t.trim().eq_ignore_ascii_case("video"))
+                    });
+                let is_video = matches!(
+                    video_type,
+                    "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OMV"
+                ) || has_video_run;
+
+                tracks.push(Track {
+                    video_id: video_id.to_string(),
+                    title,
+                    artists,
+                    album,
+                    duration_secs,
+                    thumbnail_url,
+                    is_video,
+                });
+            }
+        } else if let Some(browse_id) = card_shelf
+            .pointer("/onTap/browseEndpoint/browseId")
+            .or_else(|| {
+                card_shelf.pointer("/title/runs/0/navigationEndpoint/browseEndpoint/browseId")
+            })
+            .and_then(Value::as_str)
+            && seen_cards.insert(browse_id.to_string())
+        {
+            let subtitle = card_shelf
+                .get("subtitle")
+                .map(joined_runs)
+                .unwrap_or_default();
+            let thumbnail_url = card_shelf
+                .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                .and_then(|t| pick_thumbnail_url(t, 224))
+                .map(|u| upgrade_google_thumb_url(&u, 256));
+            cards.push(ShelfCard {
+                id: browse_id.to_string(),
+                is_video: false,
+                title,
+                subtitle,
+                thumbnail_url,
+            });
+        }
+    }
+
+    // Related items inside the Top Result card go after the primary catalog Songs shelf
+    // so artist-related hits do not displace exact song matches.
+    if let Some(items) = card_shelf.get("contents").and_then(Value::as_array) {
+        let mut sub_seen_t = HashSet::new();
+        let mut sub_seen_c = HashSet::new();
+        collect_responsive_entries(
+            items,
+            sub_tracks,
+            sub_cards,
+            &mut sub_seen_t,
+            &mut sub_seen_c,
+        );
+    }
+}
+
 pub fn parse_search_response(root: &Value) -> SearchPage {
     let mut page = SearchPage::default();
     let mut seen_tracks = HashSet::new();
@@ -326,7 +480,13 @@ pub fn parse_search_response(root: &Value) -> SearchPage {
     if let Some(cont_shelf) = root.pointer("/continuationContents/musicShelfContinuation") {
         page.continuation = find_continuation(cont_shelf);
         if let Some(contents) = cont_shelf.get("contents").and_then(Value::as_array) {
-            collect_responsive_entries(contents, &mut page.tracks, &mut page.cards, &mut seen_tracks, &mut seen_cards);
+            collect_responsive_entries(
+                contents,
+                &mut page.tracks,
+                &mut page.cards,
+                &mut seen_tracks,
+                &mut seen_cards,
+            );
         }
         return page;
     }
@@ -337,6 +497,11 @@ pub fn parse_search_response(root: &Value) -> SearchPage {
     else {
         return page;
     };
+
+    let mut deferred_tracks: Vec<Track> = Vec::new();
+    let mut deferred_cards: Vec<ShelfCard> = Vec::new();
+    let mut deferred_seen_t = HashSet::new();
+    let mut deferred_seen_c = HashSet::new();
 
     for tab in tabs {
         let Some(section_list) = tab.pointer("/tabRenderer/content/sectionListRenderer") else {
@@ -349,14 +514,61 @@ pub fn parse_search_response(root: &Value) -> SearchPage {
             continue;
         };
         for section in sections {
+            if let Some(card_shelf) = section.get("musicCardShelfRenderer") {
+                parse_card_shelf_top_result(
+                    card_shelf,
+                    &mut page.tracks,
+                    &mut page.cards,
+                    &mut deferred_tracks,
+                    &mut deferred_cards,
+                    &mut seen_tracks,
+                    &mut seen_cards,
+                );
+            }
             if let Some(shelf) = section.get("musicShelfRenderer") {
-                if page.continuation.is_none() {
+                let shelf_title = shelf
+                    .get("title")
+                    .map(joined_runs)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_personal_shelf = shelf_title.contains("from your library")
+                    || shelf_title == "library"
+                    || shelf_title == "uploads";
+
+                if !is_personal_shelf && page.continuation.is_none() {
                     page.continuation = find_continuation(shelf);
                 }
                 if let Some(items) = shelf.get("contents").and_then(Value::as_array) {
-                    collect_responsive_entries(items, &mut page.tracks, &mut page.cards, &mut seen_tracks, &mut seen_cards);
+                    if is_personal_shelf {
+                        collect_responsive_entries(
+                            items,
+                            &mut deferred_tracks,
+                            &mut deferred_cards,
+                            &mut deferred_seen_t,
+                            &mut deferred_seen_c,
+                        );
+                    } else {
+                        collect_responsive_entries(
+                            items,
+                            &mut page.tracks,
+                            &mut page.cards,
+                            &mut seen_tracks,
+                            &mut seen_cards,
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    for track in deferred_tracks {
+        if seen_tracks.insert(track.video_id.clone()) {
+            page.tracks.push(track);
+        }
+    }
+    for card in deferred_cards {
+        if seen_cards.insert(card.id.clone()) {
+            page.cards.push(card);
         }
     }
 
@@ -505,6 +717,79 @@ pub fn parse_collection_tracks(root: &Value) -> Vec<Track> {
     tracks
 }
 
+/// Parses `FEmusic_liked_playlists` (user library playlists from `gridRenderer`,
+/// `musicShelfRenderer`, or `musicCarouselShelfRenderer`), filtering out synthetic action cards.
+pub fn parse_library_playlists(root: &Value) -> Vec<ShelfCard> {
+    let mut playlists = Vec::new();
+    let mut seen = HashSet::new();
+
+    let Some(tabs) = root
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs")
+        .and_then(Value::as_array)
+    else {
+        return playlists;
+    };
+
+    let mut push_card = |card: ShelfCard| {
+        if card.id.is_empty() || card.id == "VLSE" || card.id == "SE" {
+            return;
+        }
+        if seen.insert(card.id.clone()) {
+            playlists.push(card);
+        }
+    };
+
+    let mut collect_items = |items: &[Value]| {
+        for item in items {
+            if let Some(two_row) = item.get("musicTwoRowItemRenderer") {
+                if let Some(ParsedShelfItem::Card(card)) = parse_two_row_item(two_row) {
+                    push_card(card);
+                }
+            } else if let Some(resp) = item.get("musicResponsiveListItemRenderer")
+                && let Some(card) = parse_responsive_card(resp)
+            {
+                push_card(card);
+            }
+        }
+    };
+
+    for tab in tabs {
+        let Some(sections) = tab
+            .pointer("/tabRenderer/content/sectionListRenderer/contents")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+
+        for section in sections {
+            if let Some(items) = section
+                .pointer("/gridRenderer/items")
+                .or_else(|| section.pointer("/musicShelfRenderer/contents"))
+                .or_else(|| section.pointer("/musicCarouselShelfRenderer/contents"))
+                .and_then(Value::as_array)
+            {
+                collect_items(items);
+            }
+            if let Some(item_sections) = section
+                .pointer("/itemSectionRenderer/contents")
+                .and_then(Value::as_array)
+            {
+                for inner in item_sections {
+                    if let Some(items) = inner
+                        .pointer("/gridRenderer/items")
+                        .or_else(|| inner.pointer("/musicShelfRenderer/contents"))
+                        .and_then(Value::as_array)
+                    {
+                        collect_items(items);
+                    }
+                }
+            }
+        }
+    }
+
+    playlists
+}
+
 pub fn parse_watch_next(root: &Value) -> WatchNextPage {
     let mut page = WatchNextPage::default();
     let Some(tabs) = root
@@ -568,8 +853,8 @@ pub fn parse_watch_next(root: &Value) -> WatchNextPage {
                 .and_then(parse_duration_secs);
             let thumbnail_url = video
                 .pointer("/thumbnail/thumbnails")
-                .and_then(|t| pick_thumbnail_url(t, 120))
-                .map(|u| upgrade_google_thumb_url(&u, 160));
+                .and_then(|t| pick_thumbnail_url(t, 96))
+                .map(|u| upgrade_google_thumb_url(&u, 96));
 
             page.tracks.push(Track {
                 video_id: video_id.to_string(),
@@ -578,6 +863,7 @@ pub fn parse_watch_next(root: &Value) -> WatchNextPage {
                 album,
                 duration_secs,
                 thumbnail_url,
+                is_video: false,
             });
         }
     }
@@ -666,4 +952,129 @@ pub fn parse_lyrics_response(root: &Value) -> Option<InnertubeLyrics> {
     }
 
     None
+}
+
+fn text_or_runs(value: &Value) -> String {
+    if let Some(simple) = value.get("simpleText").and_then(Value::as_str) {
+        let trimmed = simple.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    joined_runs(value)
+}
+
+/// Parses InnerTube `account/account_menu` (`activeAccountHeaderRenderer`).
+pub fn parse_account_menu(root: &Value) -> Option<AccountProfile> {
+    let header = find_json_field(root, "activeAccountHeaderRenderer")?;
+    let name = header
+        .get("accountName")
+        .map(text_or_runs)
+        .unwrap_or_default();
+    let email = header.get("email").map(text_or_runs).unwrap_or_default();
+    let handle = header
+        .get("channelHandle")
+        .map(text_or_runs)
+        .unwrap_or_default();
+    let avatar_url = header
+        .pointer("/accountPhoto/thumbnails")
+        .or_else(|| header.pointer("/avatar/thumbnails"))
+        .or_else(|| header.pointer("/avatar/image"))
+        .and_then(|t| pick_thumbnail_url(t, 88))
+        .map(|u| upgrade_google_thumb_url(&u, 96));
+
+    if name.is_empty() && email.is_empty() && handle.is_empty() {
+        return None;
+    }
+
+    Some(AccountProfile {
+        name: if name.is_empty() {
+            handle.clone()
+        } else {
+            name
+        },
+        email,
+        handle,
+        avatar_url,
+        page_id: String::new(),
+        channels: Vec::new(),
+    })
+}
+
+fn collect_account_items(node: &Value, out: &mut Vec<AccountChannel>, seen: &mut HashSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(item) = map.get("accountItem").and_then(Value::as_object) {
+                let name = item
+                    .get("accountName")
+                    .map(text_or_runs)
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    let handle = item
+                        .get("channelHandle")
+                        .map(text_or_runs)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            item.get("accountByline")
+                                .map(text_or_runs)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .unwrap_or_default();
+                    let avatar_url = item
+                        .get("accountPhoto")
+                        .and_then(|p| p.get("thumbnails"))
+                        .and_then(|t| pick_thumbnail_url(t, 88))
+                        .map(|u| upgrade_google_thumb_url(&u, 96));
+                    let selected = item
+                        .get("isSelected")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let page_id = item
+                        .get("serviceEndpoint")
+                        .and_then(|se| {
+                            se.pointer("/selectActiveIdentityEndpoint/supportedTokens")
+                        })
+                        .and_then(Value::as_array)
+                        .and_then(|tokens| {
+                            tokens.iter().find_map(|tok| {
+                                tok.pointer("/pageIdToken/pageId")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            })
+                        })
+                        .unwrap_or_default();
+
+                    let key = format!("{page_id}:{name}");
+                    if seen.insert(key) {
+                        out.push(AccountChannel {
+                            name,
+                            handle,
+                            page_id,
+                            avatar_url,
+                            selected,
+                        });
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_account_items(child, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_account_items(child, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parses InnerTube `account/accounts_list` to enumerate personal and Brand YouTube channels.
+pub fn parse_accounts_list(root: &Value) -> Vec<AccountChannel> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    collect_account_items(root, &mut out, &mut seen);
+    out
 }
