@@ -128,10 +128,15 @@ jobs:
       - name: Generate Windows .ico from cat_mascot.png
         shell: pwsh
         run: |
-          python -c "from PIL import Image; img = Image.open('ui/assets/cat_mascot.png'); img.save('dist_lyra.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])" 2>$null
+          python -m pip install --quiet --disable-pip-version-check pillow 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            python -c "from PIL import Image; img = Image.open('ui/assets/cat_mascot.png'); img.save('dist_lyra.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])" 2>$null
+          }
           if (!(Test-Path "dist_lyra.ico")) {
             Write-Host "Pillow unavailable; building installer without custom .ico"
           }
+          $global:LASTEXITCODE = 0
+          exit 0
 
       - name: Build silent-update-ready Inno Setup installer
         shell: pwsh
