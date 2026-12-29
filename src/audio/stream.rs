@@ -8,12 +8,13 @@ use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 use symphonia::core::io::MediaSource;
 
-/// 512 KB bounded streaming ring buffer (~32 s of 128 kbps AAC; well inside <= 2 MB budget).
-pub const AUDIO_RING_CAPACITY: usize = 512 * 1024;
+/// 256 KB bounded streaming ring buffer (~16 s of 128 kbps AAC; well inside <= 2 MB budget
+/// and above glibc's locked 128 KB M_MMAP_THRESHOLD so it munmaps cleanly on track switch).
+pub const AUDIO_RING_CAPACITY: usize = 256 * 1024;
 /// Small first window (64 KB) gets headers + initial audio frames immediately without waiting on a big range.
 const FIRST_CHUNK_BYTES: u64 = 64 * 1024;
-/// 256 KB steady-state Range windows keep googlevideo responsive and stay well inside 2 MB.
-const RANGE_CHUNK_BYTES: u64 = 256 * 1024;
+/// 192 KB steady-state Range windows keep progressive HTTP roundtrips fast while minimizing RAM.
+const RANGE_CHUNK_BYTES: u64 = 192 * 1024;
 /// Prebuffer 16 KB (MP4 ftyp + moov header) so symphonia probe starts with minimal latency.
 const PREBUFFER_READY_BYTES: usize = 16 * 1024;
 /// Skip forward up to 128 KB in-place without tearing down or reopening the HTTP Range stream.

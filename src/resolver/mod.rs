@@ -101,6 +101,13 @@ impl StreamResolver {
         self.prefer_hls.load(Ordering::Relaxed)
     }
 
+    pub fn set_prefer_hls(&self, prefer: bool) {
+        let prev = self.prefer_hls.swap(prefer, Ordering::Relaxed);
+        if prev != prefer {
+            self.cache.clear();
+        }
+    }
+
     pub fn update_settings(
         &self,
         yt_dlp_path: String,

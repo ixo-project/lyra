@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -17,6 +18,7 @@ use symphonia::core::units::Time;
 use tokio::runtime::Handle;
 
 use crate::audio::hls::{HlsSegment, play_hls_segments};
+use crate::audio::local_file::play_local_file;
 use crate::audio::stream::{
     AUDIO_RING_CAPACITY, RingMediaSource, StreamFetchError, StreamShared, run_http_streamer,
 };
@@ -35,12 +37,19 @@ pub enum AudioCommand {
         content_length: Option<u64>,
         duration_secs: Option<u32>,
         attempt: u8,
+        start_at_secs: f32,
     },
     PlayHls {
         video_id: String,
         segments: Vec<HlsSegment>,
         first_segment: Option<Arc<[u8]>>,
         headers: Vec<(String, String)>,
+        duration_secs: Option<u32>,
+        start_at_secs: f32,
+    },
+    PlayFile {
+        video_id: String,
+        path: PathBuf,
         duration_secs: Option<u32>,
         start_at_secs: f32,
     },
@@ -102,6 +111,7 @@ impl AudioEngine {
         let cancel_t = Arc::clone(&cancel_hls);
         let _ = thread::Builder::new()
             .name("lyra-audio".to_string())
+            .stack_size(1024 * 1024)
             .spawn(move || {
                 audio_thread_main(rt, http, cmd_rx, paused_t, gain_t, active_t, cancel_t, on_event);
             });
@@ -143,7 +153,9 @@ impl AudioEngine {
                 self.muted.store(*m, Ordering::Relaxed);
                 self.update_effective_gain();
             }
-            AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. } => {
+            AudioCommand::PlayUrl { .. }
+            | AudioCommand::PlayHls { .. }
+            | AudioCommand::PlayFile { .. } => {
                 self.paused.store(false, Ordering::Release);
                 self.abort_active_stream();
             }
@@ -163,7 +175,8 @@ impl AudioEngine {
 }
 
 pub(crate) struct ActiveOutput {
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
+    stream_paused: bool,
     pub(crate) sample_rate: u32,
     pub(crate) channels: usize,
     pub(crate) pcm_prod: ringbuf::HeapProd<f32>,
@@ -184,6 +197,22 @@ impl ActiveOutput {
         let deadline = Instant::now() + Duration::from_millis(50);
         while self.flush_pcm.load(Ordering::Acquire) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Best-effort hardware/PipeWire stream pause so idle/paused audio does not wake
+    /// the audio callback continuously, and trims transient heap pages on pause.
+    pub(crate) fn set_stream_paused(&mut self, paused: bool) {
+        if self.stream_paused == paused {
+            return;
+        }
+        if paused {
+            let _ = self.stream.pause();
+            self.stream_paused = true;
+            crate::core::mem::trim_heap_now();
+        } else {
+            let _ = self.stream.play();
+            self.stream_paused = false;
         }
     }
 }
@@ -318,7 +347,8 @@ fn open_cpal_output(
         .map_err(|e| format!("Could not start audio output: {e}"))?;
 
     Ok(ActiveOutput {
-        _stream: stream,
+        stream,
+        stream_paused: false,
         sample_rate,
         channels,
         pcm_prod,
@@ -355,7 +385,10 @@ fn audio_thread_main<F>(
         // Drain queued control commands so rapid track clicks skip straight to the latest Play/Stop.
         while let Ok(newer) = cmd_rx.try_recv() {
             match newer {
-                AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. } | AudioCommand::Stop => {
+                AudioCommand::PlayUrl { .. }
+                | AudioCommand::PlayHls { .. }
+                | AudioCommand::PlayFile { .. }
+                | AudioCommand::Stop => {
                     cmd = newer;
                 }
                 _ => {}
@@ -371,6 +404,7 @@ fn audio_thread_main<F>(
                 content_length,
                 duration_secs,
                 attempt,
+                start_at_secs,
             } => {
                 if output.is_none() {
                     match open_cpal_output(Arc::clone(&paused), Arc::clone(&gain_bits)) {
@@ -382,6 +416,7 @@ fn audio_thread_main<F>(
                     }
                 }
                 if let Some(out) = output.as_mut() {
+                    out.set_stream_paused(false);
                     out.flush_pcm();
                     out.played_frames.store(0, Ordering::Relaxed);
                     pending = play_stream_url(
@@ -398,11 +433,13 @@ fn audio_thread_main<F>(
                         content_length,
                         duration_secs,
                         attempt,
+                        start_at_secs,
                         &on_event,
                     );
                     if let Ok(mut guard) = active_stream.lock() {
                         *guard = None;
                     }
+                    crate::core::mem::trim_heap();
                 }
             }
             AudioCommand::PlayHls {
@@ -424,6 +461,7 @@ fn audio_thread_main<F>(
                 }
                 if let Some(out) = output.as_mut() {
                     cancel_hls.store(false, Ordering::Release);
+                    out.set_stream_paused(false);
                     out.flush_pcm();
                     out.played_frames.store(0, Ordering::Relaxed);
                     pending = play_hls_segments(
@@ -441,16 +479,59 @@ fn audio_thread_main<F>(
                         start_at_secs,
                         &on_event,
                     );
+                    crate::core::mem::trim_heap();
+                }
+            }
+            AudioCommand::PlayFile {
+                video_id,
+                path,
+                duration_secs,
+                start_at_secs,
+            } => {
+                if output.is_none() {
+                    match open_cpal_output(Arc::clone(&paused), Arc::clone(&gain_bits)) {
+                        Ok(out) => output = Some(out),
+                        Err(err) => {
+                            on_event(AudioEvent::Error(err));
+                            continue;
+                        }
+                    }
+                }
+                if let Some(out) = output.as_mut() {
+                    out.set_stream_paused(false);
+                    out.flush_pcm();
+                    out.played_frames.store(0, Ordering::Relaxed);
+                    pending = play_local_file(
+                        &cmd_rx,
+                        &paused,
+                        out,
+                        &video_id,
+                        &path,
+                        duration_secs,
+                        start_at_secs,
+                        &on_event,
+                    );
+                    crate::core::mem::trim_heap();
                 }
             }
             AudioCommand::Stop => {
-                if let Some(out) = output.as_ref() {
+                if let Some(out) = output.as_mut() {
                     out.flush_pcm();
+                    out.set_stream_paused(true);
                     out.played_frames.store(0, Ordering::Relaxed);
                 }
+                crate::core::mem::trim_heap_now();
             }
             _ => {}
         }
+    }
+}
+
+struct StreamerTaskGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for StreamerTaskGuard {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -469,6 +550,7 @@ fn play_stream_url<F>(
     content_length: Option<u64>,
     known_duration_secs: Option<u32>,
     attempt: u8,
+    start_at_secs: f32,
     on_event: &F,
 ) -> Option<AudioCommand>
 where
@@ -484,7 +566,9 @@ where
     let http_clone = http.clone();
     let url_owned = url.to_string();
 
-    rt.spawn(async move {
+    // Abort-on-drop guard cancels in-flight HTTP/TLS requests and frees the HeapRb immediately
+    // on track switch instead of letting orphaned streams accumulate during rapid clicks.
+    let _streamer_guard = StreamerTaskGuard(rt.spawn(async move {
         run_http_streamer(
             http_clone,
             url_owned,
@@ -494,7 +578,7 @@ where
             shared_net,
         )
         .await;
-    });
+    }));
 
     // Wait for first HTTP Range response headers so MediaSourceStream sees is_seekable() == true
     // and catches HTTP 403 / network errors before invoking symphonia probe.
@@ -607,7 +691,13 @@ where
     let mut first_packet = true;
     // Position = seek base + frames the sound card really played (no decode-ahead jitter).
     let mut base_secs: f32 = 0.0;
-    let mut pending_seek: Option<f32> = None;
+    let mut pending_seek: Option<f32> = if start_at_secs > 1.0 {
+        total_secs
+            .filter(|&d| d > 0)
+            .map(|d| (start_at_secs / d as f32).clamp(0.0, 0.99))
+    } else {
+        None
+    };
     out.played_frames.store(0, Ordering::Relaxed);
 
     loop {
@@ -619,7 +709,9 @@ where
                     out.flush_pcm();
                     return None;
                 }
-                next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
+                next @ (AudioCommand::PlayUrl { .. }
+                | AudioCommand::PlayHls { .. }
+                | AudioCommand::PlayFile { .. }) => {
                     shared.abort();
                     out.flush_pcm();
                     return Some(next);
@@ -651,9 +743,35 @@ where
         }
 
         if paused.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(20));
+            out.set_stream_paused(true);
+            match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(AudioCommand::Stop) => {
+                    shared.abort();
+                    out.flush_pcm();
+                    return None;
+                }
+                Ok(
+                    next @ (AudioCommand::PlayUrl { .. }
+                    | AudioCommand::PlayHls { .. }
+                    | AudioCommand::PlayFile { .. }),
+                ) => {
+                    shared.abort();
+                    out.flush_pcm();
+                    return Some(next);
+                }
+                Ok(AudioCommand::SeekRatio(ratio)) => {
+                    pending_seek = Some(ratio);
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    shared.abort();
+                    out.flush_pcm();
+                    return None;
+                }
+            }
             continue;
         }
+        out.set_stream_paused(false);
 
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -709,8 +827,8 @@ where
         let src_channels = spec.channels.count().max(1);
         let src_rate = spec.rate;
 
-        // Emit on first decoded packet and every 120ms (UI animates between updates).
-        if first_packet || last_pos_emit.elapsed() >= Duration::from_millis(120) {
+        // Emit on first decoded packet and every 200ms (low software-renderer overhead).
+        if first_packet || last_pos_emit.elapsed() >= Duration::from_millis(200) {
             let played = out.played_frames.load(Ordering::Relaxed);
             let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
             let elapsed_ms = (elapsed_f32 * 1000.0) as u64;
@@ -754,7 +872,9 @@ where
                         out.flush_pcm();
                         return None;
                     }
-                    next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
+                    next @ (AudioCommand::PlayUrl { .. }
+                    | AudioCommand::PlayHls { .. }
+                    | AudioCommand::PlayFile { .. }) => {
                         shared.abort();
                         out.flush_pcm();
                         return Some(next);
@@ -770,21 +890,47 @@ where
                 }
             }
             if paused.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(15));
-                continue;
+                out.set_stream_paused(true);
+                match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(AudioCommand::Stop) => {
+                        shared.abort();
+                        out.flush_pcm();
+                        return None;
+                    }
+                    Ok(
+                        next @ (AudioCommand::PlayUrl { .. }
+                        | AudioCommand::PlayHls { .. }
+                        | AudioCommand::PlayFile { .. }),
+                    ) => {
+                        shared.abort();
+                        out.flush_pcm();
+                        return Some(next);
+                    }
+                    Ok(AudioCommand::SeekRatio(ratio)) => {
+                        pending_seek = Some(ratio);
+                        break;
+                    }
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        shared.abort();
+                        out.flush_pcm();
+                        return None;
+                    }
+                }
             }
+            out.set_stream_paused(false);
             let pushed = out.pcm_prod.push_slice(&resampled[offset..]);
             if pushed > 0 {
                 offset += pushed;
             } else {
-                thread::sleep(Duration::from_millis(8));
+                thread::sleep(Duration::from_millis(24));
             }
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn perform_seek<F>(
+pub(crate) fn perform_seek<F>(
     format: &mut dyn symphonia::core::formats::FormatReader,
     decoder: &mut dyn symphonia::core::codecs::Decoder,
     out: &ActiveOutput,

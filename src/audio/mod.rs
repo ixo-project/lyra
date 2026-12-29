@@ -1,4 +1,5 @@
 pub mod hls;
+pub mod local_file;
 pub mod player;
 pub mod stream;
 

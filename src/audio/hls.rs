@@ -1,4 +1,4 @@
-use std::ops::{Deref, Range};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -171,7 +171,7 @@ async fn download_segment_bytes(
     http: reqwest::Client,
     url: String,
     headers: Vec<(String, String)>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Arc<[u8]>, String> {
     let mut req = http.get(&url).timeout(Duration::from_secs(12));
     for (k, v) in &headers {
         if let (Ok(name), Ok(val)) = (
@@ -191,34 +191,45 @@ async fn download_segment_bytes(
     }
     resp.bytes()
         .await
-        .map(|b| b.to_vec())
+        .map(|b| Arc::<[u8]>::from(&b[..]))
         .map_err(|e| e.to_string())
 }
 
-type SegmentRx = mpsc::Receiver<Result<Vec<u8>, String>>;
+/// Abort-on-drop HLS segment download handle so switching tracks or seeking
+/// cancels in-flight lookahead downloads immediately instead of letting them pile up.
+struct SegmentFetch {
+    rx: mpsc::Receiver<Result<Arc<[u8]>, String>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SegmentFetch {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
 
 fn spawn_segment_fetch(
     rt: &Handle,
     http: &reqwest::Client,
     url: String,
     headers: &[(String, String)],
-) -> SegmentRx {
+) -> SegmentFetch {
     let (tx, rx) = mpsc::channel();
     let http_c = http.clone();
     let headers_c = headers.to_vec();
-    rt.spawn(async move {
+    let handle = rt.spawn(async move {
         let res = download_segment_bytes(http_c, url, headers_c).await;
         let _ = tx.send(res);
     });
-    rx
+    SegmentFetch { rx, handle }
 }
 
 fn wait_segment(
-    rx: &SegmentRx,
+    fetch: &SegmentFetch,
     cmd_rx: &mpsc::Receiver<AudioCommand>,
     cancel: &AtomicBool,
     pending_seek: &mut Option<f32>,
-) -> Result<Vec<u8>, SegmentWaitInterrupt> {
+) -> Result<Arc<[u8]>, SegmentWaitInterrupt> {
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(SegmentWaitInterrupt::Cancelled);
@@ -226,7 +237,9 @@ fn wait_segment(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 AudioCommand::Stop => return Err(SegmentWaitInterrupt::Stop),
-                next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
+                next @ (AudioCommand::PlayUrl { .. }
+                | AudioCommand::PlayHls { .. }
+                | AudioCommand::PlayFile { .. }) => {
                     return Err(SegmentWaitInterrupt::NextCommand(Box::new(next)));
                 }
                 AudioCommand::SeekRatio(r) => {
@@ -239,7 +252,7 @@ fn wait_segment(
                 | AudioCommand::SetMuted(_) => {}
             }
         }
-        match rx.recv_timeout(Duration::from_millis(20)) {
+        match fetch.rx.recv_timeout(Duration::from_millis(20)) {
             Ok(Ok(bytes)) => return Ok(bytes),
             Ok(Err(err)) => return Err(SegmentWaitInterrupt::Error(err)),
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -258,22 +271,6 @@ enum SegmentWaitInterrupt {
     NextCommand(Box<AudioCommand>),
     Seek,
     Error(String),
-}
-
-enum SegmentBytes {
-    Owned(Vec<u8>),
-    Shared(Arc<[u8]>),
-}
-
-impl Deref for SegmentBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Owned(v) => v,
-            Self::Shared(b) => b,
-        }
-    }
 }
 
 /// Plays HLS AAC-LC packed-audio segments (`itag=234`) directly with Symphonia's AAC decoder
@@ -326,7 +323,7 @@ where
             headers,
         ))
     };
-    let mut next_rx: Option<(usize, SegmentRx)> = None;
+    let mut next_rx: Option<(usize, SegmentFetch)> = None;
 
     loop {
         if let Some(ratio) = pending_seek.take()
@@ -374,18 +371,18 @@ where
             ));
         }
 
-        let bytes: SegmentBytes = if seg_idx == 0
+        let bytes: Arc<[u8]> = if seg_idx == 0
             && let Some(preloaded) = preloaded_first.take()
         {
-            SegmentBytes::Shared(preloaded)
+            preloaded
         } else {
-            let rx = match current_rx.take() {
+            let fetch = match current_rx.take() {
                 Some(r) => r,
                 None => spawn_segment_fetch(rt, http, segments[seg_idx].url.clone(), headers),
             };
 
-            match wait_segment(&rx, cmd_rx, cancel, &mut pending_seek) {
-                Ok(b) => SegmentBytes::Owned(b),
+            match wait_segment(&fetch, cmd_rx, cancel, &mut pending_seek) {
+                Ok(b) => b,
                 Err(SegmentWaitInterrupt::Cancelled | SegmentWaitInterrupt::Stop) => {
                     out.flush_pcm();
                     return None;
@@ -445,7 +442,9 @@ where
                         out.flush_pcm();
                         return None;
                     }
-                    next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
+                    next @ (AudioCommand::PlayUrl { .. }
+                    | AudioCommand::PlayHls { .. }
+                    | AudioCommand::PlayFile { .. }) => {
                         out.flush_pcm();
                         return Some(next);
                     }
@@ -465,36 +464,34 @@ where
             }
 
             while paused.load(Ordering::Relaxed) {
+                out.set_stream_paused(true);
                 if cancel.load(Ordering::Acquire) {
                     out.flush_pcm();
                     return None;
                 }
-                while let Ok(cmd) = cmd_rx.try_recv() {
-                    match cmd {
-                        AudioCommand::Stop => {
-                            out.flush_pcm();
-                            return None;
-                        }
-                        next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
-                            out.flush_pcm();
-                            return Some(next);
-                        }
-                        AudioCommand::SeekRatio(r) => {
-                            pending_seek = Some(r);
-                            seek_triggered = true;
-                            break;
-                        }
-                        AudioCommand::Pause
-                        | AudioCommand::Resume
-                        | AudioCommand::SetVolume(_)
-                        | AudioCommand::SetMuted(_) => {}
+                match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(AudioCommand::Stop) => {
+                        out.flush_pcm();
+                        return None;
                     }
+                    Ok(
+                        next @ (AudioCommand::PlayUrl { .. }
+                        | AudioCommand::PlayHls { .. }
+                        | AudioCommand::PlayFile { .. }),
+                    ) => {
+                        out.flush_pcm();
+                        return Some(next);
+                    }
+                    Ok(AudioCommand::SeekRatio(r)) => {
+                        pending_seek = Some(r);
+                        seek_triggered = true;
+                        break;
+                    }
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
                 }
-                if seek_triggered {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(15));
             }
+            out.set_stream_paused(false);
             if seek_triggered {
                 break;
             }
@@ -519,7 +516,7 @@ where
             let src_channels = spec.channels.count().max(1);
             let src_rate = spec.rate;
 
-            if first_frame || last_pos_emit.elapsed() >= Duration::from_millis(120) {
+            if first_frame || last_pos_emit.elapsed() >= Duration::from_millis(200) {
                 let played = out.played_frames.load(Ordering::Relaxed);
                 let elapsed_f32 =
                     (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
@@ -562,7 +559,9 @@ where
                             out.flush_pcm();
                             return None;
                         }
-                        next @ (AudioCommand::PlayUrl { .. } | AudioCommand::PlayHls { .. }) => {
+                        next @ (AudioCommand::PlayUrl { .. }
+                        | AudioCommand::PlayHls { .. }
+                        | AudioCommand::PlayFile { .. }) => {
                             out.flush_pcm();
                             return Some(next);
                         }
@@ -578,14 +577,35 @@ where
                     }
                 }
                 if paused.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(15));
-                    continue;
+                    out.set_stream_paused(true);
+                    match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(AudioCommand::Stop) => {
+                            out.flush_pcm();
+                            return None;
+                        }
+                        Ok(
+                            next @ (AudioCommand::PlayUrl { .. }
+                            | AudioCommand::PlayHls { .. }
+                            | AudioCommand::PlayFile { .. }),
+                        ) => {
+                            out.flush_pcm();
+                            return Some(next);
+                        }
+                        Ok(AudioCommand::SeekRatio(r)) => {
+                            pending_seek = Some(r);
+                            seek_triggered = true;
+                            break;
+                        }
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    }
                 }
+                out.set_stream_paused(false);
                 let pushed = out.pcm_prod.push_slice(&resampled[offset..]);
                 if pushed > 0 {
                     offset += pushed;
                 } else {
-                    thread::sleep(Duration::from_millis(8));
+                    thread::sleep(Duration::from_millis(24));
                 }
             }
             if seek_triggered {

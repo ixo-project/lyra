@@ -8,10 +8,10 @@ use tokio::sync::broadcast;
 use crate::audio::HlsSegment;
 
 pub const DEFAULT_STREAM_TTL: Duration = Duration::from_secs(4 * 60 * 60);
-/// Keep at most 24 resolved stream entries in RAM.
-const MAX_CACHED_STREAMS: usize = 24;
-/// Keep at most 2 pre-warmed HLS first segments in RAM (~160 KB total).
-const MAX_WARM_FIRST_SEGMENTS: usize = 2;
+/// Keep at most 6 resolved stream entries in RAM.
+const MAX_CACHED_STREAMS: usize = 6;
+/// Keep at most 1 pre-warmed HLS first segment in RAM (~80 KB total).
+const MAX_WARM_FIRST_SEGMENTS: usize = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedStream {
@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn warm_first_segment_cache_caps_resident_buffers_to_two() {
+    fn warm_first_segment_cache_caps_resident_buffers_to_one() {
         let cache = StreamCache::<String>::new();
         let now = Instant::now();
         for i in 0..3 {
@@ -410,10 +410,10 @@ mod tests {
             cache.attach_first_segment(&format!("vid_{i}"), Arc::from(vec![i as u8; 64]));
         }
 
-        // Oldest segment buffer is trimmed while its resolved URL stays cached
+        // Older segment buffers are trimmed while their resolved URLs stay cached
         let v0 = cache.get_valid("vid_0", now).expect("vid_0 still cached");
         assert!(v0.first_segment.is_none());
-        assert!(cache.get_valid("vid_1", now).unwrap().first_segment.is_some());
+        assert!(cache.get_valid("vid_1", now).unwrap().first_segment.is_none());
         assert!(cache.get_valid("vid_2", now).unwrap().first_segment.is_some());
     }
 }
