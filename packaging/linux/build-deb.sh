@@ -29,10 +29,10 @@ Section: sound
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Maintainer: ixo-project <https://github.com/ixo-project/lyra>
+Maintainer: ixo-project <https://github.com/ryhndastra/lyra>
 Depends: libasound2t64 | libasound2, libfontconfig1, libdbus-1-3
 Recommends: libwebkit2gtk-4.1-0, yt-dlp, ffmpeg
-Homepage: https://github.com/ixo-project/lyra
+Homepage: https://github.com/ryhndastra/lyra
 Description: Ultra-lightweight desktop YouTube Music client
  Fast, low-RAM desktop YouTube Music player written in Rust and Slint
  with streaming playback, synced lyrics, offline downloads, and Discord RPC.

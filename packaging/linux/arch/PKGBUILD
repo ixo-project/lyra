@@ -1,10 +1,10 @@
-# Maintainer: ixo-project <https://github.com/ixo-project/lyra>
+# Maintainer: ixo-project <https://github.com/ryhndastra/lyra>
 pkgname=lyra
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Ultra-lightweight desktop YouTube Music client built with Rust and Slint"
 arch=('x86_64' 'aarch64')
-url="https://github.com/ixo-project/lyra"
+url="https://github.com/ryhndastra/lyra"
 license=('MIT')
 depends=('alsa-lib' 'dbus' 'fontconfig')
 optdepends=(

@@ -14,12 +14,12 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const REPO_SLUG: &str = "ixo-project/lyra";
+pub const REPO_SLUG: &str = "ryhndastra/lyra";
 pub const LATEST_MANIFEST_URL: &str =
-    "https://github.com/ixo-project/lyra/releases/latest/download/latest.json";
+    "https://github.com/ryhndastra/lyra/releases/latest/download/latest.json";
 pub const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/ixo-project/lyra/releases?per_page=8";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/ixo-project/lyra/releases";
+    "https://api.github.com/repos/ryhndastra/lyra/releases?per_page=8";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/ryhndastra/lyra/releases";
 
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn parses_markdown_release_notes_into_clean_bullets() {
-        let md = "## What's Changed\n- **Silent updates** on Windows in https://github.com/ixo-project/lyra/pull/12\n* Added `Suggested songs` to playlists\n**Full Changelog**: https://github.com/ixo-project/lyra/compare/v0.1.0...v0.2.0\n";
+        let md = "## What's Changed\n- **Silent updates** on Windows in https://github.com/ryhndastra/lyra/pull/12\n* Added `Suggested songs` to playlists\n**Full Changelog**: https://github.com/ryhndastra/lyra/compare/v0.1.0...v0.2.0\n";
         let lines = parse_release_notes(md);
         assert_eq!(
             lines,

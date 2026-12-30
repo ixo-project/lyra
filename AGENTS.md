@@ -5,7 +5,7 @@ This file is the source of truth for any AI coding agent starting a fresh sessio
 ## 1. Project Identity
 
 - **Name:** `lyra` (never rename to or brand with `ytm`)
-- **Repository:** `ixo-project/lyra`
+- **Repository:** `ryhndastra/lyra`
 - **Path:** `/mnt/sata/Projects/Web/rust/ixo-lyra`
 - **Goal:** Ultra-lightweight, cross-platform desktop YouTube Music client (Linux, Windows, macOS) that is approachable for non-technical users (clean GUI, **not** a TUI) while using significantly less RAM than `ytm-rs` (200–300 MB).
 - **Primary Docs:**

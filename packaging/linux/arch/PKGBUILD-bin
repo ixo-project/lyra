@@ -1,11 +1,11 @@
-# Maintainer: ixo-project <https://github.com/ixo-project/lyra>
+# Maintainer: ixo-project <https://github.com/ryhndastra/lyra>
 pkgname=lyra-bin
 pkgver=0.1.0
 _tag="v${pkgver}"
 pkgrel=1
 pkgdesc="Ultra-lightweight desktop YouTube Music client built with Rust and Slint (prebuilt binary)"
 arch=('x86_64')
-url="https://github.com/ixo-project/lyra"
+url="https://github.com/ryhndastra/lyra"
 license=('MIT')
 provides=('lyra')
 conflicts=('lyra')

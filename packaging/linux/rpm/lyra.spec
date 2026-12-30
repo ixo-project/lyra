@@ -3,7 +3,7 @@ Version:        %{?_version}%{!?_version:0.1.0}
 Release:        1%{?dist}
 Summary:        Ultra-lightweight desktop YouTube Music client
 License:        MIT
-URL:            https://github.com/ixo-project/lyra
+URL:            https://github.com/ryhndastra/lyra
 
 Requires:       alsa-lib
 Requires:       fontconfig

@@ -10,7 +10,7 @@ pub const DEFAULT_DISCORD_APP_NAME_MODE: &str = "lyra";
 pub const DEFAULT_DISCORD_CUSTOM_APP_NAME: &str = "Lyra";
 pub const DEFAULT_DISCORD_STATUS_TEXT: &str = "title_artist";
 pub const DEFAULT_DISCORD_LOGO_URL: &str =
-    "https://raw.githubusercontent.com/ixo-project/lyra/main/ui/assets/cat_mascot.png";
+    "https://raw.githubusercontent.com/ryhndastra/lyra/main/ui/assets/cat_mascot.png";
 pub const DEFAULT_NAV_LAYOUT: &str = "sidebar";
 
 pub fn normalize_nav_layout(raw: &str) -> String {

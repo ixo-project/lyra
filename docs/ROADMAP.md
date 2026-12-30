@@ -3,7 +3,7 @@
 Update this file as tasks are completed so any new chat/session can immediately resume from the right step.
 
 ## Phase 0: Project Init & Documentation
-- [x] `cargo init --name lyra` (local folder: `/mnt/sata/Projects/Web/rust/ixo-lyra`, repo: `ixo-project/lyra`)
+- [x] `cargo init --name lyra` (local folder: `/mnt/sata/Projects/Web/rust/ixo-lyra`, repo: `ryhndastra/lyra`)
 - [x] Persistent agent rules (`AGENTS.md`) and overview (`README.md`)
 - [x] Product Requirements (`docs/PRD.md`)
 - [x] Architecture Design (`docs/ARCHITECTURE.md`)
