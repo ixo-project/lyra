@@ -7,7 +7,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("packaging/windows/lyra.ico");
         res.set("ProductName", "Lyra");
-        res.set("FileDescription", "Lyra — Lightweight YouTube Music Client");
+        res.set("FileDescription", "Lyra");
         res.compile().expect("failed to compile Windows icon resource");
     }
 }
