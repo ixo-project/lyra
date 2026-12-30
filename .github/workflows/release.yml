@@ -138,9 +138,10 @@ jobs:
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           foreach ($f in @("Cargo.toml", "crates\lyra-login\Cargo.toml")) {
-            $txt = Get-Content -Raw $f
-            $txt = [regex]::Replace($txt, '(?m)^version = ".*"$', "version = `"$ver`"", 1)
-            Set-Content -NoNewline $f $txt
+            $full = (Resolve-Path $f).Path
+            $txt = [System.IO.File]::ReadAllText($full)
+            $txt = [regex]::Replace($txt, '(?m)^version = "[^"\r\n]*"', "version = `"$ver`"", 1)
+            [System.IO.File]::WriteAllText($full, $txt, [System.Text.UTF8Encoding]::new($false))
           }
 
       - name: Build release binaries

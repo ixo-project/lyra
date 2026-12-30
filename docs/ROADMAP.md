@@ -47,18 +47,19 @@ Update this file as tasks are completed so any new chat/session can immediately 
 
 ### Feature Requests (Tester Feedback)
 - [ ] **Mini Player:** Compact floating player window (cover art, track title, like/dislike, prev/play-pause/next)
-- [ ] **Selectable App Icon:** Settings -> Appearance option to pick window/taskbar/tray/Start menu icon
+- [ ] **Selectable App Icon:** Settings -> Appearance option to pick window/taskbar/tray/Start menu icon (`IXO Kuro`, `IXO Ginger`, `Classic` packs already generated & archived)
 - [ ] **System Tray toggle in Settings:** Option to enable/disable minimize-to-tray behavior on close
 - [x] **Right-click context menus:** Cursor-anchored right-click & cat-menu popups across tracks and playlists (`Play next`, `Add to queue`, `Like`/`Dislike`, `Hide song`/`Hide artist`, `Add to`/`Remove from playlist`, `Delete playlist`, `Pin`/`Hide from sidebar`, `Set photo`)
 
 ### Planned Workflow & Milestones
-Target order: `Fix bugs -> Optimize usage -> Redesign -> Test Linux -> Release dev yyyymmdd -> Test Windows -> Release stable (repeat if needed) -> Exclusive features`
+Target order: `Fix bugs -> Optimize usage -> Redesign -> Test Linux -> Release *.*.*-nyanko.yyyymmdd -> Test Windows -> Release stable (repeat if needed) -> Exclusive features`
 Efficiency rule: Keep Windows Task Manager RAM **strictly under 24 MB even with features & animations enabled** (far below Aeri ~25.6-33.0 MB; current Lyra Windows baseline ~14.5-19.6 MB). Every new feature must be zero-bloat, opt-in / lazy-loaded, and measured after changes.
 
 - [x] Optimize RAM/CPU usage further where possible before redesign (Windows `HeapCompact` + `SetProcessWorkingSetSize` working-set trim on tray/pause/stop, lazy-spawned Discord RPC worker with 256 KB stack, 256 KB tray thread stacks, adaptive audio tick rate `200/500/1000 ms`, true zero-wakeup blocking pause in audio loops, `cpal::Stream` drop on stop, `MAX_CONCURRENT_THUMBS = 2`, tighter `reqwest` idle pool, `codegen-units = 1`)
 - [x] UI Redesign & Visual Polish (Frosted-glass Dark/Light themes with smooth full-window cover-adaptive dynamic background, WCAG AA contrast clamping, customizable 3-mode Navigation Bar `Left Sidebar` / `Slim Rail` / `Top Bar`, pure-vector sculpted cat-head Play & paw Prev/Next icons, rich multi-shelf scrollable Home & Explore views, 2-column Bento Search View + live debounced `music/get_search_suggestions` dropdown, zero-CPU Skeleton Loading states, instant StartupCache hydration, smooth startup/page/scroll-reveal animations, native XDG Desktop Portal Wayland file picker, dynamic playlist `Suggested songs`, refined Spicy Lyrics, and complete `IXO Kuro` default mascot/icon pack with `IXO Ginger` & `Classic` preserved for Icon Picker)
 - [ ] Post-redesign exclusive features (all opt-in / lazy-loaded):
-  - [ ] Desktop Pet / Nyanko Companion (low-FPS PNG sprite swap, pause/sleep states)
+  - [ ] **Interactive Nyanko Floating Island ("Lyra Island"):** Dynamic-Island-style always-on-top rounded pill shown automatically when minimized to tray (toggle in Settings + optional auto-hide on pause + Top Center / Bottom Right / Draggable positioning). Compact pill expands on hover/click into cover art, live 1-line synced lyrics, progress bar, and playback controls — featuring a **cursor-reactive Nyanko cat** (event-driven eye/ear tracking on hover, happy purr/squint when petted or hovering Like, vibing while playing, sleepy `zZz` on pause; zero idle CPU, destroyed when main window reopens, keeps Windows RAM < 24 MB)
+  - [ ] Standalone Desktop Pet / Nyanko Companion (roaming/corner desktop sprite companion with idle/vibe/sleep/pet reactions, separate from the Floating Island cat)
   - [ ] Auto-Duck Volume (detect mic/Discord/video/meeting audio and smoothly lower/restore volume)
   - [ ] Local Wi-Fi Phone Remote Control via QR (lazy-started tiny HTTP/JSON remote on LAN)
   - [ ] App/Game Trigger Playlist ("Auto-Vibe" based on active window/process)
@@ -67,11 +68,10 @@ Efficiency rule: Keep Windows Task Manager RAM **strictly under 24 MB even with 
   - [ ] One-Click Vibe Steering ("More Chill" / "More Hype" buttons to steer autoplay radio)
   - [ ] Minimal Beat-Pulse Bar (single lightweight rect driven by audio level, zero shaders)
 - [x] In-app Auto-Updater consuming GitHub Releases `latest.json` (`src/core/updater.rs`, 0 extra crates):
-  - Windows: silent in-place Inno Setup update (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-`, zero wizard) + silent portable zip fallback
-  - Linux: atomic AppImage / `~/.local/bin` binary swap + system-package detection (`yay -Syu lyra-bin` / `paru -Syu lyra-bin`)
-  - macOS: `.dmg` download & open flow
+  - [x] Windows: silent in-place Inno Setup update (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-`, zero wizard) + silent portable zip fallback
+  - [x] Linux: atomic AppImage / `~/.local/bin` binary swap + system-package detection (`yay -Syu lyra-bin` / `paru -Syu lyra-bin`)
+  - [x] macOS: `.dmg` download & open flow
 - [x] "What's New" modal (`ui/whats_new_modal.slint`) shown automatically after updating to a new version and accessible from `Settings > About`
 - [x] Automated AUR (`lyra-bin`) publishing job in `.github/workflows/release.yml` + `packaging/linux/arch/PKGBUILD-bin` (Winget, Scoop, Homebrew cask, and optional Flathub still pending)
-- [ ] Brainstorm & implement exclusive features that Aeri does not have
-- [ ] Verify green GitHub Actions CI & first tagged release (`v0.1.0`) across Linux, Windows, and macOS
+- [ ] Verify green GitHub Actions CI & first stable tagged release (`v0.1.0`) across Linux, Windows, and macOS
 - [x] Optional: evaluate adding `codegen-units = 1` to `[profile.release]` in `Cargo.toml` for slightly smaller release binary size
