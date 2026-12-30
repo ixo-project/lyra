@@ -8,7 +8,7 @@
 //!   (AUR `lyra-bin`, `.deb`, `.rpm` under `/usr/bin`) and provides the exact package-manager command.
 //! - macOS: downloads `.dmg` to Downloads and opens it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -708,7 +708,7 @@ where
         && !appimage_env.trim().is_empty()
         && !linux.appimage_url.is_empty()
     {
-        let target = PathBuf::from(appimage_env);
+        let target = std::path::PathBuf::from(appimage_env);
         if target.parent().is_some_and(is_dir_writable) {
             let tmp = target.with_extension("AppImage.new");
             download_to_file(http, &linux.appimage_url, &tmp, on_progress).await?;
