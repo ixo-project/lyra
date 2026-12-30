@@ -406,6 +406,7 @@ mod platform {
                 let act_menu = Arc::clone(&on_action);
                 let _ = thread::Builder::new()
                     .name("lyra-tray-menu".to_string())
+                    .stack_size(256 * 1024)
                     .spawn(move || {
                         let rx = MenuEvent::receiver();
                         while let Ok(ev) = rx.recv() {
@@ -425,6 +426,7 @@ mod platform {
 
                 let _ = thread::Builder::new()
                     .name("lyra-tray-icon".to_string())
+                    .stack_size(256 * 1024)
                     .spawn(move || {
                         let rx = TrayIconEvent::receiver();
                         while let Ok(ev) = rx.recv() {

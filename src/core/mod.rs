@@ -2,7 +2,9 @@ pub mod config;
 pub mod mem;
 pub mod queue;
 pub mod session;
+pub mod updater;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use tokio::runtime::Handle;
@@ -11,10 +13,11 @@ use tokio::sync::mpsc;
 use crate::audio::{AudioCommand, AudioEngine, AudioEvent};
 use crate::auth;
 use crate::core::config::AppConfig;
-use crate::core::session::SavedSession;
+use crate::core::session::{SavedSession, StartupCache};
 use crate::downloader::{DownloadEntry, DownloadEvent, DownloadManager};
 use crate::innertube::{
-    AccountProfile, HomeFeed, InnertubeClient, LibraryFeed, SearchFilter, SearchPage, Track,
+    AccountProfile, HomeFeed, InnertubeClient, LibraryFeed, SearchFilter, SearchPage,
+    SearchSuggestions, Track,
 };
 use crate::lyrics::{LyricsFetcher, LyricsState};
 use crate::resolver::{ResolvedStream, StreamResolver};
@@ -27,10 +30,47 @@ use crate::ui::thumbnails::{DecodedThumb, ThumbSize, ThumbnailLoader};
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     LoadHome { mood_params: Option<String> },
+    LoadMoreHome { continuation: String },
     LoadExplore,
     LoadLibrary,
+    PickPlaylistCover { playlist_id: String },
     Search { query: String, filter: SearchFilter },
+    FetchSearchSuggestions { query: String },
+    CancelSearchSuggestions,
     OpenCollection { browse_id: String },
+    LoadCollectionSuggestions {
+        browse_id: String,
+        seed_ids: Vec<String>,
+        exclude_ids: Vec<String>,
+    },
+    PlayCollectionNow { browse_id: String, shuffle: bool },
+    QueueCollection { browse_id: String, play_next: bool },
+    AddTrackToPlaylist {
+        playlist_id: String,
+        playlist_title: String,
+        video_id: String,
+        track_title: String,
+    },
+    CreatePlaylistWithTrack {
+        title: String,
+        video_id: String,
+        track_title: String,
+        thumbnail_url: Option<String>,
+    },
+    RemoveTrackFromPlaylist {
+        playlist_id: String,
+        video_id: String,
+        set_video_id: String,
+        track_title: String,
+    },
+    DeletePlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    SaveStartupHome(HomeFeed),
+    SaveStartupPlaylists(Vec<crate::innertube::ShelfCard>),
+    SetTrackDisliked { video_id: String, disliked: bool },
+    CopyToClipboard { text: String, label: String },
     FetchThumb { url: String, kind: ThumbSize },
     PlayTrack { track: Track },
     PlayTrackAt { track: Track, start_at_secs: f32 },
@@ -65,12 +105,21 @@ pub enum AppCommand {
     AudioStop,
     AudioSeek(f32),
     AudioVolume { volume: f32, muted: bool },
-    UpdateConfig(AppConfig),
+    SetTickIntervalMs(u64),
+    UpdateConfig(Box<AppConfig>),
+    CheckForUpdates { channel: String, manual: bool },
+    InstallUpdate(Box<updater::UpdateInfo>),
+    OpenExternalUrl(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     HomeLoaded(Result<HomeFeed, String>),
+    HomeMoreLoaded(Result<HomeFeed, String>),
+    PlaylistCoverUpdated {
+        playlist_id: String,
+        notice: String,
+    },
     ExploreLoaded(Result<HomeFeed, String>),
     LibraryLoaded(Result<LibraryFeed, String>),
     AuthUpdated {
@@ -110,7 +159,32 @@ pub enum UiEvent {
         query: String,
         result: Result<SearchPage, String>,
     },
-    CollectionLoaded(Result<Vec<Track>, String>),
+    SearchSuggestionsLoaded {
+        query: String,
+        suggestions: SearchSuggestions,
+    },
+    CollectionLoaded(Result<crate::innertube::CollectionDetail, String>),
+    CollectionSuggestionsLoaded {
+        browse_id: String,
+        tracks: Vec<Track>,
+    },
+    CollectionPlayNowLoaded {
+        tracks: Result<Vec<Track>, String>,
+        shuffle: bool,
+    },
+    CollectionQueueLoaded {
+        tracks: Result<Vec<Track>, String>,
+        play_next: bool,
+    },
+    PlaylistCreated {
+        card: crate::innertube::ShelfCard,
+        notice: String,
+    },
+    PlaylistDeleted {
+        playlist_id: String,
+        notice: String,
+    },
+    Notice(String),
     ThumbLoaded {
         url: String,
         kind: ThumbSize,
@@ -142,7 +216,398 @@ pub enum UiEvent {
     PreferHlsEnabled,
     MediaControl(crate::integrations::media_controls::MediaAction),
     TrayControl(crate::integrations::tray::TrayAction),
+    ActivateWindow,
     ConfigSaved(Result<(), String>),
+    UpdateChecked {
+        manual: bool,
+        result: Result<updater::UpdateCheckResult, String>,
+    },
+    UpdateDownloadProgress(f32),
+    UpdateInstallFinished(Result<updater::InstallOutcome, String>),
+}
+
+pub fn custom_playlist_cover_path(playlist_id: &str) -> Option<std::path::PathBuf> {
+    let dirs = directories::ProjectDirs::from("org", "ixo", "lyra")?;
+    let safe: String = playlist_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if safe.is_empty() {
+        return None;
+    }
+    Some(dirs.config_dir().join("playlist_covers").join(format!("{safe}.png")))
+}
+
+pub fn load_custom_playlist_cover_bytes(playlist_id: &str) -> Option<Vec<u8>> {
+    let path = custom_playlist_cover_path(playlist_id)?;
+    std::fs::read(path).ok().filter(|b| !b.is_empty())
+}
+
+pub fn delete_custom_playlist_cover(playlist_id: &str) {
+    if let Some(path) = custom_playlist_cover_path(playlist_id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Prevents spawning duplicate OS file-picker threads if the user double-clicks "Change photo".
+static FILE_PICKER_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(target_os = "linux", test))]
+fn decode_file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let raw = uri.trim().strip_prefix("file://")?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.is_empty()).then(|| std::path::PathBuf::from(decoded))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_image_filters_value() -> zbus::zvariant::Value<'static> {
+    let filters: Vec<(String, Vec<(u32, String)>)> = vec![(
+        "Images".to_string(),
+        vec![
+            (0u32, "*.png".to_string()),
+            (0u32, "*.jpg".to_string()),
+            (0u32, "*.jpeg".to_string()),
+            (0u32, "*.webp".to_string()),
+            (0u32, "*.PNG".to_string()),
+            (0u32, "*.JPG".to_string()),
+            (0u32, "*.JPEG".to_string()),
+            (0u32, "*.WEBP".to_string()),
+        ],
+    )];
+    zbus::zvariant::Value::from(filters)
+}
+
+#[cfg(target_os = "linux")]
+fn pick_image_via_xdg_portal() -> Result<Option<std::path::PathBuf>, String> {
+    use std::collections::HashMap;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+    let conn = zbus::blocking::Connection::session()
+        .map_err(|e| format!("D-Bus session unavailable: {e}"))?;
+    let unique = conn
+        .unique_name()
+        .ok_or_else(|| "Missing D-Bus unique name".to_string())?;
+    let sender_token = unique.as_str().trim_start_matches(':').replace('.', "_");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let handle_token = format!("lyra_pick_{}_{}", std::process::id(), nanos);
+    let expected_path =
+        format!("/org/freedesktop/portal/desktop/request/{sender_token}/{handle_token}");
+
+    let req_proxy = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        expected_path.as_str(),
+        "org.freedesktop.portal.Request",
+    )
+    .map_err(|e| format!("Portal request proxy failed: {e}"))?;
+    let mut signals = req_proxy
+        .receive_signal("Response")
+        .map_err(|e| format!("Portal signal subscribe failed: {e}"))?;
+
+    let chooser = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser",
+    )
+    .map_err(|e| format!("Portal FileChooser unavailable: {e}"))?;
+
+    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    options.insert("handle_token", Value::from(handle_token.as_str()));
+    options.insert("modal", Value::from(true));
+    options.insert("accept_label", Value::from("Choose"));
+    options.insert("filters", portal_image_filters_value());
+
+    let returned_path: OwnedObjectPath = match chooser
+        .call("OpenFile", &("", "Choose playlist cover photo", options))
+    {
+        Ok(p) => p,
+        Err(_) => {
+            // Retry without image filters in case a minimal portal backend rejects filter tuples.
+            let mut bare_opts: HashMap<&str, Value<'_>> = HashMap::new();
+            bare_opts.insert("handle_token", Value::from(handle_token.as_str()));
+            bare_opts.insert("modal", Value::from(true));
+            chooser
+                .call("OpenFile", &("", "Choose playlist cover photo", bare_opts))
+                .map_err(|e| format!("Portal OpenFile failed: {e}"))?
+        }
+    };
+
+    if returned_path.as_str() != expected_path {
+        let alt_proxy = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            returned_path.as_str(),
+            "org.freedesktop.portal.Request",
+        )
+        .map_err(|e| format!("Portal fallback request proxy failed: {e}"))?;
+        signals = alt_proxy
+            .receive_signal("Response")
+            .map_err(|e| format!("Portal fallback signal subscribe failed: {e}"))?;
+    }
+
+    let Some(msg) = signals.next() else {
+        return Err("Portal closed before responding".to_string());
+    };
+    let (response, results): (u32, HashMap<String, OwnedValue>) = msg
+        .body()
+        .deserialize()
+        .map_err(|e| format!("Portal response decode failed: {e}"))?;
+    match response {
+        0 => {}
+        1 => return Ok(None), // User explicitly clicked Cancel.
+        code => return Err(format!("Portal dialog failed (code {code})")),
+    }
+    let Some(uris_val) = results.get("uris") else {
+        return Ok(None);
+    };
+    let uris: Vec<String> = Vec::<String>::try_from(uris_val.clone())
+        .map_err(|e| format!("Portal URI parse failed: {e}"))?;
+    Ok(uris.first().and_then(|u| decode_file_uri_to_path(u)))
+}
+
+fn pick_image_file_native() -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        // Layer 1: Native Wayland / Hyprland / GNOME / KDE XDG Desktop Portal via zbus.
+        let mut last_err: Option<String> = match pick_image_via_xdg_portal() {
+            Ok(picked) => return Ok(picked),
+            Err(err) => Some(err),
+        };
+
+        // Layer 2: Direct GTK4/GTK3 zenity bypassing portal (`GDK_DEBUG=no-portals` for GTK4,
+        // `GTK_USE_PORTAL=0` for GTK3) so it opens a native Wayland/X11 dialog directly.
+        let zenity_attempts: &[&[&str]] = &[
+            &[
+                "--file-selection",
+                "--title=Choose playlist cover photo",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp",
+            ],
+            &["--file-selection", "--title=Choose playlist cover photo"],
+        ];
+        for args in zenity_attempts {
+            let started = Instant::now();
+            match Command::new("zenity")
+                .args(*args)
+                .env("GDK_DEBUG", "no-portals")
+                .env("GTK_USE_PORTAL", "0")
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    if out.status.success() {
+                        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        return Ok((!p.is_empty()).then(|| std::path::PathBuf::from(p)));
+                    }
+                    let code = out.status.code().unwrap_or(-1);
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let err_low = err_txt.to_ascii_lowercase();
+                    let too_fast_for_human = started.elapsed() < Duration::from_millis(160);
+                    let fatal = too_fast_for_human
+                        || err_low.contains("failed to open display")
+                        || err_low.contains("cannot open display")
+                        || err_low.contains("unknown option")
+                        || err_low.contains("gtk-critical")
+                        || err_low.contains("portal")
+                        || err_low.contains("could not connect");
+                    if (code == 1 || code == 5) && !fatal {
+                        return Ok(None);
+                    }
+                    if !err_txt.is_empty() {
+                        last_err = Some(err_txt);
+                    } else if too_fast_for_human {
+                        last_err = Some(format!("zenity exited immediately (code {code})"));
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+
+        // Layer 3: KDE / lightweight GTK fallback dialogs.
+        for (bin, args) in [
+            (
+                "kdialog",
+                &[
+                    "--getopenfilename",
+                    ".",
+                    "*.png *.jpg *.jpeg *.webp|Image files",
+                ][..],
+            ),
+            ("yad", &["--file", "--title=Choose playlist cover photo"][..]),
+            (
+                "qarma",
+                &[
+                    "--file-selection",
+                    "--title=Choose playlist cover photo",
+                ][..],
+            ),
+        ] {
+            if let Ok(out) = Command::new(bin).args(args).stdin(Stdio::null()).output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    return Ok((!p.is_empty()).then(|| std::path::PathBuf::from(p)));
+                }
+                if out.status.code() == Some(1) {
+                    return Ok(None);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            "Could not open Linux file picker (start xdg-desktop-portal or install zenity/kdialog)."
+                .to_string()
+        }))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; \
+            $f = New-Object System.Windows.Forms.OpenFileDialog; \
+            $f.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'; \
+            if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Could not open file picker: {e}"))?;
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!p.is_empty()).then(|| std::path::PathBuf::from(p)))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file of type {\"public.image\"} with prompt \"Choose playlist cover photo\")",
+            ])
+            .output()
+            .map_err(|e| format!("Could not open file picker: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!p.is_empty()).then(|| std::path::PathBuf::from(p)))
+    }
+}
+
+fn pick_and_save_playlist_cover(playlist_id: &str) -> Result<bool, String> {
+    let Some(src_path) = pick_image_file_native()? else {
+        return Ok(false);
+    };
+    let dst_path = custom_playlist_cover_path(playlist_id)
+        .ok_or_else(|| "Invalid playlist identifier.".to_string())?;
+    let bytes = std::fs::read(&src_path).map_err(|e| format!("Could not read image: {e}"))?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("Unsupported image format: {e}"))?;
+    let resized = img.resize_to_fill(256, 256, image::imageops::FilterType::CatmullRom);
+    if let Some(parent) = dst_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create cover dir: {e}"))?;
+    }
+    resized
+        .save_with_format(&dst_path, image::ImageFormat::Png)
+        .map_err(|e| format!("Could not save cover: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(true)
+}
+
+fn open_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(trimmed);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", trimmed])
+            .creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(trimmed);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "linux")]
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+    #[cfg(target_os = "windows")]
+    let candidates: &[(&str, &[&str])] = &[("clip", &[])];
+    #[cfg(target_os = "macos")]
+    let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
+
+    for (bin, args) in candidates {
+        let mut cmd = Command::new(bin);
+        cmd.args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().is_ok_and(|s| s.success()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 async fn cache_account_avatar_bytes<F>(http: &reqwest::Client, url: &str, emit: &Arc<F>)
@@ -204,6 +669,64 @@ fn dispatch_resolved_stream(
     }
 }
 
+fn shuffle_with_fresh_entropy<T>(slice: &mut [T]) {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomOrd};
+    static NONCE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+
+    if slice.len() <= 1 {
+        return;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let bump = NONCE.fetch_add(0x6c62_272e_07bb_0142, AtomOrd::Relaxed);
+    let mut state = nanos ^ bump ^ u64::from(std::process::id()).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    if state == 0 {
+        state = 0x517c_c1b7_2722_0a95;
+    }
+    for i in (1..slice.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let j = (state as usize) % (i + 1);
+        slice.swap(i, j);
+    }
+}
+
+/// Fetches fresh, non-static song recommendations matching the average vibe of a playlist
+/// by picking up to 2 random seed tracks from the playlist, blending their YouTube Music
+/// radio mixes, excluding tracks already in the playlist, and shuffling the result.
+async fn fetch_randomized_playlist_suggestions(
+    client: &InnertubeClient,
+    mut seed_ids: Vec<String>,
+    exclude_ids: &[String],
+    limit: usize,
+) -> Vec<Track> {
+    use std::collections::HashSet;
+
+    if seed_ids.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    shuffle_with_fresh_entropy(&mut seed_ids);
+    let mut exclude: HashSet<String> = exclude_ids.iter().cloned().collect();
+    let mut pool: Vec<Track> = Vec::new();
+
+    for seed in seed_ids.into_iter().take(3) {
+        if let Ok(radio_tracks) = client.radio(&seed).await {
+            for t in radio_tracks {
+                if !t.video_id.is_empty() && exclude.insert(t.video_id.clone()) {
+                    pool.push(t);
+                }
+            }
+        }
+    }
+
+    shuffle_with_fresh_entropy(&mut pool);
+    pool.truncate(limit);
+    pool
+}
+
 /// Spawns the async background controller on the 2-worker Tokio runtime.
 /// All network, thumbnail decoding, yt-dlp subprocess, and audio streaming run off the UI thread.
 pub fn spawn_core<F>(
@@ -230,8 +753,8 @@ where
         let shared_http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(3)
-            .pool_idle_timeout(std::time::Duration::from_secs(20))
+            .pool_max_idle_per_host(1)
+            .pool_idle_timeout(std::time::Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -379,6 +902,8 @@ where
         let mut hover_prefetch_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut active_login_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut active_transfer_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut active_suggest_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut active_col_suggest_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut last_play_at: Option<std::time::Instant> = None;
 
         let (audio_ev_tx, mut audio_ev_rx) = mpsc::unbounded_channel::<AudioEvent>();
@@ -491,6 +1016,47 @@ where
                         crate::core::mem::trim_heap_now();
                     });
                 }
+                AppCommand::LoadMoreHome { continuation } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let res = client
+                            .browse_home_continuation(&continuation)
+                            .await
+                            .map_err(|e| e.to_string());
+                        emit(UiEvent::HomeMoreLoaded(res));
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::PickPlaylistCover { playlist_id } => {
+                    if FILE_PICKER_BUSY.swap(true, Ordering::AcqRel) {
+                        continue;
+                    }
+                    let emit_picker = Arc::clone(&emit);
+                    // Run interactive OS file picker on a dedicated short-lived thread so it
+                    // never blocks Tokio's single blocking thread or thumbnail decodes.
+                    let spawned = std::thread::Builder::new()
+                        .name("lyra-file-picker".into())
+                        .spawn(move || {
+                            let res = pick_and_save_playlist_cover(&playlist_id);
+                            FILE_PICKER_BUSY.store(false, Ordering::Release);
+                            match res {
+                                Ok(true) => emit_picker(UiEvent::PlaylistCoverUpdated {
+                                    playlist_id,
+                                    notice: "Updated custom playlist cover.".to_string(),
+                                }),
+                                Ok(false) => {}
+                                Err(err) => emit_picker(UiEvent::Notice(format!(
+                                    "Could not change playlist photo: {err}"
+                                ))),
+                            }
+                            crate::core::mem::trim_heap_now();
+                        });
+                    if spawned.is_err() {
+                        FILE_PICKER_BUSY.store(false, Ordering::Release);
+                        emit(UiEvent::Notice("Could not launch file picker.".to_string()));
+                    }
+                }
                 AppCommand::LoadExplore => {
                     let client = Arc::clone(&client);
                     let emit = Arc::clone(&emit);
@@ -517,6 +1083,9 @@ where
                     });
                 }
                 AppCommand::Search { query, filter } => {
+                    if let Some(prev) = active_suggest_task.take() {
+                        prev.abort();
+                    }
                     let client = Arc::clone(&client);
                     let emit = Arc::clone(&emit);
                     worker_handle.spawn(async move {
@@ -525,19 +1094,230 @@ where
                             .await
                             .map_err(|e| e.to_string());
                         emit(UiEvent::SearchLoaded { query, result });
-                        crate::core::mem::trim_heap();
+                        crate::core::mem::trim_heap_now();
                     });
                 }
+                AppCommand::CancelSearchSuggestions => {
+                    if let Some(prev) = active_suggest_task.take() {
+                        prev.abort();
+                    }
+                }
+                AppCommand::FetchSearchSuggestions { query } => {
+                    if let Some(prev) = active_suggest_task.take() {
+                        prev.abort();
+                    }
+                    let trimmed = query.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    active_suggest_task = Some(worker_handle.spawn(async move {
+                        if let Ok(suggestions) = client.search_suggestions(&trimmed).await {
+                            emit(UiEvent::SearchSuggestionsLoaded {
+                                query: trimmed,
+                                suggestions,
+                            });
+                        }
+                    }));
+                }
                 AppCommand::OpenCollection { browse_id } => {
+                    if let Some(prev) = active_col_suggest_task.take() {
+                        prev.abort();
+                    }
                     let client = Arc::clone(&client);
                     let emit = Arc::clone(&emit);
                     worker_handle.spawn(async move {
                         let res = client
-                            .browse_collection(&browse_id)
+                            .browse_collection_detail(&browse_id)
                             .await
                             .map_err(|e| e.to_string());
                         emit(UiEvent::CollectionLoaded(res));
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::LoadCollectionSuggestions {
+                    browse_id,
+                    seed_ids,
+                    exclude_ids,
+                } => {
+                    if let Some(prev) = active_col_suggest_task.take() {
+                        prev.abort();
+                    }
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    active_col_suggest_task = Some(worker_handle.spawn(async move {
+                        let tracks = fetch_randomized_playlist_suggestions(
+                            &client,
+                            seed_ids,
+                            &exclude_ids,
+                            crate::ui::state::COLLECTION_SUGGESTIONS_LIMIT,
+                        )
+                        .await;
+                        emit(UiEvent::CollectionSuggestionsLoaded { browse_id, tracks });
+                        crate::core::mem::trim_heap_now();
+                    }));
+                }
+                AppCommand::PlayCollectionNow { browse_id, shuffle } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let tracks = client
+                            .browse_collection(&browse_id)
+                            .await
+                            .map_err(|e| e.to_string());
+                        emit(UiEvent::CollectionPlayNowLoaded { tracks, shuffle });
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::QueueCollection {
+                    browse_id,
+                    play_next,
+                } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let tracks = client
+                            .browse_collection(&browse_id)
+                            .await
+                            .map_err(|e| e.to_string());
+                        emit(UiEvent::CollectionQueueLoaded { tracks, play_next });
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::AddTrackToPlaylist {
+                    playlist_id,
+                    playlist_title,
+                    video_id,
+                    track_title,
+                } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let msg = match client.add_playlist_videos(&playlist_id, &[video_id]).await {
+                            Ok(()) => format!("Added \"{track_title}\" to {playlist_title}."),
+                            Err(err) => format!("Could not add to {playlist_title}: {err}"),
+                        };
+                        emit(UiEvent::Notice(msg));
                         crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::CreatePlaylistWithTrack {
+                    title,
+                    video_id,
+                    track_title,
+                    thumbnail_url,
+                } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        match client
+                            .create_playlist(&title, "", "PRIVATE", &[video_id])
+                            .await
+                        {
+                            Ok(new_pl_id) => {
+                                let browse_id = if new_pl_id.starts_with("VL") {
+                                    new_pl_id
+                                } else {
+                                    format!("VL{new_pl_id}")
+                                };
+                                let card = crate::innertube::ShelfCard {
+                                    id: browse_id,
+                                    is_video: false,
+                                    title: title.clone(),
+                                    subtitle: "Playlist • 1 song".to_string(),
+                                    thumbnail_url,
+                                };
+                                emit(UiEvent::PlaylistCreated {
+                                    card,
+                                    notice: format!(
+                                        "Created playlist \"{title}\" with \"{track_title}\"."
+                                    ),
+                                });
+                            }
+                            Err(err) => {
+                                emit(UiEvent::Notice(format!(
+                                    "Could not create playlist: {err}"
+                                )));
+                            }
+                        }
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::RemoveTrackFromPlaylist {
+                    playlist_id,
+                    video_id,
+                    set_video_id,
+                    track_title,
+                } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let msg = match client
+                            .remove_playlist_video(&playlist_id, &video_id, &set_video_id)
+                            .await
+                        {
+                            Ok(()) => format!("Removed \"{track_title}\" from playlist."),
+                            Err(err) => format!("Could not remove from playlist: {err}"),
+                        };
+                        emit(UiEvent::Notice(msg));
+                        crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::DeletePlaylist { playlist_id, title } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        match client.delete_playlist(&playlist_id).await {
+                            Ok(()) => {
+                                delete_custom_playlist_cover(&playlist_id);
+                                emit(UiEvent::PlaylistDeleted {
+                                    playlist_id,
+                                    notice: format!("Deleted playlist \"{title}\"."),
+                                });
+                            }
+                            Err(err) => emit(UiEvent::Notice(format!(
+                                "Could not delete playlist \"{title}\": {err}"
+                            ))),
+                        }
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::SaveStartupHome(feed) => {
+                    worker_handle.spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            StartupCache::save_home(&feed);
+                        })
+                        .await;
+                        crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::SaveStartupPlaylists(playlists) => {
+                    worker_handle.spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            StartupCache::save_playlists(&playlists);
+                        })
+                        .await;
+                        crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::SetTrackDisliked { video_id, disliked } => {
+                    let client = Arc::clone(&client);
+                    worker_handle.spawn(async move {
+                        let _ = client.set_track_disliked(&video_id, disliked).await;
+                    });
+                }
+                AppCommand::CopyToClipboard { text, label } => {
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let ok = tokio::task::spawn_blocking(move || copy_text_to_clipboard(&text))
+                            .await
+                            .unwrap_or(false);
+                        if ok {
+                            emit(UiEvent::Notice(format!("Copied {label} to clipboard.")));
+                        } else {
+                            emit(UiEvent::Notice(format!("Clipboard unavailable ({label}).")));
+                        }
                     });
                 }
                 AppCommand::FetchThumb { url, kind } => {
@@ -596,7 +1376,7 @@ where
                             video_id: track_for_lyrics.video_id,
                             state,
                         });
-                        crate::core::mem::trim_heap();
+                        crate::core::mem::trim_heap_now();
                     }));
 
                     // Play immediately from local offline file when available (0 network I/O).
@@ -687,7 +1467,7 @@ where
                             video_id: track_for_lyrics.video_id,
                             state,
                         });
-                        crate::core::mem::trim_heap();
+                        crate::core::mem::trim_heap_now();
                     }));
 
                     if let Some(local_path) = downloader.local_file_for(&track.video_id) {
@@ -746,6 +1526,9 @@ where
                     let client = Arc::clone(&client);
                     let emit = Arc::clone(&emit);
                     active_radio_task = Some(worker_handle.spawn(async move {
+                        // Stagger behind track resolve + lyrics so playing a song does not
+                        // build 4 concurrent serde_json::Value DOM trees at once.
+                        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
                         if let Ok(tracks) = client.radio(&seed_video_id).await
                             && !tracks.is_empty()
                         {
@@ -754,7 +1537,7 @@ where
                                 tracks,
                             });
                         }
-                        crate::core::mem::trim_heap();
+                        crate::core::mem::trim_heap_now();
                     }));
                 }
                 AppCommand::SetTrackLiked { video_id, liked } => {
@@ -1300,6 +2083,7 @@ where
                     }
                     let resolver = Arc::clone(&resolver);
                     active_prefetch_task = Some(worker_handle.spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                         resolver.prefetch_fast(&video_id).await;
                     }));
                 }
@@ -1332,7 +2116,42 @@ where
                     audio.send(AudioCommand::SetVolume(volume));
                     audio.send(AudioCommand::SetMuted(muted));
                 }
+                AppCommand::SetTickIntervalMs(ms) => audio.set_tick_interval_ms(ms),
+                AppCommand::CheckForUpdates { channel, manual } => {
+                    let http = shared_http.clone();
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let result = updater::check_for_update(&http, &channel).await;
+                        emit(UiEvent::UpdateChecked { manual, result });
+                        crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::InstallUpdate(info) => {
+                    let http = shared_http.clone();
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let emit_prog = Arc::clone(&emit);
+                        let res = updater::install_update(&http, &info, move |ratio| {
+                            emit_prog(UiEvent::UpdateDownloadProgress(ratio));
+                        })
+                        .await;
+                        if let Ok(updater::InstallOutcome::SystemPackage { ref command, .. }) = res
+                        {
+                            let cmd_copy = command.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                copy_text_to_clipboard(&cmd_copy)
+                            })
+                            .await;
+                        }
+                        emit(UiEvent::UpdateInstallFinished(res));
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::OpenExternalUrl(url) => {
+                    let _ = open_external_url(&url);
+                }
                 AppCommand::UpdateConfig(cfg) => {
+                    let cfg = *cfg;
                     let next_auth_settings = (
                         cfg.yt_dlp_path.clone(),
                         cfg.cookies_from_browser.clone(),
@@ -1422,4 +2241,39 @@ where
     });
 
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_percent_encoded_file_uris_from_xdg_portal() {
+        let p = decode_file_uri_to_path("file:///home/sho/Pictures/my%20cat%20%231.png")
+            .expect("valid file uri");
+        assert_eq!(
+            p,
+            std::path::PathBuf::from("/home/sho/Pictures/my cat #1.png")
+        );
+        assert!(decode_file_uri_to_path("https://example.com/a.png").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_portal_image_filters_match_exact_dbus_signature() {
+        let val = portal_image_filters_value();
+        assert_eq!(val.value_signature().to_string(), "a(sa(us))");
+    }
+
+    #[test]
+    fn playlist_suggestion_shuffle_preserves_elements_and_varies_order() {
+        let base: Vec<u32> = (0..12).collect();
+        let mut a = base.clone();
+        let mut b = base.clone();
+        shuffle_with_fresh_entropy(&mut a);
+        shuffle_with_fresh_entropy(&mut b);
+        assert_ne!(a, b, "consecutive shuffles should produce distinct orders");
+        a.sort_unstable();
+        assert_eq!(a, base);
+    }
 }

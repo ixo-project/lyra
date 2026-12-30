@@ -7,12 +7,13 @@ use serde_json::{Map, Value, json};
 use crate::auth::{AuthCookies, YOUTUBE_MUSIC_ORIGIN, now_unix_secs};
 use crate::innertube::InnertubeError;
 use crate::innertube::models::{
-    AccountProfile, HomeFeed, InnertubeLyrics, LibraryFeed, SearchFilter, SearchPage, ShelfCard,
-    Track, WatchNextPage,
+    AccountProfile, CollectionDetail, HomeFeed, InnertubeLyrics, LibraryFeed, SearchFilter,
+    SearchPage, SearchSuggestions, ShelfCard, Track, WatchNextPage,
 };
 use crate::innertube::parse::{
-    parse_account_menu, parse_accounts_list, parse_collection_tracks, parse_home_or_explore,
-    parse_library_playlists, parse_lyrics_response, parse_search_response, parse_watch_next,
+    parse_account_menu, parse_accounts_list, parse_collection_detail, parse_collection_tracks,
+    parse_home_or_explore, parse_library_playlists, parse_lyrics_response, parse_search_response,
+    parse_search_suggestions, parse_watch_next, parse_youtube_complete_suggestions,
 };
 
 const DEFAULT_BASE_URL: &str = "https://music.youtube.com/youtubei/v1";
@@ -173,6 +174,56 @@ impl InnertubeClient {
         Ok(json)
     }
 
+    /// Fetches live search query completions and direct Song/Artist/Album/Playlist suggestions
+    /// from YouTube Music's `music/get_search_suggestions` endpoint (~4 KB JSON), with
+    /// unauthenticated retry + Google YouTube autocomplete fallback so suggestions never fail.
+    pub async fn search_suggestions(
+        &self,
+        input: &str,
+    ) -> Result<SearchSuggestions, InnertubeError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchSuggestions::default());
+        }
+        let mut body = Map::new();
+        body.insert("input".to_string(), Value::String(trimmed.to_string()));
+        let mut suggestions = match self
+            .post_endpoint("music/get_search_suggestions", body.clone())
+            .await
+        {
+            Ok(json) => parse_search_suggestions(&json),
+            Err(_) => SearchSuggestions::default(),
+        };
+
+        // Retry unauthenticated if cookies/SAPISIDHASH caused an error or empty response.
+        if suggestions.queries.is_empty() && suggestions.items.is_empty()
+            && let Ok(json) = self
+                .post_endpoint_inner("music/get_search_suggestions", body, false)
+                .await
+        {
+            suggestions = parse_search_suggestions(&json);
+        }
+
+        // Fallback to Google's lightweight public YouTube autocomplete JSON endpoint if query
+        // completions were empty (zero auth, ~1 KB clean JSON array).
+        if suggestions.queries.is_empty()
+            && let Ok(resp) = self
+                .http
+                .get("https://suggestqueries.google.com/complete/search")
+                .query(&[("client", "firefox"), ("ds", "yt"), ("q", trimmed)])
+                .header(USER_AGENT, DEFAULT_USER_AGENT)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+            && resp.status().is_success()
+            && let Ok(json) = resp.json::<Value>().await
+        {
+            suggestions.queries = parse_youtube_complete_suggestions(&json);
+        }
+
+        Ok(suggestions)
+    }
+
     pub async fn search(
         &self,
         query: &str,
@@ -184,9 +235,34 @@ impl InnertubeClient {
             body.insert("params".to_string(), Value::String(params.to_string()));
         }
         let json = self.post_endpoint("search", body).await?;
-        let page = parse_search_response(&json);
+        let mut page = parse_search_response(&json);
         drop(json);
-        crate::core::mem::trim_heap();
+
+        // When "All" search returns very few songs (< 3), supplement with a Songs catalog
+        // query so the Bento view always has playable results without doubling JSON parse
+        // overhead on normal queries.
+        if filter == SearchFilter::All && !query.trim().is_empty() && page.tracks.len() < 3 {
+            let mut song_body = Map::new();
+            song_body.insert("query".to_string(), Value::String(query.to_string()));
+            if let Some(p) = SearchFilter::Songs.innertube_params() {
+                song_body.insert("params".to_string(), Value::String(p.to_string()));
+            }
+            if let Ok(song_json) = self.post_endpoint("search", song_body).await {
+                let song_page = parse_search_response(&song_json);
+                drop(song_json);
+                if !song_page.tracks.is_empty() {
+                    let mut seen: std::collections::HashSet<String> =
+                        page.tracks.iter().map(|t| t.video_id.clone()).collect();
+                    for t in song_page.tracks {
+                        if seen.insert(t.video_id.clone()) {
+                            page.tracks.push(t);
+                        }
+                    }
+                }
+            }
+        }
+
+        crate::core::mem::trim_heap_now();
         Ok(page)
     }
 
@@ -228,9 +304,63 @@ impl InnertubeClient {
             body.insert("params".to_string(), Value::String(params.to_string()));
         }
         let json = self.post_endpoint("browse", body).await?;
-        let mut feed = parse_home_or_explore(&json);
+        let raw_feed = parse_home_or_explore(&json);
         drop(json);
-        crate::core::mem::trim_heap();
+        // Re-allocate compact parsed structs into freed low heap addresses so `malloc_trim(0)`
+        // releases the entire temporary 4-8 MB `serde_json::Value` arena back to Linux.
+        let mut feed = raw_feed.clone();
+        drop(raw_feed);
+        crate::core::mem::trim_heap_now();
+
+        // Fetch 1 continuation on initial startup ONLY when the first fold has no card shelves,
+        // keeping startup RAM minimal while preserving `feed.continuation` for smooth infinite
+        // scrolling down the Home feed (just like YouTube Music / Aeri).
+        if feed.card_shelves.is_empty()
+            && let Some(token) = feed.continuation.take()
+        {
+            let mut seen_track_ids: std::collections::HashSet<String> =
+                feed.tracks.iter().map(|t| t.video_id.clone()).collect();
+            let mut seen_card_ids: std::collections::HashSet<String> =
+                feed.cards.iter().map(|c| c.id.clone()).collect();
+            let mut cont_body = Map::new();
+            cont_body.insert("continuation".to_string(), Value::String(token));
+            if let Ok(cont_json) = self.post_endpoint("browse", cont_body).await {
+                let extra = parse_home_or_explore(&cont_json);
+                drop(cont_json);
+                feed.continuation = extra.continuation;
+                for mut shelf in extra.track_shelves {
+                    shelf.tracks.retain(|t| seen_track_ids.insert(t.video_id.clone()));
+                    if !shelf.tracks.is_empty() {
+                        for t in &shelf.tracks {
+                            if feed.tracks.len() < 36 {
+                                feed.tracks.push(t.clone());
+                            }
+                        }
+                        if feed.track_shelves.len() < 3 {
+                            feed.track_shelves.push(shelf);
+                        }
+                    }
+                }
+                for t in extra.tracks {
+                    if seen_track_ids.insert(t.video_id.clone()) && feed.tracks.len() < 36 {
+                        feed.tracks.push(t);
+                    }
+                }
+                for mut shelf in extra.card_shelves {
+                    shelf.cards.retain(|c| seen_card_ids.insert(c.id.clone()));
+                    if !shelf.cards.is_empty() {
+                        for c in &shelf.cards {
+                            feed.cards.push(c.clone());
+                        }
+                        if feed.card_shelves.len() < 4 {
+                            feed.card_shelves.push(shelf);
+                        }
+                    }
+                }
+            }
+        }
+        feed.tracks.truncate(36);
+        crate::core::mem::trim_heap_now();
 
         // Unauthenticated FEmusic_home often returns only editorial playlist cards without
         // individual track rows. Hydrate Song mixes from the first 1-2 playlist cards.
@@ -256,6 +386,25 @@ impl InnertubeClient {
         Ok(feed)
     }
 
+    /// Fetches the next dynamic Home continuation page on demand as the user scrolls down.
+    pub async fn browse_home_continuation(
+        &self,
+        continuation: &str,
+    ) -> Result<HomeFeed, InnertubeError> {
+        let mut body = Map::new();
+        body.insert(
+            "continuation".to_string(),
+            Value::String(continuation.to_string()),
+        );
+        let json = self.post_endpoint("browse", body).await?;
+        let raw_feed = parse_home_or_explore(&json);
+        drop(json);
+        let feed = raw_feed.clone();
+        drop(raw_feed);
+        crate::core::mem::trim_heap_now();
+        Ok(feed)
+    }
+
     pub async fn browse_explore(&self) -> Result<HomeFeed, InnertubeError> {
         let mut body = Map::new();
         body.insert(
@@ -263,17 +412,39 @@ impl InnertubeClient {
             Value::String("FEmusic_explore".to_string()),
         );
         let json = self.post_endpoint("browse", body).await?;
-        Ok(parse_home_or_explore(&json))
+        let raw_feed = parse_home_or_explore(&json);
+        drop(json);
+        let feed = raw_feed.clone();
+        drop(raw_feed);
+        crate::core::mem::trim_heap_now();
+        Ok(feed)
     }
 
     pub async fn browse_collection(&self, browse_id: &str) -> Result<Vec<Track>, InnertubeError> {
         let mut body = Map::new();
         body.insert("browseId".to_string(), Value::String(browse_id.to_string()));
         let json = self.post_endpoint("browse", body).await?;
-        let tracks = parse_collection_tracks(&json);
+        let raw_tracks = parse_collection_tracks(&json);
         drop(json);
-        crate::core::mem::trim_heap();
+        let tracks = raw_tracks.clone();
+        drop(raw_tracks);
+        crate::core::mem::trim_heap_now();
         Ok(tracks)
+    }
+
+    pub async fn browse_collection_detail(
+        &self,
+        browse_id: &str,
+    ) -> Result<CollectionDetail, InnertubeError> {
+        let mut body = Map::new();
+        body.insert("browseId".to_string(), Value::String(browse_id.to_string()));
+        let json = self.post_endpoint("browse", body).await?;
+        let raw_detail = parse_collection_detail(&json, browse_id);
+        drop(json);
+        let detail = raw_detail.clone();
+        drop(raw_detail);
+        crate::core::mem::trim_heap_now();
+        Ok(detail)
     }
 
     pub async fn browse_liked_music(&self) -> Result<Vec<Track>, InnertubeError> {
@@ -559,9 +730,70 @@ impl InnertubeClient {
         Ok(())
     }
 
+    pub async fn remove_playlist_video(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+        set_video_id: &str,
+    ) -> Result<(), InnertubeError> {
+        if set_video_id.trim().is_empty() {
+            return Err(InnertubeError::Http(
+                "Missing playlist entry identifier (setVideoId).".to_string(),
+            ));
+        }
+        let bare_id = playlist_id
+            .trim()
+            .strip_prefix("VL")
+            .unwrap_or(playlist_id.trim());
+        let mut body = Map::new();
+        body.insert("playlistId".to_string(), Value::String(bare_id.to_string()));
+        body.insert(
+            "actions".to_string(),
+            json!([{
+                "action": "ACTION_REMOVE_VIDEO",
+                "removedVideoId": video_id,
+                "setVideoId": set_video_id
+            }]),
+        );
+        let _ = self.post_endpoint("browse/edit_playlist", body).await?;
+        Ok(())
+    }
+
+    pub async fn delete_playlist(&self, playlist_id: &str) -> Result<(), InnertubeError> {
+        let bare_id = playlist_id
+            .trim()
+            .strip_prefix("VL")
+            .unwrap_or(playlist_id.trim());
+        if bare_id.is_empty() || bare_id == "LM" {
+            return Err(InnertubeError::Http(
+                "This playlist cannot be deleted.".to_string(),
+            ));
+        }
+        let mut body = Map::new();
+        body.insert("playlistId".to_string(), Value::String(bare_id.to_string()));
+        let _ = self.post_endpoint("playlist/delete", body).await?;
+        Ok(())
+    }
+
     pub async fn set_track_liked(&self, video_id: &str, liked: bool) -> Result<(), InnertubeError> {
         let endpoint = if liked {
             "like/like"
+        } else {
+            "like/removelike"
+        };
+        let mut body = Map::new();
+        body.insert("target".to_string(), json!({ "videoId": video_id }));
+        let _ = self.post_endpoint(endpoint, body).await?;
+        Ok(())
+    }
+
+    pub async fn set_track_disliked(
+        &self,
+        video_id: &str,
+        disliked: bool,
+    ) -> Result<(), InnertubeError> {
+        let endpoint = if disliked {
+            "like/dislike"
         } else {
             "like/removelike"
         };

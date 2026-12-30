@@ -1,8 +1,10 @@
 import { Theme } from "theme.slint";
 import { ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
 import {
-    TrackItem, ShelfCardItem, IconButton, PillButton, TrackGridRow, SquareShelfCard, StateBanner
+    TrackItem, ShelfCardItem, IconButton, PillButton, TrackGridRow, SquareShelfCard,
+    StateBanner, SectionHeading
 } from "components.slint";
+import { LibrarySkeleton } from "skeletons.slint";
 
 export component LibraryView inherits VerticalLayout {
     in property <bool> is-authenticated: false;
@@ -39,8 +41,10 @@ export component LibraryView inherits VerticalLayout {
     callback play-track(string);
     callback toggle-like-track(string);
     callback download-track(string);
+    callback open-track-menu(string, length, length);
     callback hover-track(string);
     callback open-shelf-card(string);
+    callback pick-playlist-cover(string);
 
     spacing: 22px;
     alignment: start;
@@ -52,12 +56,9 @@ export component LibraryView inherits VerticalLayout {
             spacing: 10px;
             alignment: start;
 
-            Text {
-                text: "Library";
-                font-size: 22px;
-                font-weight: 700;
-                color: Theme.text-primary;
-                vertical-alignment: center;
+            SectionHeading {
+                title: "Library";
+                title-size: 22px;
             }
 
             if root.is-authenticated : Rectangle {
@@ -113,16 +114,16 @@ export component LibraryView inherits VerticalLayout {
         action-clicked => { root.open-settings(); }
     }
 
-    if (root.is-authenticated || root.preview-placeholders) && root.library-state != "ready" : StateBanner {
+    if (root.is-authenticated || root.preview-placeholders) && root.library-state == "loading" : LibrarySkeleton {}
+
+    if (root.is-authenticated || root.preview-placeholders) && root.library-state != "ready" && root.library-state != "loading" : StateBanner {
         state: root.library-state;
         cat-kind: "box";
         title: "Your Library is empty";
         message: root.library-state == "error"
             ? root.library-error
-            : (root.library-state == "loading"
-                ? "Loading Liked Music and personal playlists from YouTube Music..."
-                : "No liked songs or playlists were returned for this account.");
-        action-label: root.library-state == "loading" ? "" : "Retry";
+            : "No liked songs or playlists were returned for this account.";
+        action-label: "Retry";
         action-clicked => { root.refresh-library(); }
     }
 
@@ -136,24 +137,10 @@ export component LibraryView inherits VerticalLayout {
             HorizontalLayout {
                 alignment: space-between;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-
-                    Text {
-                        text: "Liked Music";
-                        font-size: 18px;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: "Page " + root.library-page + " / " + root.library-total-pages;
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                    }
+                SectionHeading {
+                    title: "Liked Music";
+                    meta: "Page " + root.library-page + " / " + root.library-total-pages;
+                    title-size: 18px;
                 }
 
                 HorizontalLayout {
@@ -206,6 +193,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -219,6 +207,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -232,6 +221,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -245,24 +235,10 @@ export component LibraryView inherits VerticalLayout {
             HorizontalLayout {
                 alignment: space-between;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-
-                    Text {
-                        text: "Your Playlists";
-                        font-size: 18px;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: "Page " + root.library-pl-page + " / " + root.library-pl-total-pages;
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                    }
+                SectionHeading {
+                    title: "Your Playlists";
+                    meta: "Page " + root.library-pl-page + " / " + root.library-pl-total-pages;
+                    title-size: 18px;
                 }
 
                 HorizontalLayout {
@@ -290,8 +266,8 @@ export component LibraryView inherits VerticalLayout {
             }
 
             Flickable {
-                height: 200px;
-                content-height: 200px;
+                height: 256px;
+                content-height: 256px;
                 content-width: lib-pl-row.preferred-width;
 
                 lib-pl-row := HorizontalLayout {
@@ -300,7 +276,10 @@ export component LibraryView inherits VerticalLayout {
 
                     for card in root.library-playlists : SquareShelfCard {
                         item: card;
+                        card-width: 196px;
+                        can-edit-cover: true;
                         clicked(id) => { root.open-shelf-card(id); }
+                        edit-cover-clicked(id) => { root.pick-playlist-cover(id); }
                     }
                 }
             }
@@ -313,24 +292,10 @@ export component LibraryView inherits VerticalLayout {
             HorizontalLayout {
                 alignment: space-between;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-
-                    Text {
-                        text: "Recent History";
-                        font-size: 18px;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: "Page " + root.history-page + " / " + root.history-total-pages;
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                    }
+                SectionHeading {
+                    title: "Recent History";
+                    meta: "Page " + root.history-page + " / " + root.history-total-pages;
+                    title-size: 18px;
                 }
 
                 HorizontalLayout {
@@ -369,6 +334,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -382,6 +348,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -395,6 +362,7 @@ export component LibraryView inherits VerticalLayout {
                         play-clicked(id) => { root.play-track(id); }
                         like-clicked(id) => { root.toggle-like-track(id); }
                         download-clicked(id) => { root.download-track(id); }
+                        menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
                         hovered(id) => { root.hover-track(id); }
                     }
                 }
@@ -416,6 +384,7 @@ export component DownloadsView inherits VerticalLayout {
     callback downloads-next-page();
     callback play-track(string);
     callback toggle-like-track(string);
+    callback open-track-menu(string, length, length);
     callback remove-download(string);
 
     spacing: 16px;
@@ -426,11 +395,9 @@ export component DownloadsView inherits VerticalLayout {
 
         VerticalLayout {
             spacing: 2px;
-            Text {
-                text: "Offline Downloads";
-                font-size: 22px;
-                font-weight: 700;
-                color: Theme.text-primary;
+            SectionHeading {
+                title: "Offline Downloads";
+                title-size: 22px;
             }
             if root.downloads-summary != "" : Text {
                 text: root.downloads-summary;
@@ -508,6 +475,7 @@ export component DownloadsView inherits VerticalLayout {
             show-remove-download: true;
             play-clicked(id) => { root.play-track(id); }
             like-clicked(id) => { root.toggle-like-track(id); }
+            menu-clicked(id, ax, ay) => { root.open-track-menu(id, ax, ay); }
             remove-download-clicked(id) => { root.remove-download(id); }
         }
     }

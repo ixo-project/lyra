@@ -26,6 +26,11 @@ use crate::audio::stream::{
 /// Fresh-URL retries allowed after HTTP 403 (googlevideo URLs sometimes reject the first
 /// request of a just-resolved stream).
 const MAX_403_RETRIES: u8 = 2;
+/// Adaptive playback position emit intervals: 200 ms on Lyrics, 500 ms on normal views,
+/// and 1000 ms while hidden in system tray to minimize UI wakeups and software repaints.
+pub const TICK_INTERVAL_FAST_MS: u64 = 200;
+pub const TICK_INTERVAL_NORMAL_MS: u64 = 500;
+pub const TICK_INTERVAL_TRAY_MS: u64 = 1000;
 
 #[derive(Debug, Clone)]
 pub enum AudioCommand {
@@ -89,6 +94,7 @@ pub struct AudioEngine {
     muted: Arc<AtomicBool>,
     active_stream: Arc<Mutex<Option<Arc<StreamShared>>>>,
     cancel_hls: Arc<AtomicBool>,
+    tick_interval_ms: Arc<AtomicU64>,
 }
 
 impl AudioEngine {
@@ -104,16 +110,28 @@ impl AudioEngine {
         let gain_bits = Arc::new(AtomicU32::new(vol_clamped.to_bits()));
         let active_stream = Arc::new(Mutex::new(None));
         let cancel_hls = Arc::new(AtomicBool::new(false));
+        let tick_interval_ms = Arc::new(AtomicU64::new(TICK_INTERVAL_NORMAL_MS));
 
         let paused_t = Arc::clone(&paused);
         let gain_t = Arc::clone(&gain_bits);
         let active_t = Arc::clone(&active_stream);
         let cancel_t = Arc::clone(&cancel_hls);
+        let tick_t = Arc::clone(&tick_interval_ms);
         let _ = thread::Builder::new()
             .name("lyra-audio".to_string())
             .stack_size(1024 * 1024)
             .spawn(move || {
-                audio_thread_main(rt, http, cmd_rx, paused_t, gain_t, active_t, cancel_t, on_event);
+                audio_thread_main(
+                    rt,
+                    http,
+                    cmd_rx,
+                    paused_t,
+                    gain_t,
+                    active_t,
+                    cancel_t,
+                    tick_t,
+                    on_event,
+                );
             });
 
         Self {
@@ -124,7 +142,13 @@ impl AudioEngine {
             muted,
             active_stream,
             cancel_hls,
+            tick_interval_ms,
         }
+    }
+
+    pub fn set_tick_interval_ms(&self, ms: u64) {
+        let clamped = ms.clamp(TICK_INTERVAL_FAST_MS, TICK_INTERVAL_TRAY_MS);
+        self.tick_interval_ms.store(clamped, Ordering::Relaxed);
     }
 
     fn abort_active_stream(&self) {
@@ -366,6 +390,7 @@ fn audio_thread_main<F>(
     gain_bits: Arc<AtomicU32>,
     active_stream: Arc<Mutex<Option<Arc<StreamShared>>>>,
     cancel_hls: Arc<AtomicBool>,
+    tick_interval_ms: Arc<AtomicU64>,
     on_event: F,
 ) where
     F: Fn(AudioEvent) + Send + 'static,
@@ -425,6 +450,7 @@ fn audio_thread_main<F>(
                         &cmd_rx,
                         &paused,
                         &active_stream,
+                        &tick_interval_ms,
                         out,
                         &video_id,
                         &url,
@@ -470,6 +496,7 @@ fn audio_thread_main<F>(
                         &cmd_rx,
                         &paused,
                         &cancel_hls,
+                        &tick_interval_ms,
                         out,
                         &video_id,
                         &segments,
@@ -504,6 +531,7 @@ fn audio_thread_main<F>(
                     pending = play_local_file(
                         &cmd_rx,
                         &paused,
+                        &tick_interval_ms,
                         out,
                         &video_id,
                         &path,
@@ -515,7 +543,7 @@ fn audio_thread_main<F>(
                 }
             }
             AudioCommand::Stop => {
-                if let Some(out) = output.as_mut() {
+                if let Some(mut out) = output.take() {
                     out.flush_pcm();
                     out.set_stream_paused(true);
                     out.played_frames.store(0, Ordering::Relaxed);
@@ -542,6 +570,7 @@ fn play_stream_url<F>(
     cmd_rx: &mpsc::Receiver<AudioCommand>,
     paused: &Arc<AtomicBool>,
     active_stream: &Arc<Mutex<Option<Arc<StreamShared>>>>,
+    tick_interval_ms: &Arc<AtomicU64>,
     out: &mut ActiveOutput,
     video_id: &str,
     url: &str,
@@ -744,7 +773,7 @@ where
 
         if paused.load(Ordering::Relaxed) {
             out.set_stream_paused(true);
-            match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+            match cmd_rx.recv() {
                 Ok(AudioCommand::Stop) => {
                     shared.abort();
                     out.flush_pcm();
@@ -762,8 +791,8 @@ where
                 Ok(AudioCommand::SeekRatio(ratio)) => {
                     pending_seek = Some(ratio);
                 }
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(_) => {}
+                Err(_) => {
                     shared.abort();
                     out.flush_pcm();
                     return None;
@@ -827,8 +856,9 @@ where
         let src_channels = spec.channels.count().max(1);
         let src_rate = spec.rate;
 
-        // Emit on first decoded packet and every 200ms (low software-renderer overhead).
-        if first_packet || last_pos_emit.elapsed() >= Duration::from_millis(200) {
+        // Emit on first decoded packet and at the adaptive tick cadence (200 ms Lyrics / 500 ms open / 1000 ms tray).
+        let emit_interval = Duration::from_millis(tick_interval_ms.load(Ordering::Relaxed));
+        if first_packet || last_pos_emit.elapsed() >= emit_interval {
             let played = out.played_frames.load(Ordering::Relaxed);
             let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
             let elapsed_ms = (elapsed_f32 * 1000.0) as u64;
@@ -891,7 +921,7 @@ where
             }
             if paused.load(Ordering::Relaxed) {
                 out.set_stream_paused(true);
-                match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                match cmd_rx.recv() {
                     Ok(AudioCommand::Stop) => {
                         shared.abort();
                         out.flush_pcm();
@@ -910,8 +940,8 @@ where
                         pending_seek = Some(ratio);
                         break;
                     }
-                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Ok(_) => continue,
+                    Err(_) => {
                         shared.abort();
                         out.flush_pcm();
                         return None;

@@ -1,23 +1,30 @@
 import { Theme } from "theme.slint";
 import { CatAssets } from "cat_art.slint";
 import {
-    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem, AccountChannelItem,
+    TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
     TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
-    PillButton, MoodChip, TrackGridRow, SquareShelfCard, StateBanner, PlaybackState
+    SearchSuggestionQueryItem, SearchSuggestionEntityItem,
+    PillButton, PlaybackState
 } from "components.slint";
+import {
+    SearchSuggestionsPopup, TrackContextMenu, PlaylistContextMenu
+} from "context_menus.slint";
 import { Sidebar } from "sidebar.slint";
 import { TopBar } from "topbar.slint";
 import { RightDrawer } from "drawer.slint";
 import { BottomPlayerBar } from "player_bar.slint";
-import { HomeView } from "views.slint";
+import { HomeView, SearchView, ExploreView } from "views.slint";
+import { CollectionView } from "collection_view.slint";
 import { SettingsModal } from "settings_view.slint";
+import { WhatsNewModal } from "whats_new_modal.slint";
 import { LibraryView, DownloadsView } from "library_views.slint";
 import { SpicyLyricsStage } from "lyrics_stage.slint";
 import { TransferView } from "transfer_view.slint";
 
 export {
-    TrackItem, ShelfCardItem, PlaylistNavItem, LyricLineItem, AccountChannelItem,
-    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem
+    TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
+    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
+    SearchSuggestionQueryItem, SearchSuggestionEntityItem
 }
 
 export component AppWindow inherits Window {
@@ -28,10 +35,20 @@ export component AppWindow inherits Window {
     min-width: 780px;
     min-height: 540px;
     background: Theme.bg-window;
+    animate background { duration: 600ms; easing: ease-out; }
 
     // Navigation & theme state
     in-out property <bool> dark-mode <=> Theme.dark-mode;
     in-out property <bool> glass-mode <=> Theme.glass-mode;
+    in-out property <bool> dynamic-color <=> Theme.dynamic-color;
+    in-out property <bool> cat-icons <=> Theme.cat-icons;
+    in-out property <bool> app-entered: false;
+    in-out property <bool> page-entering: false;
+    in-out property <bool> has-dynamic-cover <=> Theme.has-dynamic-cover;
+    in-out property <color> dynamic-accent <=> Theme.dynamic-accent;
+    in-out property <color> dynamic-accent-warm <=> Theme.dynamic-accent-warm;
+    in-out property <color> dynamic-window-bg <=> Theme.dynamic-window-bg;
+    in-out property <color> dynamic-active <=> Theme.dynamic-active;
     in-out property <image> cat-mascot <=> CatAssets.mascot;
     in-out property <image> cat-sleeping <=> CatAssets.sleeping;
     in-out property <image> cat-vibing <=> CatAssets.vibing;
@@ -39,14 +56,18 @@ export component AppWindow inherits Window {
     in-out property <image> cat-error <=> CatAssets.error-yarn;
     in-out property <string> active-view: "home";
     in-out property <bool> sidebar-collapsed: false;
+    in-out property <string> nav-layout: "sidebar";
     in-out property <string> right-drawer: "";
     in property <bool> can-go-back: false;
     in property <bool> can-go-forward: false;
 
-    // Search & mood chips
+    // Search, Suggestions & mood chips
     in-out property <string> search-query: "";
     in property <string> submitted-query: "";
-    in-out property <string> search-filter: "Songs";
+    in-out property <string> search-filter: "All";
+    in-out property <bool> suggestions-open: false;
+    in property <[SearchSuggestionQueryItem]> suggestion-queries: [];
+    in property <[SearchSuggestionEntityItem]> suggestion-entities: [];
     in-out property <string> active-mood: "";
     in property <[string]> mood-labels: ["Feel good", "Relax", "Focus", "Energize", "Workout", "Sleep", "Commute", "Sad"];
 
@@ -54,6 +75,7 @@ export component AppWindow inherits Window {
     in-out property <string> content-state: "loading";
     in property <string> error-message: "";
     in-out property <string> status-notice: "";
+    in property <bool> status-notice-show-settings: false;
     in-out property <bool> preview-placeholders: false;
 
     // Settings Modal, Auth, Tray & Discord RPC state
@@ -125,8 +147,22 @@ export component AppWindow inherits Window {
     in-out property <bool> lyrics-autoscroll: true;
     in-out property <bool> lyrics-show-instrumental: true;
     in-out property <bool> close-to-tray: true;
+    in property <string> app-version: "0.1.0";
+    in-out property <bool> auto-check-updates: true;
+    in-out property <string> update-channel: "stable";
+    in property <bool> update-checking: false;
+    in property <bool> update-available: false;
+    in property <bool> update-banner-dismissed: false;
+    in property <string> update-latest-version: "";
+    in property <string> update-status-note: "";
+    in property <bool> update-installing: false;
+    in property <float> update-download-progress: 0.0;
+    in-out property <bool> whats-new-open: false;
+    in property <string> whats-new-version: "0.1.0";
+    in property <bool> whats-new-for-update: false;
+    in property <[string]> whats-new-notes: [];
     in-out property <bool> discord-rpc-enabled: true;
-    in-out property <bool> discord-show-paused: true;
+    in-out property <bool> discord-show-paused: false;
     in-out property <bool> discord-hide-details: false;
     in-out property <bool> discord-show-logo: true;
     in-out property <string> discord-logo-url: "";
@@ -136,16 +172,30 @@ export component AppWindow inherits Window {
     in-out property <string> discord-status-text: "title_artist";
     in-out property <string> discord-client-id: "";
 
-    // Paged shelves (<= 12 mixes + <= 6 square cards + 1 cover + <= 5 playlists <= 24 < 32 LRU)
-    in property <int> mixes-page: 1;
-    in property <int> mixes-total-pages: 1;
+    // Home shelves (viewport-aware thumbnail loading keeps active LRU strictly < 32)
+    in property <string> home-mixes-title: "Song mixes";
     in property <[TrackItem]> mixes-col-1: [];
     in property <[TrackItem]> mixes-col-2: [];
     in property <[TrackItem]> mixes-col-3: [];
-    in property <int> listen-page: 1;
-    in property <int> listen-total-pages: 1;
+    in property <[TrackItem]> mixes-col-4: [];
+    in property <string> home-shelf-1-title: "Listen again";
     in property <[ShelfCardItem]> listen-again-cards: [];
+    in property <string> home-tracks-2-title: "Covers and remixes";
+    in property <[TrackItem]> home-tracks-2-col-1: [];
+    in property <[TrackItem]> home-tracks-2-col-2: [];
+    in property <[TrackItem]> home-tracks-2-col-3: [];
+    in property <[TrackItem]> home-tracks-2-col-4: [];
+    in property <[HomeCardShelfItem]> home-extra-shelves: [];
+    in property <bool> home-has-more: false;
+    in property <bool> home-loading-more: false;
+    in property <string> explore-shelf-1-title: "New albums & singles";
     in property <[ShelfCardItem]> explore-cards: [];
+    in property <string> explore-tracks-title: "Trending & top songs";
+    in property <[TrackItem]> explore-col-1: [];
+    in property <[TrackItem]> explore-col-2: [];
+    in property <[TrackItem]> explore-col-3: [];
+    in property <string> explore-shelf-2-title: "Featured mixes & charts";
+    in property <[ShelfCardItem]> explore-cards-2: [];
 
     // Library & Offline Downloads state (bounded pagination < 32 LRU)
     in property <string> library-state: "empty";
@@ -170,7 +220,16 @@ export component AppWindow inherits Window {
     in property <string> download-status: "";
 
     // Search, Queue, Lyrics, and Sidebar Playlists
-    in property <[TrackItem]> search-results: [];
+    in property <bool> search-has-top-result: false;
+    in property <bool> search-top-result-is-card: false;
+    in property <string> search-top-result-id: "";
+    in property <string> search-top-result-title: "";
+    in property <string> search-top-result-subtitle: "";
+    in property <image> search-top-result-cover;
+    in property <bool> search-top-result-has-cover: false;
+    in property <[TrackItem]> search-top-songs: [];
+    in property <[TrackItem]> search-more-col-1: [];
+    in property <[TrackItem]> search-more-col-2: [];
     in property <[ShelfCardItem]> search-cards: [];
     in property <[TrackItem]> queue-items: [];
     in property <int> queue-page: 1;
@@ -185,6 +244,49 @@ export component AppWindow inherits Window {
     in property <int> active-lyric-index: -1;
     in property <bool> has-queue: false;
     in property <[PlaylistNavItem]> sidebar-playlists: [];
+
+    // Collection (Playlist / Album / Mix) detail page state
+    in property <string> collection-state: "loading";
+    in property <string> collection-error: "";
+    in property <string> collection-id: "";
+    in property <string> collection-kind: "PLAYLIST";
+    in property <string> collection-title: "";
+    in property <string> collection-subtitle: "";
+    in property <string> collection-second-subtitle: "";
+    in property <string> collection-description: "";
+    in property <image> collection-cover;
+    in property <bool> collection-has-cover: false;
+    in property <bool> collection-can-edit-cover: false;
+    in property <bool> collection-can-delete: false;
+    in-out property <string> collection-filter: "";
+    in property <[TrackItem]> collection-tracks: [];
+    in property <int> collection-page: 1;
+    in property <int> collection-total-pages: 1;
+    in property <[TrackItem]> collection-suggestions: [];
+    in property <bool> collection-suggestions-loading: false;
+
+    // Floating Cursor-Anchored Track & Playlist Context Menu state (0 widget RAM while closed)
+    in property <bool> track-menu-open: false;
+    in property <string> track-menu-id: "";
+    in property <string> track-menu-title: "";
+    in property <string> track-menu-subtitle: "";
+    in property <bool> track-menu-liked: false;
+    in property <bool> track-menu-disliked: false;
+    in property <string> track-menu-artist: "";
+    in property <bool> track-menu-downloaded: false;
+    in property <bool> track-menu-can-remove-from-playlist: false;
+    in-out property <bool> track-menu-playlists-expanded: false;
+    in-out property <bool> track-menu-creating-playlist: false;
+    in-out property <string> track-menu-new-playlist-title: "";
+    in property <[PlaylistNavItem]> menu-playlists: [];
+    in property <bool> playlist-menu-open: false;
+    in property <string> playlist-menu-id: "";
+    in property <string> playlist-menu-title: "";
+    in property <bool> playlist-menu-pinned: false;
+    in property <bool> playlist-menu-hidden: false;
+    in property <bool> playlist-menu-can-delete: false;
+    in-out property <length> menu-anchor-x: 0px;
+    in-out property <length> menu-anchor-y: 0px;
 
     // Player Bar state
     in property <string> now-id: "";
@@ -214,6 +316,10 @@ export component AppWindow inherits Window {
     callback go-back();
     callback go-forward();
     callback refresh-view();
+    callback search-text-edited(string);
+    callback select-suggestion-query(string);
+    callback select-suggestion-item(string, bool);
+    callback close-suggestions();
     callback submit-search(string);
     callback clear-search();
     callback set-search-filter(string);
@@ -226,11 +332,22 @@ export component AppWindow inherits Window {
     callback filter-settings(string);
     callback toggle-dark-mode();
     callback toggle-glass-mode();
+    callback set-nav-layout(string);
+    callback toggle-dynamic-color();
+    callback toggle-cat-icons();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
     callback toggle-lyrics-instrumental();
     callback toggle-close-to-tray();
+    callback toggle-auto-check-updates();
+    callback set-update-channel(string);
+    callback check-for-updates();
+    callback install-update();
+    callback dismiss-update-banner();
+    callback open-whats-new();
+    callback close-whats-new();
+    callback open-releases-page();
     callback save-yt-dlp-path(string);
     callback start-google-login();
     callback sign-out-account();
@@ -280,11 +397,49 @@ export component AppWindow inherits Window {
     callback save-discord-logo-url(string);
     callback save-discord-client-id(string);
     callback reset-discord-settings();
-    callback mixes-prev-page();
-    callback mixes-next-page();
     callback play-all-mixes();
-    callback listen-prev-page();
-    callback listen-next-page();
+    callback play-all-home-tracks-2();
+    callback load-more-home();
+    callback home-scroll-changed(float, float);
+    callback home-shelf-scrolled(int, float);
+    callback explore-shelf-scrolled(int, float);
+    callback search-shelf-scrolled(float);
+    callback pick-playlist-cover(string);
+    callback play-collection();
+    callback shuffle-collection();
+    callback radio-collection();
+    callback delete-collection();
+    callback collection-filter-edited(string);
+    callback play-collection-track(string);
+    callback add-suggested-track(string);
+    callback refresh-collection-suggestions();
+    callback collection-prev-page();
+    callback collection-next-page();
+    callback open-track-menu(string);
+    callback close-track-menu();
+    callback menu-play-next();
+    callback menu-add-to-queue();
+    callback menu-toggle-like();
+    callback menu-toggle-dislike();
+    callback menu-hide-song();
+    callback menu-hide-artist();
+    callback menu-toggle-download();
+    callback menu-copy-track-link();
+    callback menu-add-to-playlist(string);
+    callback menu-create-playlist-and-add(string);
+    callback menu-remove-from-playlist();
+    callback open-playlist-menu(string);
+    callback close-playlist-menu();
+    callback playlist-menu-play();
+    callback playlist-menu-shuffle();
+    callback playlist-menu-play-next();
+    callback playlist-menu-add-to-queue();
+    callback playlist-menu-open-page();
+    callback playlist-menu-toggle-pin();
+    callback playlist-menu-toggle-hide();
+    callback playlist-menu-change-photo();
+    callback playlist-menu-copy-link();
+    callback playlist-menu-delete();
     callback play-all-liked();
     callback library-prev-page();
     callback library-next-page();
@@ -344,6 +499,12 @@ export component AppWindow inherits Window {
     changed inspect-row-index => {
         root.stage-scroll-y = 0px;
     }
+    changed collection-id => {
+        root.stage-scroll-y = 0px;
+    }
+    changed collection-page => {
+        root.stage-scroll-y = 0px;
+    }
 
     // Root keyboard scope wraps the entire UI so unhandled keys (Space, Left/Right, M, Q, L, Esc)
     // bubble up cleanly whenever focus is not inside a TextInput.
@@ -358,6 +519,22 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
+                if (root.whats-new-open && !root.update-installing) {
+                    root.close-whats-new();
+                    return accept;
+                }
+                if (root.track-menu-open) {
+                    root.close-track-menu();
+                    return accept;
+                }
+                if (root.playlist-menu-open) {
+                    root.close-playlist-menu();
+                    return accept;
+                }
+                if (root.suggestions-open) {
+                    root.close-suggestions();
+                    return accept;
+                }
                 if (root.settings-open) {
                     root.close-settings-modal();
                     return accept;
@@ -401,19 +578,27 @@ export component AppWindow inherits Window {
             return reject;
         }
 
-        // Floating Frosted-Glass Island Layout (10px outer frame + 10px translucent gaps)
+        // Floating Frosted Island Layout (10px outer frame + 10px translucent gaps)
+        // Visible one-shot 380ms startup fade + rise after Wayland/Win32 maps the window -> 0% idle CPU.
         VerticalLayout {
+        x: 0px;
+        y: root.app-entered ? 0px : 30px;
+        width: 100%;
+        height: 100%;
         padding: 10px;
         spacing: 10px;
+        opacity: root.app-entered ? 1.0 : 0.0;
+        animate opacity { duration: 340ms; easing: ease-out; }
+        animate y { duration: 380ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
         HorizontalLayout {
             vertical-stretch: 1;
             spacing: 10px;
 
-            Sidebar {
+            if root.nav-layout != "topbar" : Sidebar {
                 active-view: root.active-view;
                 settings-open: root.settings-open;
-                collapsed: root.sidebar-collapsed;
+                collapsed: root.nav-layout == "rail" || root.sidebar-collapsed;
                 playlists: root.sidebar-playlists;
                 transfer-badge: root.transfer-badge;
                 transfer-progress-ratio: root.transfer-progress-ratio;
@@ -422,31 +607,36 @@ export component AppWindow inherits Window {
                 open-settings => { root.open-settings-modal(""); }
                 open-transfer => { root.navigate("transfer"); }
                 open-playlist(id) => { root.open-playlist(id); }
+                open-playlist-menu(id, ax, ay) => {
+                    root.menu-anchor-x = ax;
+                    root.menu-anchor-y = ay;
+                    root.open-playlist-menu(id);
+                }
+                pick-playlist-cover(id) => { root.pick-playlist-cover(id); }
             }
 
-            // Main Frosted Glass Stage
+            // Main Frosted Stage (unified translucency over full-window cover-tinted background)
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 background: Theme.bg-canvas;
+                animate background { duration: 550ms; easing: ease-out; }
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border-glass;
                 clip: true;
 
-                // Soft warm peach-mocha ambient top glow (static gradient, zero CPU loop)
-                Rectangle {
+                VerticalLayout {
                     x: 0px;
                     y: 0px;
-                    width: parent.width;
-                    height: 230px;
-                    background: @linear-gradient(160deg, Theme.ambient-top 0%, transparent 100%);
-                }
-
-                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     spacing: 0px;
 
                     TopBar {
                         active-view: root.active-view;
+                        nav-layout: root.nav-layout;
+                        transfer-badge: root.transfer-badge;
                         settings-open: root.settings-open;
                         is-authenticated: root.is-authenticated;
                         account-avatar: root.account-avatar;
@@ -455,15 +645,18 @@ export component AppWindow inherits Window {
                         can-go-back: root.can-go-back;
                         can-go-forward: root.can-go-forward;
                         search-query <=> root.search-query;
+                        navigate(v) => { root.navigate(v); }
                         go-back => { root.go-back(); }
                         go-forward => { root.go-forward(); }
                         refresh-view => { root.refresh-view(); }
+                        search-text-edited(q) => { root.search-text-edited(q); }
                         submit-search(q) => {
                             root-fs.focus();
                             root.submit-search(q);
                         }
                         clear-search => { root.clear-search(); }
                         open-settings => { root.open-settings-modal("account"); }
+                        open-general-settings => { root.open-settings-modal(""); }
                     }
 
                     if root.active-view == "lyrics" : SpicyLyricsStage {
@@ -495,19 +688,115 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.active-view != "lyrics" : stage-flick := Flickable {
+                    if root.active-view != "lyrics" : stage-viewport := Rectangle {
                         vertical-stretch: 1;
-                        content-y <=> root.stage-scroll-y;
-                        content-width: self.width;
-                        content-height: main-content.preferred-height;
+                        clip: true;
+                        background: transparent;
 
-                        main-content := VerticalLayout {
-                            padding-left: 24px;
-                            padding-right: 24px;
-                            padding-top: 16px;
-                            padding-bottom: 28px;
-                            spacing: 20px;
-                            alignment: start;
+                        property <length> max-scroll: max(0px, main-content.preferred-height - self.height);
+
+                        // Wraps main-content as parent so unhandled vertical wheel/touchpad
+                        // scroll events bubble up smoothly with instant 1-frame responsiveness
+                        // (zero software-renderer animation lag, stops at any exact pixel).
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            scroll-event(event) => {
+                                if (event.delta-y != 0px && stage-viewport.max-scroll > 0px) {
+                                    root.stage-scroll-y = clamp(
+                                        root.stage-scroll-y + event.delta-y * 2.5,
+                                        -stage-viewport.max-scroll,
+                                        0px
+                                    );
+                                    if (root.active-view == "home") {
+                                        root.home-scroll-changed(
+                                            -root.stage-scroll-y / 1px,
+                                            stage-viewport.max-scroll / 1px
+                                        );
+                                    }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            page-transition := Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                opacity: 1.0;
+                                width: stage-viewport.width;
+                                height: main-content.preferred-height;
+                                background: transparent;
+
+                                states [
+                                    entering when root.page-entering : {
+                                        y: 28px;
+                                        opacity: 0.0;
+                                        out {
+                                            animate y { duration: 280ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                                            animate opacity { duration: 240ms; easing: ease-out; }
+                                        }
+                                    }
+                                ]
+
+                            main-content := VerticalLayout {
+                                x: 0px;
+                                y: clamp(root.stage-scroll-y, -stage-viewport.max-scroll, 0px);
+                                width: stage-viewport.width;
+                                padding-left: 24px;
+                                padding-right: 28px;
+                                padding-top: 16px;
+                                padding-bottom: 44px;
+                                spacing: 22px;
+                                alignment: start;
+
+                            if root.update-available && !root.update-banner-dismissed && !root.whats-new-open : Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-active;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: root.update-installing
+                                            ? ("Downloading Lyra " + root.update-latest-version + "... " + Math.round(root.update-download-progress * 100) + "%")
+                                            : ("Lyra " + root.update-latest-version + " is available!");
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        PillButton {
+                                            text: "What's New";
+                                            clicked => { root.open-whats-new(); }
+                                        }
+
+                                        PillButton {
+                                            text: root.update-installing ? "Updating..." : "Update Now";
+                                            primary: true;
+                                            enabled: !root.update-installing;
+                                            clicked => { root.install-update(); }
+                                        }
+
+                                        if !root.update-installing : PillButton {
+                                            text: "Later";
+                                            clicked => { root.dismiss-update-banner(); }
+                                        }
+                                    }
+                                }
+                            }
 
                             if root.status-notice != "" : Rectangle {
                                 border-radius: Theme.radius-md;
@@ -535,7 +824,7 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
 
-                                        PillButton {
+                                        if root.status-notice-show-settings : PillButton {
                                             text: "Open Settings";
                                             primary: true;
                                             clicked => { root.open-settings-modal("account"); }
@@ -586,159 +875,164 @@ export component AppWindow inherits Window {
                                 content-state: root.content-state;
                                 error-message: root.error-message;
                                 now-id: root.now-id;
-                                mixes-page: root.mixes-page;
-                                mixes-total-pages: root.mixes-total-pages;
+                                nav-layout: root.nav-layout;
+                                home-mixes-title: root.home-mixes-title;
                                 mixes-col-1: root.mixes-col-1;
                                 mixes-col-2: root.mixes-col-2;
                                 mixes-col-3: root.mixes-col-3;
-                                listen-page: root.listen-page;
-                                listen-total-pages: root.listen-total-pages;
+                                mixes-col-4: root.mixes-col-4;
+                                home-shelf-1-title: root.home-shelf-1-title;
                                 listen-again-cards: root.listen-again-cards;
+                                home-tracks-2-title: root.home-tracks-2-title;
+                                home-tracks-2-col-1: root.home-tracks-2-col-1;
+                                home-tracks-2-col-2: root.home-tracks-2-col-2;
+                                home-tracks-2-col-3: root.home-tracks-2-col-3;
+                                home-tracks-2-col-4: root.home-tracks-2-col-4;
+                                home-extra-shelves: root.home-extra-shelves;
+                                home-has-more: root.home-has-more;
+                                home-loading-more: root.home-loading-more;
+                                viewport-bottom: -clamp(root.stage-scroll-y, -stage-viewport.max-scroll, 0px) + stage-viewport.height;
                                 select-mood(m) => { root.select-mood(m); }
                                 retry-load => { root.retry-load(); }
                                 refresh-view => { root.refresh-view(); }
                                 play-all-mixes => { root.play-all-mixes(); }
-                                mixes-prev-page => { root.mixes-prev-page(); }
-                                mixes-next-page => { root.mixes-next-page(); }
-                                listen-prev-page => { root.listen-prev-page(); }
-                                listen-next-page => { root.listen-next-page(); }
+                                play-all-home-tracks-2 => { root.play-all-home-tracks-2(); }
+                                load-more-home => { root.load-more-home(); }
                                 play-track(id) => {
                                     root-fs.focus();
                                     root.play-track(id);
                                 }
                                 toggle-like-track(id) => { root.toggle-like-track(id); }
                                 download-track(id) => { root.download-track(id); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
+                                }
                                 hover-track(id) => { root.hover-track(id); }
                                 open-shelf-card(id) => { root.open-shelf-card(id); }
+                                home-shelf-scrolled(idx, px) => { root.home-shelf-scrolled(idx, px); }
                             }
 
-                            if root.active-view == "explore" : VerticalLayout {
-                                spacing: 16px;
-                                alignment: start;
-
-                                Text {
-                                    text: "Explore";
-                                    font-size: 22px;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
+                            if root.active-view == "explore" : ExploreView {
+                                content-state: root.content-state;
+                                error-message: root.error-message;
+                                now-id: root.now-id;
+                                explore-shelf-1-title: root.explore-shelf-1-title;
+                                explore-cards: root.explore-cards;
+                                explore-tracks-title: root.explore-tracks-title;
+                                explore-col-1: root.explore-col-1;
+                                explore-col-2: root.explore-col-2;
+                                explore-col-3: root.explore-col-3;
+                                explore-shelf-2-title: root.explore-shelf-2-title;
+                                explore-cards-2: root.explore-cards-2;
+                                retry-load => { root.retry-load(); }
+                                open-shelf-card(id) => { root.open-shelf-card(id); }
+                                explore-shelf-scrolled(idx, px) => { root.explore-shelf-scrolled(idx, px); }
+                                play-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
                                 }
-
-                                if root.content-state != "ready" : StateBanner {
-                                    state: root.content-state;
-                                    cat-kind: "search";
-                                    title: "No Explore items loaded";
-                                    message: root.content-state == "error"
-                                        ? root.error-message
-                                        : "Loading New Releases and Charts from YouTube Music...";
-                                    action-label: root.content-state == "loading" ? "" : "Retry";
-                                    action-clicked => { root.retry-load(); }
+                                toggle-like-track(id) => { root.toggle-like-track(id); }
+                                download-track(id) => { root.download-track(id); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
                                 }
-
-                                if root.content-state == "ready" && root.explore-cards.length > 0 : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "New albums, singles, and mixes";
-                                        font-size: 16px;
-                                        font-weight: 700;
-                                        color: Theme.text-primary;
-                                    }
-                                    Flickable {
-                                        height: 200px;
-                                        content-height: 200px;
-                                        content-width: exp-row.preferred-width;
-                                        exp-row := HorizontalLayout {
-                                            spacing: 14px;
-                                            alignment: start;
-                                            for card in root.explore-cards : SquareShelfCard {
-                                                item: card;
-                                                clicked(id) => { root.open-shelf-card(id); }
-                                            }
-                                        }
-                                    }
-                                }
+                                hover-track(id) => { root.hover-track(id); }
                             }
 
-                            if root.active-view == "search" : VerticalLayout {
-                                spacing: 16px;
-                                alignment: start;
-
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text {
-                                        text: root.submitted-query == ""
-                                            ? "Search"
-                                            : "Results for \"" + root.submitted-query + "\"";
-                                        font-size: 22px;
-                                        font-weight: 700;
-                                        color: Theme.text-primary;
-                                        vertical-alignment: center;
-                                    }
-                                    if root.submitted-query != "" : PillButton {
-                                        text: "Clear";
-                                        clicked => { root.clear-search(); }
-                                    }
+                            if root.active-view == "collection" : CollectionView {
+                                collection-state: root.collection-state;
+                                collection-error: root.collection-error;
+                                collection-id: root.collection-id;
+                                collection-kind: root.collection-kind;
+                                collection-title: root.collection-title;
+                                collection-subtitle: root.collection-subtitle;
+                                collection-second-subtitle: root.collection-second-subtitle;
+                                collection-description: root.collection-description;
+                                collection-cover: root.collection-cover;
+                                collection-has-cover: root.collection-has-cover;
+                                collection-can-edit-cover: root.collection-can-edit-cover;
+                                collection-can-delete: root.collection-can-delete;
+                                collection-filter <=> root.collection-filter;
+                                now-id: root.now-id;
+                                collection-tracks: root.collection-tracks;
+                                collection-page: root.collection-page;
+                                collection-total-pages: root.collection-total-pages;
+                                collection-suggestions: root.collection-suggestions;
+                                collection-suggestions-loading: root.collection-suggestions-loading;
+                                retry-load => { root.retry-load(); }
+                                play-collection => {
+                                    root-fs.focus();
+                                    root.play-collection();
                                 }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    for flt in ["Songs", "Albums", "Artists", "Playlists"] : MoodChip {
-                                        text: flt;
-                                        active: root.search-filter == flt;
-                                        clicked => { root.set-search-filter(flt); }
-                                    }
+                                shuffle-collection => {
+                                    root-fs.focus();
+                                    root.shuffle-collection();
                                 }
-
-                                if root.content-state == "loading" || root.content-state == "error" : StateBanner {
-                                    state: root.content-state;
-                                    cat-kind: "search";
-                                    title: "Search";
-                                    message: root.content-state == "error"
-                                        ? root.error-message
-                                        : "Searching YouTube Music...";
-                                    action-label: root.content-state == "error" ? "Retry" : "";
-                                    action-clicked => { root.retry-load(); }
+                                radio-collection => {
+                                    root-fs.focus();
+                                    root.radio-collection();
                                 }
-
-                                if root.content-state != "loading" && root.content-state != "error" && root.search-results.length == 0 && root.search-cards.length == 0 : StateBanner {
-                                    state: "empty";
-                                    cat-kind: "search";
-                                    title: root.submitted-query == "" ? "Type a query above and press Enter" : "No results";
-                                    message: root.submitted-query == ""
-                                        ? "Search YouTube Music directly in Rust without spawning yt-dlp."
-                                        : "No matching items were returned for this query and filter.";
-                                    action-label: root.submitted-query != "" ? "Clear Search" : "";
-                                    action-clicked => { root.clear-search(); }
+                                pick-cover(id) => { root.pick-playlist-cover(id); }
+                                delete-collection => { root.delete-collection(); }
+                                filter-edited(q) => { root.collection-filter-edited(q); }
+                                play-track-at(id) => {
+                                    root-fs.focus();
+                                    root.play-collection-track(id);
                                 }
-
-                                if root.search-results.length > 0 : VerticalLayout {
-                                    spacing: 6px;
-                                    for item in root.search-results : TrackGridRow {
-                                        item: item;
-                                        active: root.now-id == item.id;
-                                        play-clicked(id) => {
-                                            root-fs.focus();
-                                            root.play-track(id);
-                                        }
-                                        like-clicked(id) => { root.toggle-like-track(id); }
-                                        download-clicked(id) => { root.download-track(id); }
-                                        hovered(id) => { root.hover-track(id); }
-                                    }
+                                play-suggested-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
                                 }
-
-                                if root.search-cards.length > 0 : Flickable {
-                                    height: 200px;
-                                    content-height: 200px;
-                                    content-width: scards-row.preferred-width;
-                                    scards-row := HorizontalLayout {
-                                        spacing: 14px;
-                                        alignment: start;
-                                        for card in root.search-cards : SquareShelfCard {
-                                            item: card;
-                                            clicked(id) => { root.open-shelf-card(id); }
-                                        }
-                                    }
+                                add-suggested-track(id) => { root.add-suggested-track(id); }
+                                refresh-suggestions => { root.refresh-collection-suggestions(); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
                                 }
+                                hover-track(id) => { root.hover-track(id); }
+                                prev-page => { root.collection-prev-page(); }
+                                next-page => { root.collection-next-page(); }
+                            }
+
+                            if root.active-view == "search" : SearchView {
+                                submitted-query: root.submitted-query;
+                                search-filter: root.search-filter;
+                                content-state: root.content-state;
+                                error-message: root.error-message;
+                                now-id: root.now-id;
+                                has-top-result: root.search-has-top-result;
+                                top-result-is-card: root.search-top-result-is-card;
+                                top-result-id: root.search-top-result-id;
+                                top-result-title: root.search-top-result-title;
+                                top-result-subtitle: root.search-top-result-subtitle;
+                                top-result-cover: root.search-top-result-cover;
+                                top-result-has-cover: root.search-top-result-has-cover;
+                                search-top-songs: root.search-top-songs;
+                                search-cards: root.search-cards;
+                                search-more-col-1: root.search-more-col-1;
+                                search-more-col-2: root.search-more-col-2;
+                                clear-search => { root.clear-search(); }
+                                set-search-filter(f) => { root.set-search-filter(f); }
+                                retry-load => { root.retry-load(); }
+                                play-track(id) => {
+                                    root-fs.focus();
+                                    root.play-track(id);
+                                }
+                                toggle-like-track(id) => { root.toggle-like-track(id); }
+                                download-track(id) => { root.download-track(id); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
+                                }
+                                hover-track(id) => { root.hover-track(id); }
+                                open-shelf-card(id) => { root.open-shelf-card(id); }
+                                search-shelf-scrolled(px) => { root.search-shelf-scrolled(px); }
                             }
 
                             if root.active-view == "library" : LibraryView {
@@ -778,8 +1072,14 @@ export component AppWindow inherits Window {
                                 }
                                 toggle-like-track(id) => { root.toggle-like-track(id); }
                                 download-track(id) => { root.download-track(id); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
+                                }
                                 hover-track(id) => { root.hover-track(id); }
                                 open-shelf-card(id) => { root.open-shelf-card(id); }
+                                pick-playlist-cover(id) => { root.pick-playlist-cover(id); }
                             }
 
                             if root.active-view == "transfer" : TransferView {
@@ -877,8 +1177,27 @@ export component AppWindow inherits Window {
                                     root.play-track(id);
                                 }
                                 toggle-like-track(id) => { root.toggle-like-track(id); }
+                                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
+                                }
                                 remove-download(id) => { root.remove-download(id); }
                             }
+                        }
+                        }
+                        }
+
+                        // Subtle slim scrollbar indicator on the right edge (0% CPU when idle)
+                        if stage-viewport.max-scroll > 2px : Rectangle {
+                            x: parent.width - 7px;
+                            y: 6px + (-clamp(root.stage-scroll-y, -stage-viewport.max-scroll, 0px) / stage-viewport.max-scroll)
+                                * max(0px, parent.height - 12px - self.height);
+                            width: 4px;
+                            height: max(36px, parent.height * (parent.height / max(parent.height, main-content.preferred-height)));
+                            border-radius: 2px;
+                            background: Theme.accent;
+                            opacity: 0.45;
                         }
                     }
                 }
@@ -906,6 +1225,11 @@ export component AppWindow inherits Window {
                 }
                 toggle-like-track(id) => { root.toggle-like-track(id); }
                 download-track(id) => { root.download-track(id); }
+                open-track-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-track-menu(id);
+                                }
                 hover-track(id) => { root.hover-track(id); }
                 remove-queue-item(id) => { root.remove-queue-item(id); }
                 clear-upcoming-queue => { root.clear-upcoming-queue(); }
@@ -957,6 +1281,76 @@ export component AppWindow inherits Window {
         }
         }
 
+        // Floating Search Suggestions Dropdown (0 widget RAM while closed)
+        if root.suggestions-open && !root.settings-open && (root.suggestion-queries.length > 0 || root.suggestion-entities.length > 0) : SearchSuggestionsPopup {
+            x: 0px;
+            y: 66px;
+            width: 100%;
+            height: parent.height - 66px;
+            nav-layout: root.nav-layout;
+            sidebar-collapsed: root.sidebar-collapsed;
+            suggestion-queries: root.suggestion-queries;
+            suggestion-entities: root.suggestion-entities;
+            close-suggestions => { root.close-suggestions(); }
+            select-suggestion-query(q) => {
+                root-fs.focus();
+                root.select-suggestion-query(q);
+            }
+            select-suggestion-item(id, is-t) => {
+                root-fs.focus();
+                root.select-suggestion-item(id, is-t);
+            }
+        }
+
+        // Cursor-Anchored Track Context Menu (0 widget RAM while closed)
+        if root.track-menu-open && !root.settings-open : TrackContextMenu {
+            anchor-x: root.menu-anchor-x;
+            anchor-y: root.menu-anchor-y;
+            is-authenticated: root.is-authenticated;
+            liked: root.track-menu-liked;
+            disliked: root.track-menu-disliked;
+            artist: root.track-menu-artist;
+            downloaded: root.track-menu-downloaded;
+            can-remove-from-playlist: root.track-menu-can-remove-from-playlist;
+            playlists-expanded <=> root.track-menu-playlists-expanded;
+            creating-playlist <=> root.track-menu-creating-playlist;
+            new-playlist-title <=> root.track-menu-new-playlist-title;
+            playlists: root.menu-playlists;
+            close-menu => { root.close-track-menu(); }
+            open-account-settings => { root.open-settings-modal("account"); }
+            toggle-like => { root.menu-toggle-like(); }
+            toggle-dislike => { root.menu-toggle-dislike(); }
+            hide-song => { root.menu-hide-song(); }
+            hide-artist => { root.menu-hide-artist(); }
+            add-to-playlist(pid) => { root.menu-add-to-playlist(pid); }
+            create-playlist-and-add(t) => { root.menu-create-playlist-and-add(t); }
+            remove-from-playlist => { root.menu-remove-from-playlist(); }
+            copy-link => { root.menu-copy-track-link(); }
+            toggle-download => { root.menu-toggle-download(); }
+            play-next => { root.menu-play-next(); }
+            add-to-queue => { root.menu-add-to-queue(); }
+        }
+
+        // Cursor-Anchored Playlist Context Menu (0 widget RAM while closed)
+        if root.playlist-menu-open && !root.settings-open : PlaylistContextMenu {
+            anchor-x: root.menu-anchor-x;
+            anchor-y: root.menu-anchor-y;
+            pinned: root.playlist-menu-pinned;
+            hidden: root.playlist-menu-hidden;
+            can-delete: root.playlist-menu-can-delete;
+            close-menu => { root.close-playlist-menu(); }
+            play => { root.playlist-menu-play(); }
+            shuffle => { root.playlist-menu-shuffle(); }
+            play-next => { root.playlist-menu-play-next(); }
+            add-to-queue => { root.playlist-menu-add-to-queue(); }
+            open-page => { root.playlist-menu-open-page(); }
+            toggle-pin => { root.playlist-menu-toggle-pin(); }
+            toggle-hide => { root.playlist-menu-toggle-hide(); }
+            change-photo => { root.playlist-menu-change-photo(); }
+            copy-link => { root.playlist-menu-copy-link(); }
+            delete-playlist => { root.playlist-menu-delete(); }
+        }
+
         // Centered Aeri-style Settings popup modal overlay (0 widget RAM while closed)
         if root.settings-open : SettingsModal {
             x: 0px;
@@ -986,11 +1380,21 @@ export component AppWindow inherits Window {
             transfer-input <=> root.transfer-input;
             preview-placeholders: root.preview-placeholders;
             sidebar-collapsed: root.sidebar-collapsed;
+            nav-layout: root.nav-layout;
             autoplay-enabled: root.autoplay-enabled;
             prefer-hls: root.prefer-hls;
             lyrics-autoscroll: root.lyrics-autoscroll;
             lyrics-show-instrumental: root.lyrics-show-instrumental;
             close-to-tray: root.close-to-tray;
+            app-version: root.app-version;
+            auto-check-updates: root.auto-check-updates;
+            update-channel: root.update-channel;
+            update-checking: root.update-checking;
+            update-available: root.update-available;
+            update-latest-version: root.update-latest-version;
+            update-status-note: root.update-status-note;
+            update-installing: root.update-installing;
+            update-download-progress: root.update-download-progress;
             discord-rpc-enabled: root.discord-rpc-enabled;
             discord-show-paused: root.discord-show-paused;
             discord-hide-details: root.discord-hide-details;
@@ -1019,6 +1423,9 @@ export component AppWindow inherits Window {
             toggle-dark-mode => { root.toggle-dark-mode(); }
             toggle-glass-mode => { root.toggle-glass-mode(); }
             toggle-sidebar => { root.toggle-sidebar(); }
+            set-nav-layout(m) => { root.set-nav-layout(m); }
+            toggle-dynamic-color => { root.toggle-dynamic-color(); }
+            toggle-cat-icons => { root.toggle-cat-icons(); }
             toggle-autoplay => { root.toggle-autoplay(); }
             toggle-prefer-hls => { root.toggle-prefer-hls(); }
             toggle-lyrics-autoscroll => { root.toggle-lyrics-autoscroll(); }
@@ -1048,6 +1455,37 @@ export component AppWindow inherits Window {
             save-discord-client-id(id) => { root.save-discord-client-id(id); }
             reset-discord-settings => { root.reset-discord-settings(); }
             toggle-preview-placeholders => { root.toggle-preview-placeholders(); }
+            toggle-auto-check-updates => { root.toggle-auto-check-updates(); }
+            set-update-channel(ch) => { root.set-update-channel(ch); }
+            check-for-updates => { root.check-for-updates(); }
+            install-update => { root.install-update(); }
+            open-whats-new => {
+                root.close-settings-modal();
+                root.open-whats-new();
+            }
+            open-releases-page => { root.open-releases-page(); }
+        }
+
+        // Centered What's New & Update Release Notes modal (0 widget RAM while closed)
+        if root.whats-new-open : WhatsNewModal {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            version-label: root.whats-new-version;
+            current-version: root.app-version;
+            is-update-available: root.whats-new-for-update;
+            is-updating: root.update-installing;
+            download-progress: root.update-download-progress;
+            status-note: root.update-status-note;
+            notes: root.whats-new-notes;
+            close-modal => {
+                root-fs.focus();
+                root.close-whats-new();
+            }
+            install-update => { root.install-update(); }
+            check-updates => { root.check-for-updates(); }
+            open-release-page => { root.open-releases-page(); }
         }
     }
 }

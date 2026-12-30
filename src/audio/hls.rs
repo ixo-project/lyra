@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -282,6 +282,7 @@ pub fn play_hls_segments<F>(
     cmd_rx: &mpsc::Receiver<AudioCommand>,
     paused: &Arc<AtomicBool>,
     cancel: &Arc<AtomicBool>,
+    tick_interval_ms: &Arc<AtomicU64>,
     out: &mut ActiveOutput,
     video_id: &str,
     segments: &[HlsSegment],
@@ -469,7 +470,7 @@ where
                     out.flush_pcm();
                     return None;
                 }
-                match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                match cmd_rx.recv() {
                     Ok(AudioCommand::Stop) => {
                         out.flush_pcm();
                         return None;
@@ -487,8 +488,8 @@ where
                         seek_triggered = true;
                         break;
                     }
-                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    Ok(_) => {}
+                    Err(_) => return None,
                 }
             }
             out.set_stream_paused(false);
@@ -516,7 +517,8 @@ where
             let src_channels = spec.channels.count().max(1);
             let src_rate = spec.rate;
 
-            if first_frame || last_pos_emit.elapsed() >= Duration::from_millis(200) {
+            let emit_interval = Duration::from_millis(tick_interval_ms.load(Ordering::Relaxed));
+            if first_frame || last_pos_emit.elapsed() >= emit_interval {
                 let played = out.played_frames.load(Ordering::Relaxed);
                 let elapsed_f32 =
                     (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
@@ -578,7 +580,7 @@ where
                 }
                 if paused.load(Ordering::Relaxed) {
                     out.set_stream_paused(true);
-                    match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+                    match cmd_rx.recv() {
                         Ok(AudioCommand::Stop) => {
                             out.flush_pcm();
                             return None;
@@ -596,8 +598,8 @@ where
                             seek_triggered = true;
                             break;
                         }
-                        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                        Ok(_) => continue,
+                        Err(_) => return None,
                     }
                 }
                 out.set_stream_paused(false);

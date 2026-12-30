@@ -330,12 +330,14 @@ export component SpicyLyricsStage inherits Rectangle {
                         if !line.is-instrumental && line.seekable : Rectangle {
                             border-radius: Theme.radius-md;
                             background: line.active
-                                ? (Theme.dark-mode ? #ffffff16 : #ffffff88)
+                                ? (Theme.dark-mode ? #ffffff18 : #ffffff98)
                                 : (sl-ta.has-hover
                                     ? (Theme.dark-mode ? #ffffff0e : #ffffff52)
                                     : transparent);
                             border-width: sl-fs.has-focus ? 2px : (line.active ? 1px : 0px);
-                            border-color: sl-fs.has-focus ? Theme.focus-ring : Theme.border-glass;
+                            border-color: sl-fs.has-focus
+                                ? Theme.focus-ring
+                                : (line.active ? Theme.accent : transparent);
                             clip: true;
 
                             animate background { duration: 180ms; easing: ease-out; }
@@ -363,19 +365,12 @@ export component SpicyLyricsStage inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                padding-left: 16px;
+                                padding-left: 18px;
                                 padding-right: 18px;
                                 padding-top: line.active ? 13px : 9px;
                                 padding-bottom: line.active ? 13px : 9px;
                                 spacing: 14px;
                                 alignment: start;
-
-                                Rectangle {
-                                    width: 4px;
-                                    border-radius: Theme.radius-pill;
-                                    background: line.active ? Theme.accent : transparent;
-                                    animate background { duration: 200ms; easing: ease-out; }
-                                }
 
                                 Text {
                                     horizontal-stretch: 1;

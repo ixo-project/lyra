@@ -126,11 +126,12 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
     app.on_select_spotify_playlist(move |pl_id| {
         if let Some(app) = weak.upgrade() {
             let id = pl_id.trim().to_string();
-            let selected_name = {
+            let current_name = app.get_transfer_playlist_name().to_string();
+            let next_name = {
                 let mut s = c.state.borrow_mut();
                 if s.selected_spotify_id == id {
                     s.selected_spotify_id.clear();
-                    None
+                    s.maybe_autofill_transfer_name(&current_name, "")
                 } else {
                     s.selected_spotify_id = id.clone();
                     if id.eq_ignore_ascii_case("spotify:liked") {
@@ -138,13 +139,16 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
                     } else if s.transfer_destination == "liked" {
                         s.transfer_destination = "playlist".to_string();
                     }
-                    s.spotify_playlists
+                    let picked = s
+                        .spotify_playlists
                         .iter()
                         .find(|p| p.id == id)
                         .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    s.maybe_autofill_transfer_name(&current_name, &picked)
                 }
             };
-            if let Some(name) = selected_name {
+            if let Some(name) = next_name {
                 app.set_transfer_playlist_name(SharedString::from(name));
             }
             c.sync(&app);
@@ -275,6 +279,7 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
                 s.transfer_done = 0;
                 s.transfer_total = 0;
                 s.transfer_page = 1;
+                s.transfer_autofilled_name = None;
                 s.selected_spotify_id.clear();
                 s.inspect_row_index = None;
                 s.inspect_tab = "review".to_string();
@@ -309,6 +314,9 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
         if let Some(app) = weak.upgrade() {
             {
                 let mut s = c.state.borrow_mut();
+                if s.transfer_status == "committing" || s.transfer_status == "done" {
+                    return;
+                }
                 s.transfer_destination = dest.to_string();
             }
             c.sync(&app);
@@ -599,6 +607,12 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
     let c = ctx.clone();
     app.on_commit_playlist_transfer(move |playlist_name, destination| {
         if let Some(app) = weak.upgrade() {
+            {
+                let s = c.state.borrow();
+                if s.transfer_status == "committing" || s.transfer_status == "done" {
+                    return;
+                }
+            }
             let dest = destination.trim().to_string();
             if dest == "queue" {
                 let tracks = {

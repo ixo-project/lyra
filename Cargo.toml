@@ -4,7 +4,7 @@ default-members = ["."]
 
 [package]
 name = "lyra"
-version = "0.1.0-nyanko.20261229"
+version = "0.1.0-nyanko.20261230"
 edition = "2024"
 
 [dependencies]
@@ -38,5 +38,7 @@ winresource = "0.1"
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = true

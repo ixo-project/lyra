@@ -41,7 +41,7 @@ pub fn format_duration_secs(total_secs: u32) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShelfCard {
     pub id: String,
     pub is_video: bool,
@@ -50,17 +50,49 @@ pub struct ShelfCard {
     pub thumbnail_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoodChipModel {
     pub label: String,
     pub params: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeCardShelf {
+    pub title: String,
+    pub cards: Vec<ShelfCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeTrackShelf {
+    pub title: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeFeed {
     pub moods: Vec<MoodChipModel>,
     pub tracks: Vec<Track>,
+    pub track_shelves: Vec<HomeTrackShelf>,
     pub cards: Vec<ShelfCard>,
+    pub card_shelves: Vec<HomeCardShelf>,
+    pub continuation: Option<String>,
+}
+
+/// Full metadata + tracklist for an opened Playlist, Album, or Mix detail page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectionDetail {
+    pub browse_id: String,
+    pub kind_label: String,
+    pub title: String,
+    pub subtitle: String,
+    pub second_subtitle: String,
+    pub description: String,
+    pub thumbnail_url: Option<String>,
+    pub tracks: Vec<Track>,
+    /// True when the signed-in user owns/can edit this playlist (enables "Remove from playlist").
+    pub is_editable: bool,
+    /// Maps `video_id -> playlistSetVideoId` required by InnerTube `ACTION_REMOVE_VIDEO`.
+    pub set_video_ids: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +157,24 @@ pub struct SearchPage {
     pub tracks: Vec<Track>,
     pub cards: Vec<ShelfCard>,
     pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuerySuggestion {
+    pub query: String,
+    pub is_history: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchSuggestionItem {
+    Track(Track),
+    Card(ShelfCard),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchSuggestions {
+    pub queries: Vec<SearchQuerySuggestion>,
+    pub items: Vec<SearchSuggestionItem>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

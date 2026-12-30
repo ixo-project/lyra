@@ -15,7 +15,8 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
-const RECONNECT_COOLDOWN: Duration = Duration::from_secs(15);
+const CLIENT_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+const CLIENT_LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
 const SEEK_DRIFT_SECS: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +162,7 @@ struct ActivitySnapshot {
     is_playing: bool,
     elapsed_secs: u32,
     duration_secs: Option<u32>,
+    captured_at: Instant,
 }
 
 enum RpcMsg {
@@ -171,8 +173,9 @@ enum RpcMsg {
 
 /// Zero-dependency cross-platform Discord Rich Presence client over local IPC
 /// (Unix domain sockets on Linux/macOS, named pipes on Windows).
+/// The background IPC thread is spawned lazily only while Discord RPC is enabled.
 pub struct DiscordRpcBridge {
-    tx: SyncSender<RpcMsg>,
+    tx: Option<SyncSender<RpcMsg>>,
     config: DiscordRpcConfig,
     last_video_id: Option<String>,
     last_playing: Option<bool>,
@@ -183,15 +186,19 @@ pub struct DiscordRpcBridge {
 }
 
 impl DiscordRpcBridge {
-    pub fn new(initial_config: DiscordRpcConfig) -> Self {
+    fn spawn_worker(cfg: DiscordRpcConfig) -> SyncSender<RpcMsg> {
         let (tx, rx) = mpsc::sync_channel::<RpcMsg>(4);
-        let worker_cfg = initial_config.clone();
         let _ = thread::Builder::new()
             .name("lyra-discord".to_string())
-            .spawn(move || rpc_worker_loop(rx, worker_cfg));
+            .stack_size(256 * 1024)
+            .spawn(move || rpc_worker_loop(rx, cfg));
+        tx
+    }
 
+    pub fn new(initial_config: DiscordRpcConfig) -> Self {
+        // Truly lazy: do not spawn any OS thread until a track is actually published.
         Self {
-            tx,
+            tx: None,
             config: initial_config,
             last_video_id: None,
             last_playing: None,
@@ -202,17 +209,36 @@ impl DiscordRpcBridge {
         }
     }
 
+    fn ensure_worker(&mut self) -> &SyncSender<RpcMsg> {
+        let cfg = &self.config;
+        self.tx.get_or_insert_with(|| Self::spawn_worker(cfg.clone()))
+    }
+
     pub fn update_config(&mut self, cfg: DiscordRpcConfig) {
         if self.config == cfg {
             return;
         }
         self.config = cfg.clone();
-        let _ = self.tx.try_send(RpcMsg::UpdateConfig(cfg));
+        if !self.config.enabled {
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.try_send(RpcMsg::UpdateConfig(cfg));
+                let _ = tx.try_send(RpcMsg::ClearActivity);
+            }
+            return;
+        }
         let hidden_while_paused = self.last_playing == Some(false) && !self.config.show_paused;
-        if !self.config.enabled || hidden_while_paused {
-            let _ = self.tx.try_send(RpcMsg::ClearActivity);
-        } else if let Some(snap) = self.last_snapshot.clone() {
-            let _ = self.tx.try_send(RpcMsg::SetActivity(snap));
+        let last_snap = self.last_snapshot.clone();
+        if hidden_while_paused || last_snap.is_none() {
+            if let Some(tx) = &self.tx {
+                let _ = tx.try_send(RpcMsg::UpdateConfig(cfg));
+                let _ = tx.try_send(RpcMsg::ClearActivity);
+            }
+            return;
+        }
+        let tx = self.ensure_worker();
+        let _ = tx.try_send(RpcMsg::UpdateConfig(cfg));
+        if let Some(snap) = last_snap {
+            let _ = tx.try_send(RpcMsg::SetActivity(snap));
         }
     }
 
@@ -231,8 +257,10 @@ impl DiscordRpcBridge {
                 self.last_playing = None;
                 self.last_duration_secs = None;
                 self.last_snapshot = None;
-                if self.config.enabled {
-                    let _ = self.tx.try_send(RpcMsg::ClearActivity);
+                if self.config.enabled
+                    && let Some(tx) = &self.tx
+                {
+                    let _ = tx.try_send(RpcMsg::ClearActivity);
                 }
             }
             return;
@@ -256,35 +284,43 @@ impl DiscordRpcBridge {
             return;
         }
 
+        let now = Instant::now();
         let snap = ActivitySnapshot {
             track: track.clone(),
             is_playing,
             elapsed_secs,
             duration_secs,
+            captured_at: now,
         };
         self.last_video_id = Some(track.video_id.clone());
         self.last_playing = Some(is_playing);
         self.last_duration_secs = duration_secs;
         self.last_elapsed_secs = elapsed_secs;
-        self.last_sync_at = Instant::now();
+        self.last_sync_at = now;
         self.last_snapshot = Some(snap.clone());
 
         if self.config.enabled {
             if !is_playing && !self.config.show_paused {
-                let _ = self.tx.try_send(RpcMsg::ClearActivity);
+                if let Some(tx) = &self.tx {
+                    let _ = tx.try_send(RpcMsg::ClearActivity);
+                }
             } else {
-                let _ = self.tx.try_send(RpcMsg::SetActivity(snap));
+                let tx = self.ensure_worker();
+                let _ = tx.try_send(RpcMsg::SetActivity(snap));
             }
         }
     }
 }
 
 #[cfg(unix)]
-struct IpcSocket(std::os::unix::net::UnixStream);
+struct IpcSocket {
+    stream: std::os::unix::net::UnixStream,
+    path: std::path::PathBuf,
+}
 
 #[cfg(unix)]
 impl IpcSocket {
-    fn connect() -> Option<Self> {
+    fn candidate_dirs() -> Vec<std::path::PathBuf> {
         let mut dirs: Vec<std::path::PathBuf> = Vec::new();
         for env_key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
             if let Ok(val) = std::env::var(env_key)
@@ -292,59 +328,115 @@ impl IpcSocket {
             {
                 let base = std::path::PathBuf::from(val);
                 dirs.push(base.clone());
-                dirs.push(base.join("app").join("com.discordapp.Discord"));
-                dirs.push(base.join("snap.discord"));
+                // Official Discord & Vesktop / Equibop / ArmCord Flatpak & Snap IPC directories
+                for sub in [
+                    "app/com.discordapp.Discord",
+                    "app/com.discordapp.DiscordCanary",
+                    "app/com.discordapp.DiscordPTB",
+                    "app/dev.vencord.Vesktop",
+                    "app/io.github.equicord.equibop",
+                    "app/xyz.armcord.ArmCord",
+                    "snap.discord",
+                    "snap.vesktop",
+                ] {
+                    dirs.push(base.join(sub));
+                }
             }
         }
         dirs.push(std::path::PathBuf::from("/tmp"));
+        dirs
+    }
 
-        for dir in dirs {
+    fn any_endpoint_exists() -> bool {
+        for dir in Self::candidate_dirs() {
+            for idx in 0..10 {
+                if dir.join(format!("discord-ipc-{idx}")).exists() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn connect() -> Option<Self> {
+        for dir in Self::candidate_dirs() {
             for idx in 0..10 {
                 let candidate = dir.join(format!("discord-ipc-{idx}"));
+                if !candidate.exists() {
+                    continue;
+                }
                 if let Ok(stream) = std::os::unix::net::UnixStream::connect(&candidate) {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
-                    return Some(Self(stream));
+                    return Some(Self {
+                        stream,
+                        path: candidate,
+                    });
                 }
             }
         }
         None
     }
 
+    fn is_endpoint_alive(&self) -> bool {
+        self.path.exists()
+    }
+
     fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.0.write_all(data)
+        self.stream.write_all(data)
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_exact(buf)
+        self.stream.read_exact(buf)
     }
 }
 
 #[cfg(windows)]
-struct IpcSocket(std::fs::File);
+struct IpcSocket {
+    file: std::fs::File,
+    pipe_idx: u8,
+}
 
 #[cfg(windows)]
 impl IpcSocket {
-    fn connect() -> Option<Self> {
+    fn any_endpoint_exists() -> bool {
         for idx in 0..10 {
+            let path = format!(r"\\.\pipe\discord-ipc-{idx}");
+            if std::fs::metadata(&path).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn connect() -> Option<Self> {
+        for idx in 0..10u8 {
             let path = format!(r"\\.\pipe\discord-ipc-{idx}");
             if let Ok(file) = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&path)
             {
-                return Some(Self(file));
+                return Some(Self {
+                    file,
+                    pipe_idx: idx,
+                });
             }
         }
         None
     }
 
+    fn is_endpoint_alive(&self) -> bool {
+        let path = format!(r"\\.\pipe\discord-ipc-{}", self.pipe_idx);
+        std::fs::metadata(&path).is_ok()
+    }
+
     fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.0.write_all(data)
+        self.file.write_all(data)
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_exact(buf)
+        self.file.read_exact(buf)
     }
 }
 
@@ -353,8 +445,14 @@ struct IpcSocket;
 
 #[cfg(not(any(unix, windows)))]
 impl IpcSocket {
+    fn any_endpoint_exists() -> bool {
+        false
+    }
     fn connect() -> Option<Self> {
         None
+    }
+    fn is_endpoint_alive(&self) -> bool {
+        false
     }
     fn write_all(&mut self, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(
@@ -408,12 +506,14 @@ impl RpcConn {
 
     fn send_raw_activity(&mut self, activity: Option<Value>) -> std::io::Result<String> {
         self.nonce = self.nonce.wrapping_add(1);
+        let mut args = serde_json::Map::new();
+        args.insert("pid".to_string(), json!(std::process::id()));
+        if let Some(act) = activity {
+            args.insert("activity".to_string(), act);
+        }
         let payload = json!({
             "cmd": "SET_ACTIVITY",
-            "args": {
-                "pid": std::process::id(),
-                "activity": activity,
-            },
+            "args": Value::Object(args),
             "nonce": format!("lyra-{}", self.nonce),
         });
         let bytes = serde_json::to_vec(&payload).map_err(std::io::Error::other)?;
@@ -425,6 +525,10 @@ impl RpcConn {
     fn clear_activity(&mut self) -> std::io::Result<()> {
         let _ = self.send_raw_activity(None)?;
         Ok(())
+    }
+
+    fn is_alive(&self) -> bool {
+        self.socket.is_endpoint_alive()
     }
 
     fn send_snapshot(
@@ -525,7 +629,11 @@ fn build_activity_json(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let start = now_unix.saturating_sub(u64::from(snap.elapsed_secs));
+        let live_elapsed = snap
+            .elapsed_secs
+            .saturating_add(snap.captured_at.elapsed().as_secs() as u32)
+            .min(dur);
+        let start = now_unix.saturating_sub(u64::from(live_elapsed));
         let end = start.saturating_add(u64::from(dur));
         obj.insert(
             "timestamps".to_string(),
@@ -591,19 +699,98 @@ fn build_activity_json(
     Value::Object(obj)
 }
 
+fn publish_to_client(
+    conn: &mut Option<RpcConn>,
+    cfg: &DiscordRpcConfig,
+    snap: &ActivitySnapshot,
+    invalid_client_id: &mut bool,
+) {
+    if !cfg.enabled || *invalid_client_id {
+        return;
+    }
+    if conn
+        .as_ref()
+        .is_some_and(|c| c.client_id != cfg.client_id || !c.is_alive())
+    {
+        *conn = None;
+    }
+    if conn.is_none() {
+        if !IpcSocket::any_endpoint_exists() {
+            return;
+        }
+        match RpcConn::connect(&cfg.client_id) {
+            Ok(c) => {
+                *conn = Some(c);
+            }
+            Err(ConnectErr::InvalidClientId) => {
+                eprintln!(
+                    "[lyra-discord] Discord rejected Client ID '{}'. Check Settings -> Discord.",
+                    cfg.client_id
+                );
+                *invalid_client_id = true;
+                return;
+            }
+            Err(ConnectErr::NotRunning | ConnectErr::Io) => {
+                return;
+            }
+        }
+    }
+    if let Some(c) = conn.as_mut()
+        && c.send_snapshot(cfg, snap).is_err()
+    {
+        *conn = None;
+    }
+}
+
+fn clear_and_disconnect(conn: &mut Option<RpcConn>) {
+    if let Some(mut c) = conn.take() {
+        // Send clear frame (omitting `activity` for both official Discord & Vesktop/arRPC)
+        // and immediately close the IPC socket so stale paused presence can never linger.
+        let _ = c.clear_activity();
+    }
+}
+
 fn rpc_worker_loop(rx: mpsc::Receiver<RpcMsg>, mut cfg: DiscordRpcConfig) {
     let mut conn: Option<RpcConn> = None;
-    let mut last_failed_at: Option<Instant> = None;
+    let mut active_snap: Option<ActivitySnapshot> = None;
     let mut invalid_client_id = false;
 
-    while let Ok(mut msg) = rx.recv() {
+    loop {
+        // When idle/paused/disabled, block indefinitely (0 wakeups, 0% CPU).
+        // When a track is actively playing, auto-detect Discord/Vesktop launching or closing.
+        let mut msg = if cfg.enabled && !invalid_client_id && active_snap.is_some() {
+            let wait = if conn.is_some() {
+                CLIENT_LIVENESS_INTERVAL
+            } else {
+                CLIENT_PROBE_INTERVAL
+            };
+            match rx.recv_timeout(wait) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(c) = conn.as_ref() {
+                        if !c.is_alive() {
+                            conn = None;
+                        }
+                    } else if let Some(snap) = active_snap.as_ref() {
+                        publish_to_client(&mut conn, &cfg, snap, &mut invalid_client_id);
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => m,
+                Err(_) => break,
+            }
+        };
+
         // Coalesce burst updates so only the latest state hits Discord IPC.
         while let Ok(newer) = rx.try_recv() {
             if let RpcMsg::UpdateConfig(new_cfg) = &msg {
                 if new_cfg.client_id != cfg.client_id {
-                    conn = None;
+                    clear_and_disconnect(&mut conn);
                     invalid_client_id = false;
-                    last_failed_at = None;
                 }
                 cfg = new_cfg.clone();
             }
@@ -616,83 +803,45 @@ fn rpc_worker_loop(rx: mpsc::Receiver<RpcMsg>, mut cfg: DiscordRpcConfig) {
                 let turned_off = cfg.enabled && !new_cfg.enabled;
                 cfg = new_cfg;
                 if id_changed {
-                    conn = None;
+                    clear_and_disconnect(&mut conn);
                     invalid_client_id = false;
-                    last_failed_at = None;
                 }
                 if turned_off {
-                    if let Some(c) = conn.as_mut() {
-                        let _ = c.clear_activity();
-                    }
-                    conn = None;
+                    active_snap = None;
+                    clear_and_disconnect(&mut conn);
                 }
             }
             RpcMsg::ClearActivity => {
-                if let Some(c) = conn.as_mut()
-                    && c.clear_activity().is_err()
-                {
-                    conn = None;
-                }
+                active_snap = None;
+                clear_and_disconnect(&mut conn);
             }
             RpcMsg::SetActivity(snap) => {
                 if !cfg.enabled || invalid_client_id {
+                    active_snap = None;
+                    clear_and_disconnect(&mut conn);
                     continue;
                 }
                 if !snap.is_playing && !cfg.show_paused {
-                    if let Some(c) = conn.as_mut()
-                        && c.clear_activity().is_err()
-                    {
-                        conn = None;
-                    }
+                    active_snap = None;
+                    clear_and_disconnect(&mut conn);
                     continue;
                 }
-                if conn
-                    .as_ref()
-                    .is_some_and(|c| c.client_id != cfg.client_id)
-                {
-                    conn = None;
-                }
-                if conn.is_none() {
-                    if last_failed_at
-                        .is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN)
-                    {
-                        continue;
-                    }
-                    match RpcConn::connect(&cfg.client_id) {
-                        Ok(c) => {
-                            conn = Some(c);
-                            last_failed_at = None;
-                        }
-                        Err(ConnectErr::InvalidClientId) => {
-                            eprintln!(
-                                "[lyra-discord] Discord rejected Client ID '{}'. Check Settings -> Discord.",
-                                cfg.client_id
-                            );
-                            invalid_client_id = true;
-                            continue;
-                        }
-                        Err(ConnectErr::NotRunning | ConnectErr::Io) => {
-                            last_failed_at = Some(Instant::now());
-                            continue;
-                        }
-                    }
-                }
-                if let Some(c) = conn.as_mut()
-                    && c.send_snapshot(&cfg, &snap).is_err()
-                {
-                    conn = None;
-                    last_failed_at = Some(Instant::now());
-                }
+                active_snap = Some(snap.clone());
+                publish_to_client(&mut conn, &cfg, &snap, &mut invalid_client_id);
             }
         }
     }
+
+    clear_and_disconnect(&mut conn);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::{
-        ActivitySnapshot, DiscordRpcConfig, build_activity_json, encode_ipc_frame,
-        resolve_app_name, resolve_status_lines, sanitize_discord_field,
+        ActivitySnapshot, DiscordRpcBridge, DiscordRpcConfig, build_activity_json,
+        encode_ipc_frame, resolve_app_name, resolve_status_lines, sanitize_discord_field,
     };
     use crate::core::config::{AppConfig, DEFAULT_DISCORD_LOGO_URL};
     use crate::innertube::Track;
@@ -728,6 +877,7 @@ mod tests {
             is_playing: true,
             elapsed_secs: 11,
             duration_secs: Some(271),
+            captured_at: Instant::now(),
         };
         let payload = build_activity_json(&cfg, &snap, true);
         assert_eq!(payload["type"], 2);
@@ -754,6 +904,7 @@ mod tests {
             is_playing: true,
             elapsed_secs: 42,
             duration_secs: Some(271),
+            captured_at: Instant::now(),
         };
         let payload = build_activity_json(&cfg, &snap, true);
         assert_eq!(payload["name"], "Lyra");
@@ -776,5 +927,26 @@ mod tests {
         assert_eq!(&frame[0..4], &0u32.to_le_bytes());
         assert_eq!(&frame[4..8], &(payload.len() as u32).to_le_bytes());
         assert_eq!(&frame[8..], payload);
+    }
+
+    #[test]
+    fn disabled_and_paused_bridge_stays_lazy_until_playing() {
+        let mut cfg = DiscordRpcConfig::from_app_config(&AppConfig::default());
+        assert!(!cfg.show_paused, "Discord RPC must be off while paused by default");
+
+        // Enabled at startup, but idle / paused -> still no worker thread spawned.
+        let mut bridge = DiscordRpcBridge::new(cfg.clone());
+        assert!(bridge.tx.is_none());
+        bridge.sync(Some(&sample_track()), false, 5, Some(200));
+        assert!(bridge.tx.is_none());
+
+        // Actively playing -> spawns worker lazily.
+        bridge.sync(Some(&sample_track()), true, 5, Some(200));
+        assert!(bridge.tx.is_some());
+
+        // Disabling drops worker cleanly.
+        cfg.enabled = false;
+        bridge.update_config(cfg);
+        assert!(bridge.tx.is_none());
     }
 }

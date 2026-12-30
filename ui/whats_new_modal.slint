@@ -1,0 +1,294 @@
+import { Theme } from "theme.slint";
+import { CloseIcon, CatPawIcon, DownloadIcon, ExternalArrowIcon, RefreshIcon } from "icons.slint";
+import { CatHeadphoneLogo } from "cat_art.slint";
+import { IconButton, PillButton } from "components.slint";
+
+/// Centered "What's New" / "Update Available" release notes modal.
+/// Mounted ONLY when `whats-new-open` is true -> 0 bytes widget RAM while closed.
+export component WhatsNewModal inherits Rectangle {
+    in property <string> version-label: "0.1.0";
+    in property <string> current-version: "0.1.0";
+    in property <bool> is-update-available: false;
+    in property <bool> is-updating: false;
+    in property <float> download-progress: 0.0;
+    in property <string> status-note: "";
+    in property <[string]> notes: [];
+
+    callback close-modal();
+    callback install-update();
+    callback check-updates();
+    callback open-release-page();
+
+    width: 100%;
+    height: 100%;
+    background: #0d090bb8;
+
+    TouchArea {
+        clicked => {
+            if (!root.is-updating) {
+                root.close-modal();
+            }
+        }
+    }
+
+    dialog := Rectangle {
+        width: min(parent.width - 56px, 560px);
+        height: min(parent.height - 64px, max(320px, content-col.preferred-height));
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        background: Theme.dark-mode ? #1c1822fa : #fcf6effa;
+        border-width: 1px;
+        border-color: Theme.border-control;
+        clip: true;
+
+        TouchArea {}
+
+        content-col := VerticalLayout {
+            padding: 22px;
+            spacing: 16px;
+
+            // Header with IXO Kuro mascot & version badge
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    horizontal-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: center;
+                        CatHeadphoneLogo { size: 48px; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+
+                        Text {
+                            text: root.is-update-available
+                                ? ("Lyra " + root.version-label + " is ready")
+                                : ("What's New in Lyra " + root.version-label);
+                            font-size: 18px;
+                            font-weight: 800;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: root.is-update-available
+                                ? ("Current version: " + root.current-version + "  •  Silent in-place update")
+                                : "Built by IXO Project  •  Ultra-lightweight Rust + Slint";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                if !root.is-updating : VerticalLayout {
+                    alignment: start;
+                    IconButton {
+                        label: "Close What's New";
+                        size: 30px;
+                        bordered: true;
+                        clicked => { root.close-modal(); }
+                        CloseIcon { tint: Theme.text-primary; icon-size: 13px; }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // Highlights list
+            VerticalLayout {
+                spacing: 10px;
+
+                for line in root.notes : HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 3px;
+                        CatPawIcon {
+                            tint: Theme.accent;
+                            icon-size: 12px;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: line;
+                        font-size: 13px;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Live silent download/install progress bar
+            if root.is-updating : VerticalLayout {
+                spacing: 6px;
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.bg-canvas;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * clamp(root.download-progress, 0.04, 1.0);
+                        height: 100%;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+
+                Text {
+                    text: root.status-note != ""
+                        ? root.status-note
+                        : ("Downloading update... " + Math.round(root.download-progress * 100) + "%");
+                    font-size: 12px;
+                    color: Theme.accent;
+                }
+            }
+
+            if !root.is-updating && root.status-note != "" : Text {
+                text: root.status-note;
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            // Action buttons
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 10px;
+                padding-top: 4px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if root.is-update-available : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-pill;
+                        background: rel-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border-control;
+
+                        rel-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-release-page(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                ExternalArrowIcon { tint: Theme.text-primary; icon-size: 13px; }
+                            }
+                            Text {
+                                text: "GitHub Release";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if !root.is-update-available : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-pill;
+                        background: chk-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border-control;
+
+                        chk-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.check-updates(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                RefreshIcon { tint: Theme.text-primary; icon-size: 13px; }
+                            }
+                            Text {
+                                text: "Check for updates";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if root.is-update-available && !root.is-updating : PillButton {
+                        text: "Later";
+                        clicked => { root.close-modal(); }
+                    }
+
+                    if root.is-update-available : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-pill;
+                        background: upd-ta.has-hover ? Theme.accent-warm : Theme.play-circle-bg;
+                        opacity: root.is-updating ? 0.65 : 1.0;
+
+                        upd-ta := TouchArea {
+                            enabled: !root.is-updating;
+                            mouse-cursor: pointer;
+                            clicked => { root.install-update(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 18px;
+                            spacing: 7px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                DownloadIcon { tint: Theme.play-circle-fg; icon-size: 13px; }
+                            }
+                            Text {
+                                text: root.is-updating ? "Updating..." : "Update now";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.play-circle-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if !root.is-update-available : PillButton {
+                        text: "Got it";
+                        primary: true;
+                        clicked => { root.close-modal(); }
+                    }
+                }
+            }
+        }
+    }
+}

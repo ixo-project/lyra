@@ -17,7 +17,7 @@ use crate::core::config::AppConfig;
 
 /// Tokio worker & blocking thread limits to keep stack and allocator arena overhead minimal.
 const TOKIO_WORKER_THREADS: usize = 2;
-const TOKIO_MAX_BLOCKING_THREADS: usize = 2;
+const TOKIO_MAX_BLOCKING_THREADS: usize = 1;
 
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
@@ -31,9 +31,13 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     core::mem::configure_allocator();
+    let Some(instance_guard) = integrations::single_instance::SingleInstanceGuard::acquire_or_notify()
+    else {
+        return Ok(());
+    };
     let runtime = build_runtime()?;
     let config = AppConfig::load();
-    if let Err(err) = ui::run(runtime.handle(), config) {
+    if let Err(err) = ui::run(runtime.handle(), config, instance_guard) {
         if let Some(dir) = auth::config_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("startup_error.log"), format!("{err}\n"));

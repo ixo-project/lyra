@@ -1263,7 +1263,7 @@ export component TransferView inherits VerticalLayout {
                     Rectangle { height: 1px; background: Theme.border-subtle; }
 
                     // Bottom Commit Bar
-                    HorizontalLayout {
+                    if root.transfer-status != "done" : HorizontalLayout {
                         padding-top: 6px;
                         spacing: 10px;
                         alignment: space-between;
@@ -1306,12 +1306,59 @@ export component TransferView inherits VerticalLayout {
                                             ? "Add " + root.transfer-included-count + " to Liked Music"
                                             : "Create playlist (" + root.transfer-included-count + " songs)"));
                                 primary: true;
-                                enabled: root.transfer-status != "committing"
+                                enabled: root.transfer-status == "ready"
                                     && root.transfer-included-count > 0
                                     && (root.transfer-destination == "queue" || root.is-authenticated);
                                 clicked => {
                                     root.commit-playlist-transfer(root.transfer-playlist-name, root.transfer-destination);
                                 }
+                            }
+                        }
+                    }
+
+                    if root.transfer-status == "done" : HorizontalLayout {
+                        padding-top: 6px;
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                CheckIcon { tint: Theme.accent; icon-size: 14px; }
+                            }
+                            Text {
+                                text: root.transfer-message != ""
+                                    ? root.transfer-message
+                                    : "Import completed.";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            PillButton {
+                                text: root.transfer-destination == "queue"
+                                    ? "Loaded in Queue"
+                                    : (root.transfer-destination == "liked"
+                                        ? "Added to Liked Music"
+                                        : "Playlist created");
+                                enabled: false;
+                            }
+
+                            if root.created-playlist-id != "" : PillButton {
+                                text: "Open & Play Playlist";
+                                primary: true;
+                                clicked => { root.open-created-playlist(root.created-playlist-id); }
                             }
                         }
                     }

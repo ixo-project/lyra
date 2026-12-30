@@ -1,0 +1,169 @@
+import { Theme } from "theme.slint";
+
+/// Clean full-width skeleton placeholder block (unmounted once data loads -> 0% CPU, 0 RAM).
+component SkeletonBlock inherits Rectangle {
+    in property <length> r: Theme.radius-sm;
+    in property <bool> bright: false;
+    border-radius: root.r;
+    background: root.bright ? Theme.skeleton-hi : Theme.skeleton-base;
+}
+
+component SkeletonTrackRow inherits Rectangle {
+    height: 58px;
+    border-radius: Theme.radius-md;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            SkeletonBlock { width: 46px; height: 46px; bright: true; }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 7px;
+
+            HorizontalLayout {
+                alignment: start;
+                SkeletonBlock { width: 65%; height: 11px; r: 5px; bright: true; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                SkeletonBlock { width: 42%; height: 9px; r: 4px; }
+            }
+        }
+    }
+}
+
+component SkeletonShelfCard inherits VerticalLayout {
+    horizontal-stretch: 1;
+    min-width: 120px;
+    padding: 4px;
+    spacing: 8px;
+
+    SkeletonBlock { width: 100%; height: 148px; r: Theme.radius-md; bright: true; }
+    VerticalLayout {
+        spacing: 5px;
+        SkeletonBlock { width: 78%; height: 11px; r: 5px; bright: true; }
+        SkeletonBlock { width: 52%; height: 9px; r: 4px; }
+    }
+}
+
+/// Home page skeleton matching the full-width Card Shelf + 3x4 Quick Picks layout.
+export component HomeSkeleton inherits VerticalLayout {
+    spacing: 26px;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 12px;
+        SkeletonBlock { width: 148px; height: 16px; r: 6px; bright: true; }
+
+        HorizontalLayout {
+            spacing: 14px;
+            for _c in [0, 1, 2, 3, 4, 5] : SkeletonShelfCard {}
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        SkeletonBlock { width: 136px; height: 16px; r: 6px; bright: true; }
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            for _col in [0, 1, 2] : VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                for _row in [0, 1, 2, 3] : SkeletonTrackRow {}
+            }
+        }
+    }
+}
+
+/// Search page Bento skeleton: Top Result hero (left) + Top Songs (right) + Cards shelf below.
+export component SearchSkeleton inherits VerticalLayout {
+    spacing: 22px;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 20px;
+
+        Rectangle {
+            horizontal-stretch: 2;
+            min-width: 240px;
+            height: 240px;
+            border-radius: Theme.radius-lg;
+            background: Theme.skeleton-base;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                alignment: start;
+
+                SkeletonBlock { width: 92px; height: 92px; r: Theme.radius-md; bright: true; }
+                SkeletonBlock { width: 68%; height: 18px; r: 6px; bright: true; }
+                SkeletonBlock { width: 44%; height: 11px; r: 5px; }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 3;
+            spacing: 4px;
+            for _r in [0, 1, 2, 3] : SkeletonTrackRow {}
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        SkeletonBlock { width: 164px; height: 15px; r: 6px; bright: true; }
+        HorizontalLayout {
+            spacing: 14px;
+            for _c in [0, 1, 2, 3, 4, 5] : SkeletonShelfCard {}
+        }
+    }
+}
+
+/// Library page skeleton (3x4 Liked songs + Playlists shelf).
+export component LibrarySkeleton inherits VerticalLayout {
+    spacing: 24px;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 12px;
+        SkeletonBlock { width: 140px; height: 16px; r: 6px; bright: true; }
+        HorizontalLayout {
+            spacing: 14px;
+            for _col in [0, 1, 2] : VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                for _row in [0, 1, 2, 3] : SkeletonTrackRow {}
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        SkeletonBlock { width: 132px; height: 16px; r: 6px; bright: true; }
+        HorizontalLayout {
+            spacing: 14px;
+            for _c in [0, 1, 2, 3, 4, 5] : SkeletonShelfCard {}
+        }
+    }
+}
+
+/// Explore page skeleton (square album/chart card grid).
+export component ExploreSkeleton inherits VerticalLayout {
+    spacing: 14px;
+    alignment: start;
+
+    SkeletonBlock { width: 180px; height: 15px; r: 6px; bright: true; }
+    HorizontalLayout {
+        spacing: 14px;
+        for _c in [0, 1, 2, 3, 4, 5] : SkeletonShelfCard {}
+    }
+}

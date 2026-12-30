@@ -1,0 +1,620 @@
+import { Theme } from "theme.slint";
+import {
+    SearchIcon, HistoryClockIcon, MusicNoteIcon, CatPawIcon, SkipNextIcon, QueueIcon,
+    HeartIcon, ThumbsDownIcon, HideIcon, PinIcon, DownloadIcon, TrashIcon, PlusIcon,
+    PlayIcon, ShuffleIcon, ExternalArrowIcon, ChevronRightIcon
+} from "icons.slint";
+import {
+    PlaylistNavItem, SearchSuggestionQueryItem, SearchSuggestionEntityItem, PillButton
+} from "components.slint";
+
+component ContextMenuRow inherits Rectangle {
+    in property <string> label: "";
+    in property <color> text-color: Theme.text-primary;
+    in property <bool> active-bg: false;
+    in property <bool> show-chevron: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-sm;
+    background: (ta.has-hover || root.active-bg) ? Theme.bg-hover : transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.text-color;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.show-chevron : VerticalLayout {
+            alignment: center;
+            ChevronRightIcon { tint: Theme.text-muted; icon-size: 13px; }
+        }
+    }
+}
+
+component ContextMenuDivider inherits Rectangle {
+    height: 5px;
+    Rectangle {
+        y: 2px;
+        x: 8px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+}
+
+export component SearchSuggestionsPopup inherits Rectangle {
+    in property <string> nav-layout: "sidebar";
+    in property <bool> sidebar-collapsed: false;
+    in property <[SearchSuggestionQueryItem]> suggestion-queries: [];
+    in property <[SearchSuggestionEntityItem]> suggestion-entities: [];
+
+    callback close-suggestions();
+    callback select-suggestion-query(string);
+    callback select-suggestion-item(string, bool);
+
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close-suggestions(); }
+    }
+
+    Rectangle {
+        x: root.nav-layout == "topbar"
+            ? 460px
+            : ((root.nav-layout == "rail" || root.sidebar-collapsed) ? 206px : 370px);
+        y: 4px;
+        width: 440px;
+        height: min(sug-col.preferred-height, parent.height - 96px);
+        border-radius: Theme.radius-lg;
+        background: Theme.dark-mode ? #1d1924f5 : #fffbf5f7;
+        border-width: 1px;
+        border-color: Theme.border-control;
+        clip: true;
+
+        TouchArea {}
+
+        sug-col := VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+
+            for q in root.suggestion-queries : Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: sq-ta.has-hover ? Theme.bg-hover : transparent;
+
+                sq-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-suggestion-query(q.query); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        if q.is-history : HistoryClockIcon { tint: Theme.text-muted; icon-size: 15px; }
+                        if !q.is-history : SearchIcon { tint: Theme.text-muted; icon-size: 15px; }
+                    }
+
+                    Text {
+                        text: q.query;
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+
+            if root.suggestion-queries.length > 0 && root.suggestion-entities.length > 0 : ContextMenuDivider {}
+
+            for item in root.suggestion-entities : Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-sm;
+                background: se-ta.has-hover ? Theme.bg-hover : transparent;
+
+                se-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-suggestion-item(item.id, item.is-track); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 10px;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: item.is-track ? 8px : 20px;
+                            background: Theme.bg-elevated;
+                            clip: true;
+
+                            if item.has-cover : Image {
+                                width: 100%;
+                                height: 100%;
+                                source: item.cover;
+                                image-fit: cover;
+                            }
+                            if !item.has-cover : HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    MusicNoteIcon { tint: Theme.accent; icon-size: 16px; }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: item.title;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: item.subtitle;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TrackContextMenu inherits Rectangle {
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <bool> is-authenticated: false;
+    in property <bool> liked: false;
+    in property <bool> disliked: false;
+    in property <string> artist: "";
+    in property <bool> downloaded: false;
+    in property <bool> can-remove-from-playlist: false;
+    in-out property <bool> playlists-expanded: false;
+    in-out property <bool> creating-playlist: false;
+    in-out property <string> new-playlist-title: "";
+    in property <[PlaylistNavItem]> playlists: [];
+
+    callback close-menu();
+    callback open-account-settings();
+    callback toggle-like();
+    callback toggle-dislike();
+    callback hide-song();
+    callback hide-artist();
+    callback add-to-playlist(string);
+    callback create-playlist-and-add(string);
+    callback remove-from-playlist();
+    callback copy-link();
+    callback toggle-download();
+    callback play-next();
+    callback add-to-queue();
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.close-menu();
+            }
+        }
+    }
+
+    Rectangle {
+        property <length> popup-w: 254px;
+        property <length> popup-h: min(menu-col.preferred-height, parent.height - 24px);
+        x: clamp(
+            (root.anchor-x + self.popup-w > parent.width - 12px)
+                ? (root.anchor-x - self.popup-w)
+                : root.anchor-x,
+            12px,
+            max(12px, parent.width - self.popup-w - 12px)
+        );
+        y: clamp(
+            (root.anchor-y + self.popup-h > parent.height - 12px)
+                ? (root.anchor-y - self.popup-h)
+                : root.anchor-y,
+            12px,
+            max(12px, parent.height - self.popup-h - 12px)
+        );
+        width: self.popup-w;
+        height: self.popup-h;
+        border-radius: Theme.radius-md;
+        background: Theme.dark-mode ? #201b24fa : #fffbf5fa;
+        border-width: 1px;
+        border-color: Theme.border-control;
+        clip: true;
+
+        TouchArea {}
+
+        menu-col := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            ContextMenuRow {
+                label: root.liked ? "Unlike song" : "Like song";
+                text-color: root.liked ? Theme.accent : Theme.text-primary;
+                clicked => { root.toggle-like(); }
+                HeartIcon {
+                    tint: root.liked ? Theme.accent : Theme.text-primary;
+                    filled: root.liked;
+                    icon-size: 14px;
+                }
+            }
+
+            ContextMenuRow {
+                label: root.disliked ? "Remove dislike" : "Dislike song";
+                text-color: root.disliked ? Theme.accent : Theme.text-primary;
+                clicked => { root.toggle-dislike(); }
+                ThumbsDownIcon {
+                    tint: root.disliked ? Theme.accent : Theme.text-primary;
+                    filled: root.disliked;
+                    icon-size: 14px;
+                }
+            }
+
+            ContextMenuRow {
+                label: "Hide song";
+                clicked => { root.hide-song(); }
+                HideIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            if root.artist != "" : ContextMenuRow {
+                label: "Hide artist";
+                clicked => { root.hide-artist(); }
+                HideIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Add to playlist";
+                active-bg: root.playlists-expanded;
+                show-chevron: true;
+                clicked => {
+                    root.playlists-expanded = !root.playlists-expanded;
+                    if (!root.playlists-expanded) {
+                        root.creating-playlist = false;
+                    }
+                }
+                PlusIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            if root.playlists-expanded : Rectangle {
+                border-radius: Theme.radius-sm;
+                background: Theme.dark-mode ? #141018cc : #f3e9decc;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 5px;
+                    spacing: 3px;
+
+                    if !root.is-authenticated : ContextMenuRow {
+                        label: "Sign in to manage playlists...";
+                        text-color: Theme.accent;
+                        clicked => {
+                            root.close-menu();
+                            root.open-account-settings();
+                        }
+                    }
+
+                    if root.is-authenticated && !root.creating-playlist : ContextMenuRow {
+                        label: "New playlist...";
+                        text-color: Theme.accent;
+                        clicked => {
+                            root.new-playlist-title = "";
+                            root.creating-playlist = true;
+                        }
+                        PlusIcon { tint: Theme.accent; icon-size: 13px; }
+                    }
+
+                    if root.is-authenticated && root.creating-playlist : VerticalLayout {
+                        spacing: 5px;
+                        padding: 4px;
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: 6px;
+                            background: Theme.bg-canvas;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    clip: true;
+                                    if root.new-playlist-title == "" : Text {
+                                        x: 0px; y: 0px; width: 100%; height: 100%;
+                                        text: "Playlist name...";
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    TextInput {
+                                        x: 0px; y: 0px; width: 100%; height: 100%;
+                                        text <=> root.new-playlist-title;
+                                        font-size: 12px;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        accepted => {
+                                            if (self.text != "") {
+                                                root.create-playlist-and-add(self.text);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            PillButton {
+                                text: "Cancel";
+                                clicked => { root.creating-playlist = false; }
+                            }
+                            PillButton {
+                                text: "Create";
+                                primary: true;
+                                enabled: root.new-playlist-title != "";
+                                clicked => { root.create-playlist-and-add(root.new-playlist-title); }
+                            }
+                        }
+                    }
+
+                    if root.is-authenticated : VerticalLayout {
+                        spacing: 2px;
+                        for pl in root.playlists : Rectangle {
+                            height: 30px;
+                            border-radius: 6px;
+                            background: mpl-ta.has-hover ? Theme.bg-hover : transparent;
+                            mpl-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.add-to-playlist(pl.id); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        border-radius: 4px;
+                                        background: Theme.bg-elevated;
+                                        clip: true;
+                                        if pl.has-cover : Image {
+                                            width: 100%; height: 100%;
+                                            source: pl.cover;
+                                            image-fit: cover;
+                                        }
+                                        if !pl.has-cover : HorizontalLayout {
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                MusicNoteIcon { tint: Theme.accent; icon-size: 10px; }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: pl.title;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.can-remove-from-playlist : ContextMenuRow {
+                label: "Remove from playlist";
+                text-color: Theme.accent;
+                clicked => { root.remove-from-playlist(); }
+                TrashIcon { tint: Theme.accent; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Copy link";
+                clicked => { root.copy-link(); }
+                ExternalArrowIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: root.downloaded ? "Remove download" : "Download";
+                clicked => { root.toggle-download(); }
+                if root.downloaded : TrashIcon { tint: Theme.accent; icon-size: 14px; }
+                if !root.downloaded : DownloadIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuDivider {}
+
+            ContextMenuRow {
+                label: "Play next";
+                clicked => { root.play-next(); }
+                SkipNextIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Add to queue";
+                clicked => { root.add-to-queue(); }
+                QueueIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+        }
+    }
+}
+
+export component PlaylistContextMenu inherits Rectangle {
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <bool> pinned: false;
+    in property <bool> hidden: false;
+    in property <bool> can-delete: false;
+
+    callback close-menu();
+    callback play();
+    callback shuffle();
+    callback play-next();
+    callback add-to-queue();
+    callback open-page();
+    callback toggle-pin();
+    callback toggle-hide();
+    callback change-photo();
+    callback copy-link();
+    callback delete-playlist();
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.close-menu();
+            }
+        }
+    }
+
+    Rectangle {
+        property <length> popup-w: 214px;
+        property <length> popup-h: min(pmenu-col.preferred-height, parent.height - 24px);
+        x: clamp(
+            (root.anchor-x + self.popup-w > parent.width - 12px)
+                ? (root.anchor-x - self.popup-w)
+                : root.anchor-x,
+            12px,
+            max(12px, parent.width - self.popup-w - 12px)
+        );
+        y: clamp(
+            (root.anchor-y + self.popup-h > parent.height - 12px)
+                ? (root.anchor-y - self.popup-h)
+                : root.anchor-y,
+            12px,
+            max(12px, parent.height - self.popup-h - 12px)
+        );
+        width: self.popup-w;
+        height: self.popup-h;
+        border-radius: Theme.radius-md;
+        background: Theme.dark-mode ? #201b24fa : #fffbf5fa;
+        border-width: 1px;
+        border-color: Theme.border-control;
+        clip: true;
+
+        TouchArea {}
+
+        pmenu-col := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            ContextMenuRow {
+                label: "Play";
+                clicked => { root.play(); }
+                PlayIcon { tint: Theme.text-primary; icon-size: 13px; }
+            }
+
+            ContextMenuRow {
+                label: "Shuffle play";
+                clicked => { root.shuffle(); }
+                ShuffleIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Play next";
+                clicked => { root.play-next(); }
+                SkipNextIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Add to queue";
+                clicked => { root.add-to-queue(); }
+                QueueIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Open";
+                clicked => { root.open-page(); }
+                ExternalArrowIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: root.pinned ? "Unpin playlist" : "Pin playlist";
+                text-color: root.pinned ? Theme.accent : Theme.text-primary;
+                clicked => { root.toggle-pin(); }
+                PinIcon { tint: root.pinned ? Theme.accent : Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: root.hidden ? "Show in sidebar" : "Hide from sidebar";
+                clicked => { root.toggle-hide(); }
+                HideIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            ContextMenuRow {
+                label: "Change photo";
+                clicked => { root.change-photo(); }
+                CatPawIcon { tint: Theme.accent; icon-size: 13px; }
+            }
+
+            ContextMenuDivider {}
+
+            ContextMenuRow {
+                label: "Copy link";
+                clicked => { root.copy-link(); }
+                ExternalArrowIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            if root.can-delete : ContextMenuRow {
+                label: "Delete playlist";
+                text-color: Theme.accent;
+                clicked => { root.delete-playlist(); }
+                TrashIcon { tint: Theme.accent; icon-size: 14px; }
+            }
+        }
+    }
+}

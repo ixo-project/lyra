@@ -78,15 +78,25 @@ export component SettingsModal inherits Rectangle {
     in-out property <string> transfer-input: "";
     in property <bool> preview-placeholders: false;
     in property <bool> sidebar-collapsed: false;
+    in property <string> nav-layout: "sidebar";
     in property <bool> autoplay-enabled: true;
     in property <bool> prefer-hls: false;
     in property <bool> lyrics-autoscroll: true;
     in property <bool> lyrics-show-instrumental: true;
     in property <bool> close-to-tray: true;
+    in property <string> app-version: "0.1.0";
+    in property <bool> auto-check-updates: true;
+    in property <string> update-channel: "stable";
+    in property <bool> update-checking: false;
+    in property <bool> update-available: false;
+    in property <string> update-latest-version: "";
+    in property <string> update-status-note: "";
+    in property <bool> update-installing: false;
+    in property <float> update-download-progress: 0.0;
 
     // Discord Rich Presence properties
     in property <bool> discord-rpc-enabled: true;
-    in property <bool> discord-show-paused: true;
+    in property <bool> discord-show-paused: false;
     in property <bool> discord-hide-details: false;
     in property <bool> discord-show-logo: true;
     in-out property <string> discord-logo-url: "";
@@ -113,6 +123,9 @@ export component SettingsModal inherits Rectangle {
     callback toggle-dark-mode();
     callback toggle-glass-mode();
     callback toggle-sidebar();
+    callback set-nav-layout(string);
+    callback toggle-dynamic-color();
+    callback toggle-cat-icons();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
@@ -142,6 +155,12 @@ export component SettingsModal inherits Rectangle {
     callback save-discord-client-id(string);
     callback reset-discord-settings();
     callback toggle-preview-placeholders();
+    callback toggle-auto-check-updates();
+    callback set-update-channel(string);
+    callback check-for-updates();
+    callback install-update();
+    callback open-whats-new();
+    callback open-releases-page();
 
     property <string> active-tab-title: root.active-tab == "playback"
         ? "Playback"
@@ -583,20 +602,20 @@ export component SettingsModal inherits Rectangle {
 
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #1a1518; border-width: 1px; border-color: #3d3037; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #ffb09c; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f5cba7; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #131015; border-width: 1px; border-color: #352c3a; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f4a796; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #fad0c0; }
                                     }
                                     Text {
-                                        text: "Espresso Mocha (Dark)";
+                                        text: "Sumi Night (Dark)";
                                         font-size: 14px;
                                         font-weight: 700;
-                                        color: #fdf6f0;
+                                        color: #f8f1ea;
                                     }
                                     Text {
-                                        text: Theme.dark-mode ? "Active theme (WCAG AA contrast)" : "Click to switch to Dark Espresso Mocha";
+                                        text: Theme.dark-mode ? "Active Japanese midnight kissaten theme" : "Click to switch to Sumi Night";
                                         font-size: 12px;
-                                        color: #ccb8b0;
+                                        color: #c6b5b4;
                                         wrap: word-wrap;
                                     }
                                 }
@@ -624,50 +643,190 @@ export component SettingsModal inherits Rectangle {
 
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #efe1d6; border-width: 1px; border-color: #dfd0c5; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #9e301e; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #b85d38; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #eee2d5; border-width: 1px; border-color: #dcd0c3; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #a83526; }
+                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #c24b3a; }
                                     }
                                     Text {
-                                        text: "Oat-Milk Latte (Light)";
+                                        text: "Washi Cream (Light)";
                                         font-size: 14px;
                                         font-weight: 700;
-                                        color: #2b1e1a;
+                                        color: #231a18;
                                     }
                                     Text {
-                                        text: !Theme.dark-mode ? "Active theme (WCAG AA contrast)" : "Click to switch to Light Oat-Milk Latte";
+                                        text: !Theme.dark-mode ? "Active warm Japanese paper light theme" : "Click to switch to Washi Cream";
                                         font-size: 12px;
-                                        color: #5c443e;
+                                        color: #5a4540;
                                         wrap: word-wrap;
                                     }
                                 }
                             }
                         }
 
-                        if root.active-tab == "appearance" : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-elevated;
-                            border-width: 1px;
-                            border-color: Theme.border-glass;
+                        if root.active-tab == "appearance" : VerticalLayout {
+                            spacing: 14px;
 
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 14px;
+                            // Navigation Bar Layout Customizer (3 modes, 0 extra RAM)
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Frosted Glass Transparency";
-                                    description: "Translucent window backdrop blurred natively by your desktop compositor at 0 MB extra RAM.";
-                                    checked: Theme.glass-mode;
-                                    toggled => { root.toggle-glass-mode(); }
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Navigation Bar Layout";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: "Choose how Lyra frames its navigation bar. Only the active layout is mounted in memory.";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+
+                                        // Mode 1: Full Left Sidebar
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.nav-layout == "sidebar" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.nav-layout == "sidebar" ? 2px : 1px;
+                                            border-color: root.nav-layout == "sidebar" ? Theme.accent : Theme.border-subtle;
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-nav-layout("sidebar"); }
+                                            }
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Left Sidebar";
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    color: root.nav-layout == "sidebar" ? Theme.accent : Theme.text-primary;
+                                                }
+                                                Text {
+                                                    text: "Full navigation + pinned playlists on the left.";
+                                                    font-size: 11px;
+                                                    color: Theme.text-muted;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        // Mode 2: Compact Left Rail
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.nav-layout == "rail" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.nav-layout == "rail" ? 2px : 1px;
+                                            border-color: root.nav-layout == "rail" ? Theme.accent : Theme.border-subtle;
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-nav-layout("rail"); }
+                                            }
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Slim Rail";
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    color: root.nav-layout == "rail" ? Theme.accent : Theme.text-primary;
+                                                }
+                                                Text {
+                                                    text: "Icon-only left rail for wider shelves.";
+                                                    font-size: 11px;
+                                                    color: Theme.text-muted;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        // Mode 3: Top Bar Horizontal
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.nav-layout == "topbar" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.nav-layout == "topbar" ? 2px : 1px;
+                                            border-color: root.nav-layout == "topbar" ? Theme.accent : Theme.border-subtle;
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-nav-layout("topbar"); }
+                                            }
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Top Bar";
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    color: root.nav-layout == "topbar" ? Theme.accent : Theme.text-primary;
+                                                }
+                                                Text {
+                                                    text: "No sidebar at all — full-width stage.";
+                                                    font-size: 11px;
+                                                    color: Theme.text-muted;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
+                            }
 
-                                ModalDivider {}
+                            // Style & Visual Toggles
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Compact Sidebar";
-                                    description: "Collapse the left navigation rail to icon-only mode to maximize shelf space.";
-                                    checked: root.sidebar-collapsed;
-                                    toggled => { root.toggle-sidebar(); }
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+
+                                    SettingSwitchRow {
+                                        title: "Dynamic Cover Color";
+                                        description: "Smoothly adapt the window tint and accents to the playing track's album cover (WCAG AA contrast-safe).";
+                                        checked: Theme.dynamic-color;
+                                        toggled => { root.toggle-dynamic-color(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Cat-Themed Player Icons";
+                                        description: "Use sculpted cat-head Play/Pause and paw Prev/Next vector buttons (0 KB extra RAM).";
+                                        checked: Theme.cat-icons;
+                                        toggled => { root.toggle-cat-icons(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Frosted Glass Transparency";
+                                        description: "Translucent shoji window backdrop blurred natively by your desktop compositor at 0 MB extra RAM.";
+                                        checked: Theme.glass-mode;
+                                        toggled => { root.toggle-glass-mode(); }
+                                    }
                                 }
                             }
                         }
@@ -849,38 +1008,172 @@ export component SettingsModal inherits Rectangle {
                             }
                         }
 
-                        if root.active-tab == "about" : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-elevated;
-                            border-width: 1px;
-                            border-color: Theme.border-glass;
+                        if root.active-tab == "about" : VerticalLayout {
+                            spacing: 14px;
 
-                            HorizontalLayout {
-                                padding: 18px;
-                                spacing: 16px;
-                                alignment: start;
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                VerticalLayout {
-                                    alignment: center;
-                                    CatHeadphoneLogo { size: 52px; }
-                                }
+                                HorizontalLayout {
+                                    padding: 18px;
+                                    spacing: 16px;
+                                    alignment: start;
 
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-                                    alignment: center;
-
-                                    Text {
-                                        text: "Lyra 0.1.0";
-                                        font-size: 16px;
-                                        font-weight: 700;
-                                        color: Theme.text-primary;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CatHeadphoneLogo { size: 52px; }
                                     }
-                                    Text {
-                                        text: "Ultra-lightweight cross-platform YouTube Music desktop client built with Rust, Slint software renderer, bounded ring-buffer streaming, and zero Electron bloat.";
-                                        font-size: 12px;
-                                        color: Theme.text-muted;
-                                        wrap: word-wrap;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "Lyra " + root.app-version;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: "Ultra-lightweight cross-platform YouTube Music desktop client by IXO Project — built with Rust, Slint software renderer, bounded ring-buffer streaming, and zero Electron bloat.";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Updates & What's New card
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+
+                                            Text {
+                                                text: root.update-available
+                                                    ? ("Update available: Lyra " + root.update-latest-version)
+                                                    : "Software Updates";
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: root.update-available ? Theme.accent : Theme.text-primary;
+                                            }
+                                            Text {
+                                                text: root.update-status-note != ""
+                                                    ? root.update-status-note
+                                                    : "Windows updates install silently in the background with no setup wizard.";
+                                                font-size: 12px;
+                                                color: Theme.text-muted;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: end;
+
+                                            PillButton {
+                                                text: "What's New";
+                                                clicked => { root.open-whats-new(); }
+                                            }
+
+                                            if root.update-available : PillButton {
+                                                text: root.update-installing ? "Updating..." : "Update Now";
+                                                primary: true;
+                                                enabled: !root.update-installing;
+                                                clicked => { root.install-update(); }
+                                            }
+
+                                            if !root.update-available : PillButton {
+                                                text: root.update-checking ? "Checking..." : "Check Updates";
+                                                primary: true;
+                                                enabled: !root.update-checking;
+                                                clicked => { root.check-for-updates(); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.update-installing : Rectangle {
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.bg-canvas;
+                                        clip: true;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width * clamp(root.update-download-progress, 0.04, 1.0);
+                                            height: 100%;
+                                            border-radius: 3px;
+                                            background: Theme.accent;
+                                        }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Automatically check for updates on startup";
+                                        description: "Checks GitHub Releases quietly in the background once per launch.";
+                                        checked: root.auto-check-updates;
+                                        toggled => { root.toggle-auto-check-updates(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Update channel";
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
+                                            }
+                                            Text {
+                                                text: "Stable tracks official releases; Dev includes pre-release builds.";
+                                                font-size: 12px;
+                                                color: Theme.text-muted;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            PillButton {
+                                                text: "Stable";
+                                                primary: root.update-channel == "stable";
+                                                clicked => { root.set-update-channel("stable"); }
+                                            }
+                                            PillButton {
+                                                text: "Dev";
+                                                primary: root.update-channel == "dev";
+                                                clicked => { root.set-update-channel("dev"); }
+                                            }
+                                            PillButton {
+                                                text: "Releases";
+                                                clicked => { root.open-releases-page(); }
+                                            }
+                                        }
                                     }
                                 }
                             }

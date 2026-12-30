@@ -18,7 +18,7 @@ mkdir -p \
 install -Dm755 "${REPO_ROOT}/target/release/lyra" "${STAGE}/usr/bin/lyra"
 install -Dm755 "${REPO_ROOT}/target/release/lyra-login" "${STAGE}/usr/bin/lyra-login"
 install -Dm644 "${SCRIPT_DIR}/lyra.desktop" "${STAGE}/usr/share/applications/lyra.desktop"
-install -Dm644 "${REPO_ROOT}/ui/assets/cat_mascot.png" "${STAGE}/usr/share/icons/hicolor/256x256/apps/lyra.png"
+install -Dm644 "${REPO_ROOT}/packaging/icons/lyra_256.png" "${STAGE}/usr/share/icons/hicolor/256x256/apps/lyra.png"
 
 INSTALLED_KB="$(du -sk "${STAGE}/usr" | awk '{print $1}')"
 

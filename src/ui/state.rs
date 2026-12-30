@@ -12,7 +12,14 @@ use crate::transfer::spotify_account::SpotifyPlaylistSummary;
 pub const MIXES_COLS: usize = 3;
 pub const MIXES_ROWS: usize = 4;
 pub const MIXES_PAGE_SIZE: usize = MIXES_COLS * MIXES_ROWS; // 12 tracks per shelf page
-pub const LISTEN_PAGE_SIZE: usize = 6; // max 6 visible square cards
+pub const HOME_CARD_SHELF_LIMIT: usize = 9; // 9 cards per Home carousel (9*210=1890px overflows 1080p for < > chevrons while keeping Slint widget RAM tight)
+pub const MAX_HOME_CARD_SHELVES: usize = 6; // 1 Listen again + up to 5 extra dynamic shelves (caps mounted Slint widgets cleanly)
+pub const EXPLORE_CARD_SHELF_LIMIT: usize = 9; // up to 9 cards per Explore carousel
+pub const SEARCH_CARD_SHELF_LIMIT: usize = 9; // up to 9 cards in Search carousel
+pub const COLLECTION_PAGE_SIZE: usize = 16; // 16 tracks + 12 suggestions + 1 hero cover = 29 <= 29 LRU budget
+pub const COLLECTION_SUGGESTIONS_LIMIT: usize = 12; // 12 dynamic random playlist suggestions
+pub const CARD_SHELF_FETCH_WINDOW: usize = 8; // max 8 horizontally visible cards fetch thumbs at once
+pub const LISTEN_PAGE_SIZE: usize = 6; // max 6 visible square cards for Library playlists
 pub const DOWNLOADS_PAGE_SIZE: usize = 12; // max 12 visible offline rows
 pub const TRANSFER_PAGE_SIZE: usize = 8; // max 8 visible transfer review rows
 pub const SPOTIFY_PL_PAGE_SIZE: usize = 6; // max 6 visible Spotify playlist checklist rows
@@ -20,10 +27,12 @@ pub const INSPECT_LIST_PAGE_SIZE: usize = 12; // max 12 visible split-pane maste
 pub const QUEUE_PAGE_SIZE: usize = 8; // max 8 visible queue drawer rows (all fetch thumbs)
 pub const SIDEBAR_PLAYLIST_LIMIT: usize = 5;
 pub const THUMBNAIL_LRU_CAP: usize = 32;
+/// Hard per-frame budget for main-LRU thumbnail fetches (reserves 3 slots for Now Playing small/large).
+pub const MAX_STAGE_THUMB_BUDGET: usize = THUMBNAIL_LRU_CAP - 3;
 
-// Compile-time guard: visible thumbnails per screen stay strictly below the 32-entry LRU cap.
-const _: () =
-    assert!(MIXES_PAGE_SIZE + LISTEN_PAGE_SIZE + 1 + SIDEBAR_PLAYLIST_LIMIT < THUMBNAIL_LRU_CAP);
+// Compile-time guards: Home top viewport & per-frame fetch budget stay strictly below the 32-entry LRU cap.
+const _: () = assert!(MAX_STAGE_THUMB_BUDGET + 2 < THUMBNAIL_LRU_CAP);
+const _: () = assert!(MIXES_PAGE_SIZE + CARD_SHELF_FETCH_WINDOW + 8 <= MAX_STAGE_THUMB_BUDGET);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavHistory {
@@ -79,15 +88,18 @@ impl NavHistory {
     }
 }
 
-/// Paginate items into a 3-column x 4-row grid (max 12 items per page).
-pub fn paginate_shelf_3x4<T: Clone>(
+/// Paginate items into a 3-column x `rows` grid.
+pub fn paginate_shelf_3x_rows<T: Clone>(
     items: &[T],
+    rows: usize,
     requested_page: usize,
 ) -> ([Vec<T>; 3], usize, usize) {
-    let total_pages = items.len().div_ceil(MIXES_PAGE_SIZE).max(1);
+    let rows = rows.max(1);
+    let page_size = MIXES_COLS * rows;
+    let total_pages = items.len().div_ceil(page_size).max(1);
     let page = requested_page.clamp(1, total_pages);
-    let start = (page - 1) * MIXES_PAGE_SIZE;
-    let end = (start + MIXES_PAGE_SIZE).min(items.len());
+    let start = (page - 1) * page_size;
+    let end = (start + page_size).min(items.len());
     let slice = if start < items.len() {
         &items[start..end]
     } else {
@@ -96,12 +108,56 @@ pub fn paginate_shelf_3x4<T: Clone>(
 
     let mut cols: [Vec<T>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (idx, item) in slice.iter().enumerate() {
-        let col_idx = idx / MIXES_ROWS;
+        let col_idx = idx / rows;
         if col_idx < MIXES_COLS {
             cols[col_idx].push(item.clone());
         }
     }
     (cols, page, total_pages)
+}
+
+/// Paginate items into a 4-column x `rows` grid.
+pub fn paginate_shelf_4x_rows<T: Clone>(
+    items: &[T],
+    rows: usize,
+    requested_page: usize,
+) -> ([Vec<T>; 4], usize, usize) {
+    let rows = rows.max(1);
+    let page_size = 4 * rows;
+    let total_pages = items.len().div_ceil(page_size).max(1);
+    let page = requested_page.clamp(1, total_pages);
+    let start = (page - 1) * page_size;
+    let end = (start + page_size).min(items.len());
+    let slice = if start < items.len() {
+        &items[start..end]
+    } else {
+        &[]
+    };
+
+    let mut cols: [Vec<T>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for (idx, item) in slice.iter().enumerate() {
+        let col_idx = idx / rows;
+        if col_idx < 4 {
+            cols[col_idx].push(item.clone());
+        }
+    }
+    (cols, page, total_pages)
+}
+
+/// Paginate items into a 4-column x 3-row grid (12 items per page, spans wide screens cleanly).
+pub fn paginate_shelf_4x3<T: Clone>(
+    items: &[T],
+    requested_page: usize,
+) -> ([Vec<T>; 4], usize, usize) {
+    paginate_shelf_4x_rows(items, 3, requested_page)
+}
+
+/// Paginate items into a 3-column x 4-row grid (max 12 items per page).
+pub fn paginate_shelf_3x4<T: Clone>(
+    items: &[T],
+    requested_page: usize,
+) -> ([Vec<T>; 3], usize, usize) {
+    paginate_shelf_3x_rows(items, MIXES_ROWS, requested_page)
 }
 
 /// Paginate a flat slice for horizontal card shelves (max 6 visible cards).
@@ -322,10 +378,42 @@ pub struct ShellState {
     pub status_notice: String,
     pub live_moods: Vec<MoodChipModel>,
     pub live_home_tracks: Vec<Track>,
+    pub live_home_track_shelves: Vec<crate::innertube::HomeTrackShelf>,
     pub live_home_cards: Vec<ShelfCard>,
+    pub live_home_card_shelves: Vec<crate::innertube::HomeCardShelf>,
+    pub home_continuation: Option<String>,
+    pub home_loading_more: bool,
+    pub home_scroll_px: f32,
+    pub home_last_synced_scroll_px: f32,
+    pub home_scroll_gen: u64,
+    pub home_card_shelf_scroll_px: std::collections::HashMap<usize, f32>,
+    pub explore_card_shelf_scroll_px: std::collections::HashMap<usize, f32>,
+    pub search_card_shelf_scroll_px: f32,
     pub live_explore_cards: Vec<ShelfCard>,
+    pub live_explore_card_shelves: Vec<crate::innertube::HomeCardShelf>,
+    pub live_explore_tracks: Vec<Track>,
+    pub live_explore_tracks_title: String,
     pub live_search_tracks: Vec<Track>,
     pub live_search_cards: Vec<ShelfCard>,
+    pub suggestions_open: bool,
+    pub suggestions_input: String,
+    pub suggestions_debounce_gen: u64,
+    pub live_suggestions: crate::innertube::SearchSuggestions,
+    pub suggestions_cache: lru::LruCache<String, crate::innertube::SearchSuggestions>,
+
+    // Collection (Playlist / Album / Mix) detail page state
+    pub collection_state: String,
+    pub collection_error: String,
+    pub collection_browse_id: String,
+    pub live_collection: Option<crate::innertube::CollectionDetail>,
+    pub live_collection_suggestions: Vec<Track>,
+    pub collection_suggestions_loading: bool,
+    pub collection_filter: String,
+    pub collection_page: usize,
+
+    // Floating Track & Playlist Context Menu state
+    pub track_menu_track: Option<Track>,
+    pub playlist_menu_id: Option<String>,
 
     // Account Auth & Library state
     pub is_authenticated: bool,
@@ -357,6 +445,7 @@ pub struct ShellState {
     pub transfer_filter: String,
     pub transfer_destination: String,
     pub transfer_page: usize,
+    pub transfer_autofilled_name: Option<String>,
     pub created_playlist_id: String,
     pub inspect_row_index: Option<usize>,
     pub inspect_tab: String,
@@ -371,15 +460,33 @@ pub struct ShellState {
 
     // Window / Tray visibility state
     pub window_hidden: bool,
+    pub last_tick_interval_ms: u64,
+
+    // Auto-Updater & What's New state (0 bytes when idle)
+    pub update_checking: bool,
+    pub update_installing: bool,
+    pub update_download_progress: f32,
+    pub update_status_note: String,
+    pub update_banner_dismissed: bool,
+    pub pending_update: Option<crate::core::updater::UpdateInfo>,
+    pub whats_new_open: bool,
+    pub whats_new_for_update: bool,
 
     pub active_mood: String,
     pub submitted_query: String,
     pub search_filter: String,
     pub mixes_page: usize,
     pub listen_page: usize,
+    pub home_tracks_2_page: usize,
+    pub home_shelf_2_page: usize,
+    pub last_synced_view: String,
 
     // Playback & Queue state
     pub liked_ids: HashSet<String>,
+    pub disliked_ids: HashSet<String>,
+    pub hidden_track_ids: HashSet<String>,
+    pub hidden_artists: HashSet<String>,
+    pub last_synced_notice: String,
     pub queue: PlaybackQueue,
     pub queue_page: usize,
     pub now_track: Option<Track>,
@@ -408,6 +515,14 @@ pub struct ShellState {
 
 impl ShellState {
     pub fn new(config: AppConfig) -> Self {
+        let disliked_ids: HashSet<String> = config.disliked_track_ids.iter().cloned().collect();
+        let hidden_track_ids: HashSet<String> = config.hidden_track_ids.iter().cloned().collect();
+        let hidden_artists: HashSet<String> = config
+            .hidden_artists
+            .iter()
+            .map(|a| a.trim().to_ascii_lowercase())
+            .filter(|a| !a.is_empty())
+            .collect();
         Self {
             config,
             history: NavHistory::new("home"),
@@ -418,10 +533,40 @@ impl ShellState {
             status_notice: String::new(),
             live_moods: Vec::new(),
             live_home_tracks: Vec::new(),
+            live_home_track_shelves: Vec::new(),
             live_home_cards: Vec::new(),
+            live_home_card_shelves: Vec::new(),
+            home_continuation: None,
+            home_loading_more: false,
+            home_scroll_px: 0.0,
+            home_last_synced_scroll_px: 0.0,
+            home_scroll_gen: 0,
+            home_card_shelf_scroll_px: std::collections::HashMap::new(),
+            explore_card_shelf_scroll_px: std::collections::HashMap::new(),
+            search_card_shelf_scroll_px: 0.0,
             live_explore_cards: Vec::new(),
+            live_explore_card_shelves: Vec::new(),
+            live_explore_tracks: Vec::new(),
+            live_explore_tracks_title: "Trending & top songs".to_string(),
             live_search_tracks: Vec::new(),
             live_search_cards: Vec::new(),
+            suggestions_open: false,
+            suggestions_input: String::new(),
+            suggestions_debounce_gen: 0,
+            live_suggestions: crate::innertube::SearchSuggestions::default(),
+            suggestions_cache: lru::LruCache::new(
+                std::num::NonZeroUsize::new(16).expect("non-zero cap"),
+            ),
+            collection_state: "loading".to_string(),
+            collection_error: String::new(),
+            collection_browse_id: String::new(),
+            live_collection: None,
+            live_collection_suggestions: Vec::new(),
+            collection_suggestions_loading: false,
+            collection_filter: String::new(),
+            collection_page: 1,
+            track_menu_track: None,
+            playlist_menu_id: None,
             is_authenticated: false,
             google_login_busy: false,
             auth_status_note: String::new(),
@@ -449,6 +594,7 @@ impl ShellState {
             transfer_filter: "all".to_string(),
             transfer_destination: "playlist".to_string(),
             transfer_page: 1,
+            transfer_autofilled_name: None,
             created_playlist_id: String::new(),
             inspect_row_index: None,
             inspect_tab: "review".to_string(),
@@ -459,12 +605,28 @@ impl ShellState {
             downloads_page: 1,
             download_status: String::new(),
             window_hidden: false,
+            last_tick_interval_ms: crate::audio::player::TICK_INTERVAL_NORMAL_MS,
+            update_checking: false,
+            update_installing: false,
+            update_download_progress: 0.0,
+            update_status_note: String::new(),
+            update_banner_dismissed: false,
+            pending_update: None,
+            whats_new_open: false,
+            whats_new_for_update: false,
             active_mood: String::new(),
             submitted_query: String::new(),
-            search_filter: "Songs".to_string(),
+            search_filter: "All".to_string(),
             mixes_page: 1,
             listen_page: 1,
+            home_tracks_2_page: 1,
+            home_shelf_2_page: 1,
+            last_synced_view: String::new(),
             liked_ids: HashSet::new(),
+            disliked_ids,
+            hidden_track_ids,
+            hidden_artists,
+            last_synced_notice: String::new(),
             queue: PlaybackQueue::new(),
             queue_page: 1,
             now_track: None,
@@ -535,6 +697,108 @@ impl ShellState {
         self.last_session_save_at = Some(std::time::Instant::now());
     }
 
+    /// Hydrates cached Home shelves & sidebar playlists synchronously at startup (< 0.5 ms)
+    /// so the window opens directly with real songs and shelves instead of flashing skeletons.
+    pub fn restore_startup_cache(
+        &mut self,
+        cache: crate::core::session::StartupCache,
+        has_local_cookies: bool,
+    ) {
+        if has_local_cookies {
+            self.is_authenticated = true;
+            if !cache.playlists.is_empty() {
+                self.live_library_playlists = cache.playlists;
+            }
+        }
+        if let Some(feed) = cache.home {
+            if !feed.moods.is_empty() {
+                self.live_moods = feed.moods;
+            }
+            self.live_home_tracks = feed.tracks;
+            self.live_home_track_shelves = feed.track_shelves;
+            self.live_home_cards = feed.cards;
+            self.live_home_card_shelves = feed.card_shelves;
+            if !self.live_home_tracks.is_empty()
+                || !self.live_home_track_shelves.is_empty()
+                || !self.live_home_cards.is_empty()
+                || !self.live_home_card_shelves.is_empty()
+            {
+                self.content_state = "ready".to_string();
+            }
+        }
+    }
+
+    pub fn strip_vl(id: &str) -> &str {
+        id.trim().strip_prefix("VL").unwrap_or(id.trim())
+    }
+
+    pub fn is_deletable_playlist(id: &str) -> bool {
+        let bare = Self::strip_vl(id);
+        !bare.is_empty() && bare != "LM" && !bare.starts_with("RD")
+    }
+
+    /// Collects `(seed_ids, exclude_ids)` for dynamic playlist suggestions.
+    /// Uses the playlist's own songs when non-empty (so recommendations reflect its average vibe)
+    /// and falls back to Home/Liked/History tracks for brand-new empty playlists.
+    pub fn playlist_suggestion_seeds(
+        &self,
+        col: &crate::innertube::CollectionDetail,
+    ) -> (Vec<String>, Vec<String>) {
+        let exclude_ids: Vec<String> = col.tracks.iter().map(|t| t.video_id.clone()).collect();
+        let mut seed_ids = exclude_ids.clone();
+        if seed_ids.is_empty() {
+            let mut seen = HashSet::new();
+            for t in self
+                .live_liked_tracks
+                .iter()
+                .chain(self.live_home_track_shelves.iter().flat_map(|s| s.tracks.iter()))
+                .chain(self.live_home_tracks.iter())
+                .chain(self.live_history_tracks.iter())
+            {
+                if !t.video_id.is_empty() && seen.insert(t.video_id.clone()) {
+                    seed_ids.push(t.video_id.clone());
+                    if seed_ids.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+        }
+        (seed_ids, exclude_ids)
+    }
+
+    pub fn is_playlist_pinned(&self, id: &str) -> bool {
+        let needle = Self::strip_vl(id);
+        self.config
+            .pinned_playlist_ids
+            .iter()
+            .any(|p| Self::strip_vl(p) == needle)
+    }
+
+    pub fn is_playlist_hidden(&self, id: &str) -> bool {
+        let needle = Self::strip_vl(id);
+        self.config
+            .hidden_sidebar_playlist_ids
+            .iter()
+            .any(|p| Self::strip_vl(p) == needle)
+    }
+
+    pub fn is_track_hidden(&self, track: &Track) -> bool {
+        if self.hidden_track_ids.contains(&track.video_id) {
+            return true;
+        }
+        if !self.hidden_artists.is_empty() {
+            for artist in &track.artists {
+                if self
+                    .hidden_artists
+                    .contains(&artist.trim().to_ascii_lowercase())
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn snapshot_session(&self) -> Option<SavedSession> {
         if self.preview_enabled {
             return None;
@@ -590,6 +854,86 @@ impl ShellState {
         self.placeholder.get_or_insert_with(build_placeholder_catalog)
     }
 
+    pub fn is_video_shelf_card(&self, id: &str) -> bool {
+        self.live_home_cards.iter().any(|c| c.id == id && c.is_video)
+            || self
+                .live_home_card_shelves
+                .iter()
+                .any(|sh| sh.cards.iter().any(|c| c.id == id && c.is_video))
+            || self
+                .live_explore_cards
+                .iter()
+                .any(|c| c.id == id && c.is_video)
+            || self
+                .live_explore_card_shelves
+                .iter()
+                .any(|sh| sh.cards.iter().any(|c| c.id == id && c.is_video))
+    }
+
+    pub fn local_suggestion_matches(&self, query: &str) -> Vec<crate::innertube::SearchSuggestionItem> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut prefix_hits = Vec::new();
+        let mut contains_hits = Vec::new();
+        let mut seen = HashSet::new();
+        for track in self
+            .live_home_tracks
+            .iter()
+            .chain(self.live_home_track_shelves.iter().flat_map(|s| s.tracks.iter()))
+            .chain(self.live_liked_tracks.iter())
+            .chain(self.live_history_tracks.iter())
+        {
+            let title_low = track.title.to_ascii_lowercase();
+            let sub_low = track.subtitle().to_ascii_lowercase();
+            if title_low.starts_with(&q) || sub_low.starts_with(&q) {
+                if seen.insert(track.video_id.clone()) {
+                    prefix_hits.push(crate::innertube::SearchSuggestionItem::Track(track.clone()));
+                }
+            } else if q.len() >= 2 && (title_low.contains(&q) || sub_low.contains(&q))
+                && seen.insert(track.video_id.clone())
+            {
+                contains_hits.push(crate::innertube::SearchSuggestionItem::Track(track.clone()));
+            }
+            if prefix_hits.len() >= 4 {
+                break;
+            }
+        }
+        prefix_hits.extend(contains_hits);
+        prefix_hits.truncate(4);
+        prefix_hits
+    }
+
+    /// Reuses already-cached query completions matching the current prefix so every single
+    /// character typed shows responsive suggestions without waiting on or spamming HTTP.
+    pub fn cached_prefix_queries(
+        &self,
+        query: &str,
+    ) -> Vec<crate::innertube::models::SearchQuerySuggestion> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for qs in self
+            .live_suggestions
+            .queries
+            .iter()
+            .chain(self.suggestions_cache.iter().flat_map(|(_, v)| v.queries.iter()))
+        {
+            let low = qs.query.to_ascii_lowercase();
+            if low.contains(&q) && seen.insert(low) {
+                out.push(qs.clone());
+                if out.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     pub fn find_track(&self, id: &str) -> Option<Track> {
         if let Some(t) = self.queue.items().iter().find(|t| t.video_id == id) {
             return Some(t.clone());
@@ -597,10 +941,37 @@ impl ShellState {
         if let Some(t) = self.live_home_tracks.iter().find(|t| t.video_id == id) {
             return Some(t.clone());
         }
+        for sh in &self.live_home_track_shelves {
+            if let Some(t) = sh.tracks.iter().find(|t| t.video_id == id) {
+                return Some(t.clone());
+            }
+        }
+        if let Some(t) = self.live_explore_tracks.iter().find(|t| t.video_id == id) {
+            return Some(t.clone());
+        }
+        for item in &self.live_suggestions.items {
+            if let crate::innertube::SearchSuggestionItem::Track(t) = item
+                && t.video_id == id
+            {
+                return Some(t.clone());
+            }
+        }
         if let Some(t) = self.live_search_tracks.iter().find(|t| t.video_id == id) {
             return Some(t.clone());
         }
         if let Some(t) = self.live_liked_tracks.iter().find(|t| t.video_id == id) {
+            return Some(t.clone());
+        }
+        if let Some(col) = &self.live_collection
+            && let Some(t) = col.tracks.iter().find(|t| t.video_id == id)
+        {
+            return Some(t.clone());
+        }
+        if let Some(t) = self
+            .live_collection_suggestions
+            .iter()
+            .find(|t| t.video_id == id)
+        {
             return Some(t.clone());
         }
         if let Some(t) = self.live_history_tracks.iter().find(|t| t.video_id == id) {
@@ -608,6 +979,29 @@ impl ShellState {
         }
         if let Some(dl) = self.downloads.iter().find(|d| d.video_id == id) {
             return Some(dl.to_track());
+        }
+        for c in self
+            .live_home_cards
+            .iter()
+            .chain(self.live_home_card_shelves.iter().flat_map(|s| s.cards.iter()))
+            .chain(self.live_explore_cards.iter())
+            .chain(self.live_explore_card_shelves.iter().flat_map(|s| s.cards.iter()))
+        {
+            if c.is_video && c.id == id {
+                return Some(Track {
+                    video_id: c.id.clone(),
+                    title: c.title.clone(),
+                    artists: if c.subtitle.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![c.subtitle.clone()]
+                    },
+                    album: None,
+                    duration_secs: None,
+                    thumbnail_url: c.thumbnail_url.clone(),
+                    is_video: true,
+                });
+            }
         }
         self.placeholder
             .as_ref()
@@ -792,6 +1186,39 @@ impl ShellState {
         self.activate_track_state(next.clone());
         Some(next)
     }
+
+    /// Auto-fills the playlist transfer name input with `source_title` only when the input
+    /// is empty or still matches the last auto-filled value. Any custom user-typed name is
+    /// strictly preserved.
+    pub fn maybe_autofill_transfer_name(
+        &mut self,
+        current_input: &str,
+        source_title: &str,
+    ) -> Option<String> {
+        let current = current_input.trim();
+        let next = source_title.trim();
+        let can_replace = current.is_empty()
+            || self
+                .transfer_autofilled_name
+                .as_deref()
+                .is_some_and(|auto| auto == current);
+        if !can_replace {
+            return None;
+        }
+        if next.is_empty() {
+            self.transfer_autofilled_name = None;
+            if !current.is_empty() {
+                return Some(String::new());
+            }
+            return None;
+        }
+        self.transfer_autofilled_name = Some(next.to_string());
+        if current == next {
+            None
+        } else {
+            Some(next.to_string())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -854,5 +1281,41 @@ mod tests {
         assert_eq!(query_matches.len(), 1);
         assert!(query_matches[0].title.starts_with("[Placeholder]"));
         assert!(filter_placeholder_by_query(&catalog.tracks, "   ").is_empty());
+    }
+
+    #[test]
+    fn transfer_autofill_preserves_custom_playlist_name() {
+        let mut s = ShellState::new(AppConfig::default());
+
+        // 1. Blank input auto-fills from source playlist title.
+        assert_eq!(
+            s.maybe_autofill_transfer_name("", "Spotify Chill"),
+            Some("Spotify Chill".to_string())
+        );
+
+        // 2. Switching to another source playlist while unmodified updates the auto-fill.
+        assert_eq!(
+            s.maybe_autofill_transfer_name("Spotify Chill", "Spotify Gym"),
+            Some("Spotify Gym".to_string())
+        );
+
+        // 3. Once the user types a custom name, source progress/ready events must NOT overwrite it.
+        assert_eq!(
+            s.maybe_autofill_transfer_name("My Custom YTM Mix", "Spotify Gym"),
+            None
+        );
+
+        // 4. Deselecting a playlist must NOT wipe a custom name either.
+        assert_eq!(
+            s.maybe_autofill_transfer_name("My Custom YTM Mix", ""),
+            None
+        );
+
+        // 5. Deselecting when still matching auto-fill clears back to blank.
+        assert_eq!(
+            s.maybe_autofill_transfer_name("Spotify Gym", ""),
+            Some(String::new())
+        );
+        assert!(s.transfer_autofilled_name.is_none());
     }
 }

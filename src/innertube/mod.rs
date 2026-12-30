@@ -9,8 +9,9 @@ use std::fmt;
 
 pub use client::InnertubeClient;
 pub use models::{
-    AccountProfile, HomeFeed, InnertubeLyrics, LibraryFeed, MoodChipModel, SearchFilter,
-    SearchPage, ShelfCard, Track,
+    AccountProfile, CollectionDetail, HomeCardShelf, HomeFeed, HomeTrackShelf, InnertubeLyrics,
+    LibraryFeed, MoodChipModel, SearchFilter, SearchPage, SearchSuggestionItem, SearchSuggestions,
+    ShelfCard, Track,
 };
 
 #[derive(Debug, Clone)]

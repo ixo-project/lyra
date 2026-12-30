@@ -18,24 +18,32 @@ use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::audio::player::{
+    TICK_INTERVAL_FAST_MS, TICK_INTERVAL_NORMAL_MS, TICK_INTERVAL_TRAY_MS,
+};
 use crate::core::config::AppConfig;
-use crate::core::session::SavedSession;
+use crate::core::session::{SavedSession, StartupCache};
 use crate::core::{AppCommand, UiEvent, spawn_core};
 use crate::innertube::{SearchFilter, ShelfCard, Track};
 use crate::integrations::discord_rpc::{DiscordRpcBridge, DiscordRpcConfig};
 use crate::integrations::media_controls::{MediaAction, MediaControlsBridge};
+use crate::integrations::single_instance::SingleInstanceGuard;
 use crate::integrations::tray::{TrayAction, TrayBridge};
 use crate::lyrics::{
     LYRIC_TIMING_LEAD_MS, LyricLine, LyricsState, active_line_index, active_line_progress,
 };
 use crate::ui::callbacks::wire_callbacks;
 use crate::ui::state::{
-    DOWNLOADS_PAGE_SIZE, INSPECT_LIST_PAGE_SIZE, LISTEN_PAGE_SIZE, QUEUE_PAGE_SIZE,
-    SIDEBAR_PLAYLIST_LIMIT, SPOTIFY_PL_PAGE_SIZE, ShellState, TRANSFER_PAGE_SIZE,
-    filter_placeholder_by_mood, filter_placeholder_by_query, format_secs, paginate_flat,
-    paginate_shelf_3x4,
+    CARD_SHELF_FETCH_WINDOW, COLLECTION_PAGE_SIZE, DOWNLOADS_PAGE_SIZE, EXPLORE_CARD_SHELF_LIMIT,
+    HOME_CARD_SHELF_LIMIT, INSPECT_LIST_PAGE_SIZE, LISTEN_PAGE_SIZE, MAX_HOME_CARD_SHELVES,
+    MAX_STAGE_THUMB_BUDGET, QUEUE_PAGE_SIZE, SEARCH_CARD_SHELF_LIMIT, SIDEBAR_PLAYLIST_LIMIT,
+    SPOTIFY_PL_PAGE_SIZE, ShellState, TRANSFER_PAGE_SIZE, filter_placeholder_by_mood,
+    filter_placeholder_by_query, format_secs, paginate_flat, paginate_shelf_3x_rows,
+    paginate_shelf_3x4, paginate_shelf_4x_rows, paginate_shelf_4x3,
 };
-use crate::ui::thumbnails::{COVER_THUMB_MAX_PX, THUMB_CACHE_CAP, ThumbSize};
+use crate::ui::thumbnails::{
+    COVER_THUMB_MAX_PX, THUMB_CACHE_CAP, ThumbSize, derive_dynamic_palette,
+};
 
 slint::include_modules!();
 
@@ -47,11 +55,66 @@ struct CachedUiImage {
     backdrop: Option<Image>,
 }
 
+/// Per-frame hard guard ensuring at most `cap` unique `(url, kind)` keys call
+/// `lookup_or_request` against the 32-entry main LRU in any `sync_ui` pass.
+/// Because `cap <= THUMB_CACHE_CAP - 3`, an LRU eviction/re-fetch blink loop is
+/// mathematically impossible regardless of screen size, scroll position, or drawers.
+struct ThumbFetchBudget {
+    cap: usize,
+    seen: HashSet<(String, ThumbSize)>,
+}
+
+impl ThumbFetchBudget {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            seen: HashSet::with_capacity(cap),
+        }
+    }
+
+    fn allow(&mut self, url: Option<&str>, kind: ThumbSize, allowed: bool) -> bool {
+        if !allowed {
+            return false;
+        }
+        let Some(url) = url.map(str::trim).filter(|u| !u.is_empty()) else {
+            return false;
+        };
+        let key = (url.to_string(), kind);
+        if self.seen.contains(&key) {
+            return true;
+        }
+        if self.seen.len() < self.cap {
+            self.seen.insert(key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Computes the inclusive-exclusive card index window (`[start, end)`) currently visible
+/// horizontally in a `CardCarouselShelf` (`card-width: 196px + 14px spacing = 210px/card`).
+fn card_shelf_fetch_window(total_cards: usize, scroll_x_px: f32) -> std::ops::Range<usize> {
+    if total_cards <= CARD_SHELF_FETCH_WINDOW {
+        return 0..total_cards;
+    }
+    let raw_start = (scroll_x_px.max(0.0) / 210.0).floor() as usize;
+    let start = raw_start.min(total_cards - CARD_SHELF_FETCH_WINDOW);
+    start..(start + CARD_SHELF_FETCH_WINDOW)
+}
+
 /// UI-thread cache of decoded `slint::Image` handles strictly capped at 32 entries.
 pub(super) struct UiImageCache {
     images: LruCache<(String, ThumbSize), CachedUiImage>,
     requested: HashSet<(String, ThumbSize)>,
     failed_until: HashMap<(String, ThumbSize), Instant>,
+    /// Local user-set playlist covers (`~/.config/lyra/playlist_covers/<id>.png`), cached
+    /// separately so they never compete with the 32-entry thumbnail LRU or re-read disk.
+    custom_playlist_covers: HashMap<(String, ThumbSize), Option<Image>>,
+    /// Remote YouTube Music covers for the <= 5 pinned sidebar playlists (`~46 KB` total),
+    /// kept outside the 32-entry stage LRU so sidebar icons never evict Home/Explore cards.
+    sidebar_remote_covers: HashMap<(String, ThumbSize), Image>,
+    sidebar_requested: HashSet<(String, ThumbSize)>,
 }
 
 impl UiImageCache {
@@ -61,7 +124,72 @@ impl UiImageCache {
             images: LruCache::new(cap),
             requested: HashSet::new(),
             failed_until: HashMap::new(),
+            custom_playlist_covers: HashMap::new(),
+            sidebar_remote_covers: HashMap::new(),
+            sidebar_requested: HashSet::new(),
         }
+    }
+
+    fn lookup_or_request_sidebar_cover(
+        &mut self,
+        url: Option<&str>,
+        kind: ThumbSize,
+        fetch_missing: bool,
+        cmd_tx: &UnboundedSender<AppCommand>,
+    ) -> Option<Image> {
+        let url = url?.trim();
+        if url.is_empty() {
+            return None;
+        }
+        let key = (url.to_string(), kind);
+        if let Some(img) = self.sidebar_remote_covers.get(&key) {
+            return Some(img.clone());
+        }
+        if let Some(entry) = self.images.peek(&key) {
+            if self.sidebar_remote_covers.len() < SIDEBAR_PLAYLIST_LIMIT + 2 {
+                self.sidebar_remote_covers
+                    .insert(key, entry.image.clone());
+            }
+            return Some(entry.image.clone());
+        }
+        if !fetch_missing {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some(&until) = self.failed_until.get(&key) {
+            if now < until {
+                return None;
+            }
+            self.failed_until.remove(&key);
+        }
+        if self.sidebar_requested.insert(key.clone()) && !self.requested.contains(&key) {
+            let _ = cmd_tx.send(AppCommand::FetchThumb {
+                url: key.0,
+                kind: key.1,
+            });
+        }
+        None
+    }
+
+    fn has_pending_requests(&self) -> bool {
+        !self.requested.is_empty() || !self.sidebar_requested.is_empty()
+    }
+
+    fn lookup_custom_playlist_cover(&mut self, playlist_id: &str, kind: ThumbSize) -> Option<Image> {
+        let key = (playlist_id.to_string(), kind);
+        if let Some(cached) = self.custom_playlist_covers.get(&key) {
+            return cached.clone();
+        }
+        let decoded = crate::core::load_custom_playlist_cover_bytes(playlist_id)
+            .and_then(|bytes| thumbnails::decode_and_downscale(&bytes, kind).ok())
+            .map(|t| t.to_slint_image());
+        self.custom_playlist_covers.insert(key, decoded.clone());
+        decoded
+    }
+
+    fn invalidate_custom_playlist_cover(&mut self, playlist_id: &str) {
+        self.custom_playlist_covers
+            .retain(|(id, _), _| id != playlist_id);
     }
 
     /// Reads an already-decoded thumbnail without mutating LRU recency so off-screen
@@ -134,21 +262,33 @@ impl UiImageCache {
         backdrop: Option<Image>,
     ) {
         let key = (url, kind);
-        self.requested.remove(&key);
+        let for_stage = self.requested.remove(&key);
+        let for_sidebar = self.sidebar_requested.remove(&key);
         self.failed_until.remove(&key);
-        self.images.put(
-            key,
-            CachedUiImage {
-                image,
-                ambient_rgb,
-                backdrop,
-            },
-        );
+        if for_sidebar {
+            if self.sidebar_remote_covers.len() >= SIDEBAR_PLAYLIST_LIMIT + 2
+                && !self.sidebar_remote_covers.contains_key(&key)
+            {
+                self.sidebar_remote_covers.clear();
+            }
+            self.sidebar_remote_covers.insert(key.clone(), image.clone());
+        }
+        if for_stage || !for_sidebar {
+            self.images.put(
+                key,
+                CachedUiImage {
+                    image,
+                    ambient_rgb,
+                    backdrop,
+                },
+            );
+        }
     }
 
     fn mark_failed(&mut self, url: String, kind: ThumbSize) {
         let key = (url, kind);
         self.requested.remove(&key);
+        self.sidebar_requested.remove(&key);
         self.failed_until
             .insert(key, Instant::now() + THUMB_RETRY_COOLDOWN);
     }
@@ -162,6 +302,9 @@ impl UiImageCache {
         self.images.clear();
         self.requested.clear();
         self.failed_until.clear();
+        self.custom_playlist_covers.clear();
+        self.sidebar_remote_covers.clear();
+        self.sidebar_requested.clear();
     }
 
     /// Evicts large 256x256 Spicy Lyrics cover buffers (`~262 KB` each) when leaving Lyrics
@@ -175,6 +318,24 @@ impl UiImageCache {
             .collect();
         let evicted = !large_keys.is_empty();
         for key in large_keys {
+            self.images.pop(&key);
+        }
+        evicted
+    }
+
+    /// Evicts 128x128 card shelf cover buffers (`~65 KB` each) when switching views so
+    /// off-screen Home/Explore/Library album cards never linger in RAM while searching.
+    fn evict_card_thumbs(&mut self) -> bool {
+        let card_keys: Vec<(String, ThumbSize)> = self
+            .images
+            .iter()
+            .filter(|((_, kind), _)| {
+                matches!(kind, ThumbSize::Cover(px) if *px != COVER_THUMB_MAX_PX)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let evicted = !card_keys.is_empty();
+        for key in card_keys {
             self.images.pop(&key);
         }
         evicted
@@ -208,8 +369,24 @@ pub(super) struct UiModels {
     mixes_col_1: Rc<VecModel<TrackItem>>,
     mixes_col_2: Rc<VecModel<TrackItem>>,
     mixes_col_3: Rc<VecModel<TrackItem>>,
+    mixes_col_4: Rc<VecModel<TrackItem>>,
     listen_again_cards: Rc<VecModel<ShelfCardItem>>,
+    home_tracks_2_col_1: Rc<VecModel<TrackItem>>,
+    home_tracks_2_col_2: Rc<VecModel<TrackItem>>,
+    home_tracks_2_col_3: Rc<VecModel<TrackItem>>,
+    home_tracks_2_col_4: Rc<VecModel<TrackItem>>,
+    home_extra_shelves: Rc<VecModel<HomeCardShelfItem>>,
+    /// Persistent per-shelf inner `VecModel`s so thumbnail arrivals update cards in-place
+    /// without replacing `HomeCardShelfItem` / tearing down `CardCarouselShelf` widgets or
+    /// resetting horizontal `scroll-x`.
+    home_extra_card_models: RefCell<Vec<Rc<VecModel<ShelfCardItem>>>>,
     explore_cards: Rc<VecModel<ShelfCardItem>>,
+    explore_col_1: Rc<VecModel<TrackItem>>,
+    explore_col_2: Rc<VecModel<TrackItem>>,
+    explore_col_3: Rc<VecModel<TrackItem>>,
+    explore_cards_2: Rc<VecModel<ShelfCardItem>>,
+    suggestion_queries: Rc<VecModel<SearchSuggestionQueryItem>>,
+    suggestion_entities: Rc<VecModel<SearchSuggestionEntityItem>>,
     library_col_1: Rc<VecModel<TrackItem>>,
     library_col_2: Rc<VecModel<TrackItem>>,
     library_col_3: Rc<VecModel<TrackItem>>,
@@ -218,8 +395,13 @@ pub(super) struct UiModels {
     history_col_2: Rc<VecModel<TrackItem>>,
     history_col_3: Rc<VecModel<TrackItem>>,
     download_items: Rc<VecModel<TrackItem>>,
+    collection_tracks: Rc<VecModel<TrackItem>>,
+    collection_suggestions: Rc<VecModel<TrackItem>>,
     sidebar_playlists: Rc<VecModel<PlaylistNavItem>>,
-    search_results: Rc<VecModel<TrackItem>>,
+    menu_playlists: Rc<VecModel<PlaylistNavItem>>,
+    search_top_songs: Rc<VecModel<TrackItem>>,
+    search_more_col_1: Rc<VecModel<TrackItem>>,
+    search_more_col_2: Rc<VecModel<TrackItem>>,
     search_cards: Rc<VecModel<ShelfCardItem>>,
     queue_items: Rc<VecModel<TrackItem>>,
     lyric_lines: Rc<VecModel<LyricLineItem>>,
@@ -229,6 +411,7 @@ pub(super) struct UiModels {
     inspect_candidates: Rc<VecModel<TransferCandidateItem>>,
     spotify_playlists: Rc<VecModel<SpotifyPlaylistItem>>,
     pub(super) settings_tab_vis: Rc<VecModel<bool>>,
+    whats_new_notes: Rc<VecModel<SharedString>>,
 }
 
 impl UiModels {
@@ -238,8 +421,21 @@ impl UiModels {
             mixes_col_1: Rc::new(VecModel::default()),
             mixes_col_2: Rc::new(VecModel::default()),
             mixes_col_3: Rc::new(VecModel::default()),
+            mixes_col_4: Rc::new(VecModel::default()),
             listen_again_cards: Rc::new(VecModel::default()),
+            home_tracks_2_col_1: Rc::new(VecModel::default()),
+            home_tracks_2_col_2: Rc::new(VecModel::default()),
+            home_tracks_2_col_3: Rc::new(VecModel::default()),
+            home_tracks_2_col_4: Rc::new(VecModel::default()),
+            home_extra_shelves: Rc::new(VecModel::default()),
+            home_extra_card_models: RefCell::new(Vec::new()),
             explore_cards: Rc::new(VecModel::default()),
+            explore_col_1: Rc::new(VecModel::default()),
+            explore_col_2: Rc::new(VecModel::default()),
+            explore_col_3: Rc::new(VecModel::default()),
+            explore_cards_2: Rc::new(VecModel::default()),
+            suggestion_queries: Rc::new(VecModel::default()),
+            suggestion_entities: Rc::new(VecModel::default()),
             library_col_1: Rc::new(VecModel::default()),
             library_col_2: Rc::new(VecModel::default()),
             library_col_3: Rc::new(VecModel::default()),
@@ -248,8 +444,13 @@ impl UiModels {
             history_col_2: Rc::new(VecModel::default()),
             history_col_3: Rc::new(VecModel::default()),
             download_items: Rc::new(VecModel::default()),
+            collection_tracks: Rc::new(VecModel::default()),
+            collection_suggestions: Rc::new(VecModel::default()),
             sidebar_playlists: Rc::new(VecModel::default()),
-            search_results: Rc::new(VecModel::default()),
+            menu_playlists: Rc::new(VecModel::default()),
+            search_top_songs: Rc::new(VecModel::default()),
+            search_more_col_1: Rc::new(VecModel::default()),
+            search_more_col_2: Rc::new(VecModel::default()),
             search_cards: Rc::new(VecModel::default()),
             queue_items: Rc::new(VecModel::default()),
             lyric_lines: Rc::new(VecModel::default()),
@@ -259,13 +460,26 @@ impl UiModels {
             inspect_candidates: Rc::new(VecModel::default()),
             spotify_playlists: Rc::new(VecModel::default()),
             settings_tab_vis: Rc::new(VecModel::from(vec![true; 11])),
+            whats_new_notes: Rc::new(VecModel::default()),
         });
         app.set_mood_labels(ModelRc::from(m.mood_labels.clone()));
         app.set_mixes_col_1(ModelRc::from(m.mixes_col_1.clone()));
         app.set_mixes_col_2(ModelRc::from(m.mixes_col_2.clone()));
         app.set_mixes_col_3(ModelRc::from(m.mixes_col_3.clone()));
+        app.set_mixes_col_4(ModelRc::from(m.mixes_col_4.clone()));
         app.set_listen_again_cards(ModelRc::from(m.listen_again_cards.clone()));
+        app.set_home_tracks_2_col_1(ModelRc::from(m.home_tracks_2_col_1.clone()));
+        app.set_home_tracks_2_col_2(ModelRc::from(m.home_tracks_2_col_2.clone()));
+        app.set_home_tracks_2_col_3(ModelRc::from(m.home_tracks_2_col_3.clone()));
+        app.set_home_tracks_2_col_4(ModelRc::from(m.home_tracks_2_col_4.clone()));
+        app.set_home_extra_shelves(ModelRc::from(m.home_extra_shelves.clone()));
         app.set_explore_cards(ModelRc::from(m.explore_cards.clone()));
+        app.set_explore_col_1(ModelRc::from(m.explore_col_1.clone()));
+        app.set_explore_col_2(ModelRc::from(m.explore_col_2.clone()));
+        app.set_explore_col_3(ModelRc::from(m.explore_col_3.clone()));
+        app.set_explore_cards_2(ModelRc::from(m.explore_cards_2.clone()));
+        app.set_suggestion_queries(ModelRc::from(m.suggestion_queries.clone()));
+        app.set_suggestion_entities(ModelRc::from(m.suggestion_entities.clone()));
         app.set_library_col_1(ModelRc::from(m.library_col_1.clone()));
         app.set_library_col_2(ModelRc::from(m.library_col_2.clone()));
         app.set_library_col_3(ModelRc::from(m.library_col_3.clone()));
@@ -274,8 +488,13 @@ impl UiModels {
         app.set_history_col_2(ModelRc::from(m.history_col_2.clone()));
         app.set_history_col_3(ModelRc::from(m.history_col_3.clone()));
         app.set_download_items(ModelRc::from(m.download_items.clone()));
+        app.set_collection_tracks(ModelRc::from(m.collection_tracks.clone()));
+        app.set_collection_suggestions(ModelRc::from(m.collection_suggestions.clone()));
         app.set_sidebar_playlists(ModelRc::from(m.sidebar_playlists.clone()));
-        app.set_search_results(ModelRc::from(m.search_results.clone()));
+        app.set_menu_playlists(ModelRc::from(m.menu_playlists.clone()));
+        app.set_search_top_songs(ModelRc::from(m.search_top_songs.clone()));
+        app.set_search_more_col_1(ModelRc::from(m.search_more_col_1.clone()));
+        app.set_search_more_col_2(ModelRc::from(m.search_more_col_2.clone()));
         app.set_search_cards(ModelRc::from(m.search_cards.clone()));
         app.set_queue_items(ModelRc::from(m.queue_items.clone()));
         app.set_lyric_lines(ModelRc::from(m.lyric_lines.clone()));
@@ -285,6 +504,7 @@ impl UiModels {
         app.set_inspect_candidates(ModelRc::from(m.inspect_candidates.clone()));
         app.set_spotify_playlists(ModelRc::from(m.spotify_playlists.clone()));
         app.set_settings_tab_vis(ModelRc::from(m.settings_tab_vis.clone()));
+        app.set_whats_new_notes(ModelRc::from(m.whats_new_notes.clone()));
         m
     }
 
@@ -292,8 +512,21 @@ impl UiModels {
         clear_vec_model_if_nonempty(&self.mixes_col_1);
         clear_vec_model_if_nonempty(&self.mixes_col_2);
         clear_vec_model_if_nonempty(&self.mixes_col_3);
+        clear_vec_model_if_nonempty(&self.mixes_col_4);
         clear_vec_model_if_nonempty(&self.listen_again_cards);
+        clear_vec_model_if_nonempty(&self.home_tracks_2_col_1);
+        clear_vec_model_if_nonempty(&self.home_tracks_2_col_2);
+        clear_vec_model_if_nonempty(&self.home_tracks_2_col_3);
+        clear_vec_model_if_nonempty(&self.home_tracks_2_col_4);
+        clear_vec_model_if_nonempty(&self.home_extra_shelves);
+        self.home_extra_card_models.borrow_mut().clear();
         clear_vec_model_if_nonempty(&self.explore_cards);
+        clear_vec_model_if_nonempty(&self.explore_col_1);
+        clear_vec_model_if_nonempty(&self.explore_col_2);
+        clear_vec_model_if_nonempty(&self.explore_col_3);
+        clear_vec_model_if_nonempty(&self.explore_cards_2);
+        clear_vec_model_if_nonempty(&self.suggestion_queries);
+        clear_vec_model_if_nonempty(&self.suggestion_entities);
         clear_vec_model_if_nonempty(&self.library_col_1);
         clear_vec_model_if_nonempty(&self.library_col_2);
         clear_vec_model_if_nonempty(&self.library_col_3);
@@ -302,7 +535,12 @@ impl UiModels {
         clear_vec_model_if_nonempty(&self.history_col_2);
         clear_vec_model_if_nonempty(&self.history_col_3);
         clear_vec_model_if_nonempty(&self.download_items);
-        clear_vec_model_if_nonempty(&self.search_results);
+        clear_vec_model_if_nonempty(&self.collection_tracks);
+        clear_vec_model_if_nonempty(&self.collection_suggestions);
+        clear_vec_model_if_nonempty(&self.menu_playlists);
+        clear_vec_model_if_nonempty(&self.search_top_songs);
+        clear_vec_model_if_nonempty(&self.search_more_col_1);
+        clear_vec_model_if_nonempty(&self.search_more_col_2);
         clear_vec_model_if_nonempty(&self.search_cards);
         clear_vec_model_if_nonempty(&self.queue_items);
         clear_vec_model_if_nonempty(&self.lyric_lines);
@@ -311,6 +549,7 @@ impl UiModels {
         clear_vec_model_if_nonempty(&self.inspect_master_rows);
         clear_vec_model_if_nonempty(&self.inspect_candidates);
         clear_vec_model_if_nonempty(&self.spotify_playlists);
+        clear_vec_model_if_nonempty(&self.whats_new_notes);
     }
 }
 
@@ -326,14 +565,16 @@ fn clear_vec_model_if_nonempty<T: Clone + 'static>(model: &VecModel<T>) -> bool 
     true
 }
 
-fn sync_vec_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: &[T]) {
+fn sync_vec_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: &[T]) -> bool {
     use slint::Model;
     let old_len = model.row_count();
     let new_len = next.len();
     let shared = old_len.min(new_len);
+    let mut changed = old_len != new_len;
     for (i, item) in next.iter().take(shared).enumerate() {
         if model.row_data(i).as_ref() != Some(item) {
             model.set_row_data(i, item.clone());
+            changed = true;
         }
     }
     for item in next.iter().skip(old_len) {
@@ -343,13 +584,24 @@ fn sync_vec_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: &[T
         let last = model.row_count() - 1;
         model.remove(last);
     }
+    changed
 }
 
-pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    rt: &Handle,
+    initial_config: AppConfig,
+    mut instance_guard: SingleInstanceGuard,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app = AppWindow::new()?;
     let mut initial_state = ShellState::new(initial_config.clone());
     if let Some(saved) = SavedSession::load() {
         initial_state.restore_saved_session(saved);
+    }
+    let has_local_cookies =
+        crate::auth::load_local_cookies_sync(&initial_config.cookies_file).is_some();
+    initial_state.restore_startup_cache(StartupCache::load(), has_local_cookies);
+    if has_local_cookies {
+        reload_cached_account_avatar(&app, true);
     }
     let state = Rc::new(RefCell::new(initial_state));
     let img_cache = Rc::new(RefCell::new(UiImageCache::new()));
@@ -358,6 +610,9 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     app.set_dark_mode(initial_config.dark_mode);
     app.set_glass_mode(initial_config.glass_mode);
     app.set_sidebar_collapsed(initial_config.sidebar_collapsed);
+    app.set_nav_layout(SharedString::from(&initial_config.nav_layout));
+    app.set_dynamic_color(initial_config.dynamic_color);
+    app.set_cat_icons(initial_config.cat_icons);
     app.set_yt_dlp_path(SharedString::from(&initial_config.yt_dlp_path));
     app.set_cookies_from_browser(SharedString::from(&initial_config.cookies_from_browser));
     app.set_cookies_file(SharedString::from(&initial_config.cookies_file));
@@ -366,6 +621,9 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     app.set_lyrics_autoscroll(initial_config.lyrics_autoscroll);
     app.set_lyrics_show_instrumental(initial_config.lyrics_show_instrumental);
     app.set_close_to_tray(initial_config.close_to_tray);
+    app.set_app_version(SharedString::from(crate::core::updater::CURRENT_VERSION));
+    app.set_auto_check_updates(initial_config.auto_check_updates);
+    app.set_update_channel(SharedString::from(&initial_config.update_channel));
     app.set_discord_rpc_enabled(initial_config.discord_rpc_enabled);
     app.set_discord_show_paused(initial_config.discord_show_paused);
     app.set_discord_hide_details(initial_config.discord_hide_details);
@@ -415,6 +673,21 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     let discord_rpc = Rc::new(RefCell::new(DiscordRpcBridge::new(
         DiscordRpcConfig::from_app_config(&initial_config),
     )));
+
+    let ui_tx_instance = ui_tx.clone();
+    let weak_for_instance = app.as_weak();
+    let sched_instance = Arc::clone(&drain_scheduled);
+    instance_guard.start_listener(move || {
+        let _ = ui_tx_instance.send(UiEvent::ActivateWindow);
+        if !sched_instance.swap(true, Ordering::AcqRel) {
+            let weak = weak_for_instance.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.invoke_drain_ui_events();
+                }
+            });
+        }
+    });
 
     let ui_tx_tray = ui_tx.clone();
     let weak_for_tray = app.as_weak();
@@ -467,6 +740,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
                         &mut img_cache.borrow_mut(),
                         &models,
                         &app,
+                        &tx,
                     );
                 }
                 slint::CloseRequestResponse::HideWindow
@@ -480,6 +754,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     }
 
     let ui_rx = Rc::new(RefCell::new(ui_rx));
+    let thumb_flush_armed = Rc::new(std::cell::Cell::new(false));
     {
         let weak = app.as_weak();
         let state = Rc::clone(&state);
@@ -489,6 +764,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
         let discord = Rc::clone(&discord_rpc);
         let ui_rx = Rc::clone(&ui_rx);
         let sched = Arc::clone(&drain_scheduled);
+        let thumb_armed = Rc::clone(&thumb_flush_armed);
         let tx = cmd_tx.clone();
         app.on_drain_ui_events(move || {
             sched.store(false, Ordering::Release);
@@ -497,11 +773,16 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
             };
             let mut sync_kind = UiSyncKind::None;
             let mut tray_actions = Vec::new();
+            let mut activate_window = false;
             {
                 let mut rx = ui_rx.borrow_mut();
                 while let Ok(ev) = rx.try_recv() {
                     if let UiEvent::TrayControl(act) = ev {
                         tray_actions.push(act);
+                        continue;
+                    }
+                    if matches!(ev, UiEvent::ActivateWindow) {
+                        activate_window = true;
                         continue;
                     }
                     let kind = apply_ui_event(
@@ -512,6 +793,18 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
                         ev,
                     );
                     sync_kind = sync_kind.merge(kind);
+                }
+            }
+
+            if activate_window {
+                let hidden = state.borrow().window_hidden;
+                if hidden {
+                    restore_window_from_tray(&mut state.borrow_mut(), &app);
+                    sync_kind = UiSyncKind::Full;
+                } else {
+                    app.window().set_minimized(false);
+                    let _ = app.show();
+                    focus_window_platform(&app);
                 }
             }
 
@@ -532,6 +825,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
                                 &mut img_cache.borrow_mut(),
                                 &models,
                                 &app,
+                                &tx,
                             );
                             let _ = app.hide();
                         }
@@ -578,15 +872,62 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
             }
 
             match sync_kind {
-                UiSyncKind::Full => sync_ui(
-                    &mut state.borrow_mut(),
-                    &mut img_cache.borrow_mut(),
-                    &models,
-                    &mut media.borrow_mut(),
-                    &mut discord.borrow_mut(),
-                    &app,
-                    &tx,
-                ),
+                UiSyncKind::Full => {
+                    thumb_armed.set(false);
+                    sync_ui_inner(
+                        &mut state.borrow_mut(),
+                        &mut img_cache.borrow_mut(),
+                        &models,
+                        &mut media.borrow_mut(),
+                        &mut discord.borrow_mut(),
+                        &app,
+                        &tx,
+                        false,
+                    );
+                }
+                UiSyncKind::ThumbsOnly => {
+                    if !img_cache.borrow().has_pending_requests() {
+                        thumb_armed.set(false);
+                        sync_ui_inner(
+                            &mut state.borrow_mut(),
+                            &mut img_cache.borrow_mut(),
+                            &models,
+                            &mut media.borrow_mut(),
+                            &mut discord.borrow_mut(),
+                            &app,
+                            &tx,
+                            true,
+                        );
+                    } else if !thumb_armed.replace(true) {
+                        // Coalesce burst of thumbnail arrivals into ~40 ms batches so startup/scroll
+                        // triggers ~5 light syncs instead of 29 full syncs + MPRIS D-Bus spam.
+                        let weak_t = weak.clone();
+                        let state_t = Rc::clone(&state);
+                        let img_t = Rc::clone(&img_cache);
+                        let models_t = Rc::clone(&models);
+                        let media_t = Rc::clone(&media);
+                        let discord_t = Rc::clone(&discord);
+                        let tx_t = tx.clone();
+                        let armed_t = Rc::clone(&thumb_armed);
+                        slint::Timer::single_shot(Duration::from_millis(40), move || {
+                            if !armed_t.replace(false) {
+                                return;
+                            }
+                            if let Some(app) = weak_t.upgrade() {
+                                sync_ui_inner(
+                                    &mut state_t.borrow_mut(),
+                                    &mut img_t.borrow_mut(),
+                                    &models_t,
+                                    &mut media_t.borrow_mut(),
+                                    &mut discord_t.borrow_mut(),
+                                    &app,
+                                    &tx_t,
+                                    true,
+                                );
+                            }
+                        });
+                    }
+                }
                 UiSyncKind::TickOnly => {
                     let mut s = state.borrow_mut();
                     if let Some(snap) = s.take_session_to_save(false) {
@@ -635,6 +976,47 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     // audio, MPRIS, Discord RPC, and the tray alive until the user clicks Quit.
     app.show()?;
 
+    // Trigger visible one-shot 380ms startup fade + rise after Wayland/Hyprland/Win32 finishes
+    // mapping the window (0.0% idle CPU & 0 KB RAM once settled).
+    {
+        let weak_enter = app.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(220), move || {
+            if let Some(app) = weak_enter.upgrade() {
+                app.set_app_entered(true);
+            }
+        });
+    }
+
+    // Show "What's New" once per new version after startup entrance finishes.
+    if initial_config.last_seen_version.trim() != crate::core::updater::CURRENT_VERSION {
+        let weak_wn = app.as_weak();
+        let state_wn = Rc::clone(&state);
+        let cmd_wn = cmd_tx.clone();
+        slint::Timer::single_shot(Duration::from_millis(750), move || {
+            if let Some(app) = weak_wn.upgrade() {
+                {
+                    let mut s = state_wn.borrow_mut();
+                    s.config.last_seen_version =
+                        crate::core::updater::CURRENT_VERSION.to_string();
+                    let _ = cmd_wn.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                }
+                app.invoke_open_whats_new();
+            }
+        });
+    }
+
+    // Quiet one-shot background update check 4 seconds after launch (0 startup impact).
+    if initial_config.auto_check_updates {
+        let cmd_upd = cmd_tx.clone();
+        let ch = initial_config.update_channel.clone();
+        slint::Timer::single_shot(Duration::from_secs(4), move || {
+            let _ = cmd_upd.send(AppCommand::CheckForUpdates {
+                channel: ch,
+                manual: false,
+            });
+        });
+    }
+
     // On Windows, SMTC requires the native Win32 HWND which is only created after `show()`
     // and the event loop begins running. Attach lazily via a short single-shot timer.
     #[cfg(target_os = "windows")]
@@ -679,6 +1061,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
     slint::run_event_loop_until_quit()?;
     SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
     drop(tray_bridge);
+    drop(instance_guard);
     Ok(())
 }
 
@@ -686,6 +1069,7 @@ pub fn run(rt: &Handle, initial_config: AppConfig) -> Result<(), Box<dyn std::er
 enum UiSyncKind {
     None,
     TickOnly,
+    ThumbsOnly,
     Full,
 }
 
@@ -693,6 +1077,7 @@ impl UiSyncKind {
     fn merge(self, other: Self) -> Self {
         match (self, other) {
             (Self::Full, _) | (_, Self::Full) => Self::Full,
+            (Self::ThumbsOnly, _) | (_, Self::ThumbsOnly) => Self::ThumbsOnly,
             (Self::TickOnly, _) | (_, Self::TickOnly) => Self::TickOnly,
             (Self::None, Self::None) => Self::None,
         }
@@ -709,36 +1094,135 @@ fn apply_ui_event(
     match event {
         UiEvent::HomeLoaded(res) => {
             match res {
-                Ok(feed) => {
+                Ok(raw_feed) => {
+                    // Clone compact feed onto UI `main_arena` and drop Tokio worker's copy so
+                    // Arena #2 drains completely and `malloc_trim(0)` releases JSON heap pages.
+                    let feed = raw_feed.clone();
+                    drop(raw_feed);
+                    if s.active_mood.is_empty() {
+                        let _ = cmd_tx.send(AppCommand::SaveStartupHome(feed.clone()));
+                    }
+                    let had_cached_home = s.content_state == "ready";
                     if !feed.moods.is_empty() && s.active_mood.is_empty() {
                         s.live_moods = feed.moods;
                     }
-                    s.live_home_tracks = feed.tracks;
-                    s.live_home_cards = feed.cards;
+                    // Deduplicate Home memory: keep flat vecs empty when structured shelves hold them.
+                    s.live_home_track_shelves = feed.track_shelves;
+                    s.live_home_tracks = if s.live_home_track_shelves.is_empty() {
+                        feed.tracks
+                    } else {
+                        Vec::new()
+                    };
+                    s.live_home_card_shelves = feed.card_shelves;
+                    s.live_home_cards = if s.live_home_card_shelves.is_empty() {
+                        feed.cards
+                    } else {
+                        Vec::new()
+                    };
+                    s.home_continuation = feed.continuation;
+                    s.home_loading_more = false;
+                    if !had_cached_home {
+                        s.home_scroll_px = 0.0;
+                        s.home_last_synced_scroll_px = 0.0;
+                        s.home_card_shelf_scroll_px.clear();
+                    }
                     s.mixes_page = 1;
                     s.listen_page = 1;
+                    s.home_tracks_2_page = 1;
+                    s.home_shelf_2_page = 1;
                     s.error_message.clear();
-                    s.content_state = if s.live_home_tracks.is_empty() && s.live_home_cards.is_empty() {
+                    s.content_state = if s.live_home_tracks.is_empty()
+                        && s.live_home_track_shelves.is_empty()
+                        && s.live_home_cards.is_empty()
+                        && s.live_home_card_shelves.is_empty()
+                    {
                         "empty".to_string()
                     } else {
                         "ready".to_string()
                     };
                 }
                 Err(err) => {
-                    if !s.preview_enabled {
+                    s.home_loading_more = false;
+                    if !s.preview_enabled && s.content_state != "ready" {
                         s.error_message = err;
                         s.content_state = "error".to_string();
                     }
                 }
             }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::HomeMoreLoaded(res) => {
+            s.home_loading_more = false;
+            if let Ok(raw_extra) = res {
+                let extra = raw_extra.clone();
+                drop(raw_extra);
+                s.home_continuation = extra.continuation;
+                let mut seen_tracks: HashSet<String> = s
+                    .live_home_tracks
+                    .iter()
+                    .chain(s.live_home_track_shelves.iter().flat_map(|sh| sh.tracks.iter()))
+                    .map(|t| t.video_id.clone())
+                    .collect();
+                let mut seen_shelf_titles: HashSet<String> = s
+                    .live_home_card_shelves
+                    .iter()
+                    .map(|sh| sh.title.to_ascii_lowercase())
+                    .collect();
+                for mut tsh in extra.track_shelves {
+                    tsh.tracks.retain(|t| seen_tracks.insert(t.video_id.clone()));
+                    if !tsh.tracks.is_empty() && s.live_home_track_shelves.len() < 2 {
+                        s.live_home_track_shelves.push(tsh);
+                    }
+                }
+                if s.live_home_track_shelves.is_empty() {
+                    for t in extra.tracks {
+                        if seen_tracks.insert(t.video_id.clone()) && s.live_home_tracks.len() < 24 {
+                            s.live_home_tracks.push(t);
+                        }
+                    }
+                }
+                for sh in extra.card_shelves {
+                    if s.live_home_card_shelves.len() >= MAX_HOME_CARD_SHELVES {
+                        break;
+                    }
+                    if !sh.cards.is_empty()
+                        && seen_shelf_titles.insert(sh.title.to_ascii_lowercase())
+                    {
+                        s.live_home_card_shelves.push(sh);
+                    }
+                }
+            }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::PlaylistCoverUpdated {
+            playlist_id,
+            notice,
+        } => {
+            img_cache.invalidate_custom_playlist_cover(&playlist_id);
+            s.status_notice = notice;
             UiSyncKind::Full
         }
         UiEvent::ExploreLoaded(res) => {
             match res {
-                Ok(feed) => {
+                Ok(raw_feed) => {
+                    let feed = raw_feed.clone();
+                    drop(raw_feed);
                     s.live_explore_cards = feed.cards;
+                    s.live_explore_card_shelves = feed.card_shelves;
+                    s.explore_card_shelf_scroll_px.clear();
+                    if let Some(first_tracks) = feed.track_shelves.first() {
+                        s.live_explore_tracks_title = first_tracks.title.clone();
+                        s.live_explore_tracks = first_tracks.tracks.clone();
+                    } else {
+                        s.live_explore_tracks_title = "Trending & top songs".to_string();
+                        s.live_explore_tracks = feed.tracks;
+                    }
                     s.error_message.clear();
-                    s.content_state = if s.live_explore_cards.is_empty() {
+                    s.content_state = if s.live_explore_cards.is_empty()
+                        && s.live_explore_tracks.is_empty()
+                    {
                         "empty".to_string()
                     } else {
                         "ready".to_string()
@@ -751,6 +1235,7 @@ fn apply_ui_event(
                     }
                 }
             }
+            crate::core::mem::trim_heap_now();
             UiSyncKind::Full
         }
         UiEvent::AuthUpdated {
@@ -770,7 +1255,7 @@ fn apply_ui_event(
                     app.set_cookies_from_browser(SharedString::from(""));
                 }
                 app.set_cookies_file(SharedString::from(&cf));
-                let _ = cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
             }
             if authenticated {
                 s.library_state = "empty".to_string();
@@ -783,6 +1268,7 @@ fn apply_ui_event(
                 s.live_history_tracks.clear();
                 s.library_state = "empty".to_string();
                 s.library_error.clear();
+                StartupCache::clear_playlists();
                 reload_cached_account_avatar(app, false);
             }
             UiSyncKind::Full
@@ -798,8 +1284,12 @@ fn apply_ui_event(
             }
             UiSyncKind::None
         }
-        UiEvent::SidebarPlaylistsLoaded(playlists) => {
+        UiEvent::SidebarPlaylistsLoaded(raw_playlists) => {
+            let playlists = raw_playlists.clone();
+            drop(raw_playlists);
+            let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(playlists.clone()));
             s.live_library_playlists = playlists;
+            crate::core::mem::trim_heap_now();
             UiSyncKind::Full
         }
         UiEvent::SpotifyAuthUpdated {
@@ -842,7 +1332,10 @@ fn apply_ui_event(
             s.transfer_total = total;
             s.transfer_current_song = current_song;
             if !title.is_empty() {
-                app.set_transfer_playlist_name(SharedString::from(&title));
+                let current_name = app.get_transfer_playlist_name().to_string();
+                if let Some(next_name) = s.maybe_autofill_transfer_name(&current_name, &title) {
+                    app.set_transfer_playlist_name(SharedString::from(next_name));
+                }
             }
             UiSyncKind::Full
         }
@@ -851,11 +1344,21 @@ fn apply_ui_event(
             match res {
                 Ok(session) => {
                     let (matched, review, not_found, _) = session.counts();
-                    let name = session.playlist_title.clone();
-                    app.set_transfer_playlist_name(SharedString::from(&name));
+                    let source_name = session.playlist_title.clone();
+                    let current_name = app.get_transfer_playlist_name().to_string();
+                    let display_name = if let Some(next_name) =
+                        s.maybe_autofill_transfer_name(&current_name, &source_name)
+                    {
+                        app.set_transfer_playlist_name(SharedString::from(&next_name));
+                        next_name
+                    } else if !current_name.trim().is_empty() {
+                        current_name.trim().to_string()
+                    } else {
+                        source_name
+                    };
                     s.transfer_message = format!(
                         "Loaded {} ({}): {} matched, {} need a look, {} not found.",
-                        name, session.source_name, matched, review, not_found
+                        display_name, session.source_name, matched, review, not_found
                     );
                     s.transfer_filter = if review > 0 {
                         "review".to_string()
@@ -953,6 +1456,7 @@ fn apply_ui_event(
                     s.library_state = "error".to_string();
                 }
             }
+            crate::core::mem::trim_heap_now();
             UiSyncKind::Full
         }
         UiEvent::DownloadsUpdated(entries) => {
@@ -968,9 +1472,12 @@ fn apply_ui_event(
                 return UiSyncKind::None;
             }
             match result {
-                Ok(page) => {
+                Ok(raw_page) => {
+                    let page = raw_page.clone();
+                    drop(raw_page);
                     s.live_search_tracks = page.tracks;
                     s.live_search_cards = page.cards;
+                    s.search_card_shelf_scroll_px = 0.0;
                     s.error_message.clear();
                     s.content_state = "ready".to_string();
                 }
@@ -979,39 +1486,216 @@ fn apply_ui_event(
                     s.content_state = "error".to_string();
                 }
             }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::SearchSuggestionsLoaded { query, suggestions } => {
+            let key = query.trim().to_ascii_lowercase();
+            if !suggestions.queries.is_empty() || !suggestions.items.is_empty() {
+                s.suggestions_cache.put(key.clone(), suggestions.clone());
+            }
+            if !s.suggestions_open {
+                return UiSyncKind::None;
+            }
+            let cur_low = s.suggestions_input.trim().to_ascii_lowercase();
+            if cur_low != key {
+                return UiSyncKind::None;
+            }
+            let mut merged = suggestions;
+            if merged.items.is_empty() {
+                merged.items = s.local_suggestion_matches(&query);
+            }
+            if !merged.queries.is_empty() || !merged.items.is_empty() {
+                s.live_suggestions = merged;
+            }
             UiSyncKind::Full
         }
         UiEvent::CollectionLoaded(res) => {
             match res {
-                Ok(tracks) => {
+                Ok(raw_detail) => {
+                    let detail = raw_detail.clone();
+                    drop(raw_detail);
                     s.status_notice.clear();
-                    if let Some(first) = s.play_track_list(tracks, 0) {
-                        app.set_right_drawer(SharedString::from("queue"));
-                        let _ = cmd_tx.send(AppCommand::PlayTrack { track: first });
-                        if let Some(next_id) = s.next_queue_video_id() {
-                            let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
-                        }
-                        if let Some(seed) = s.take_autoplay_seed_if_needed() {
-                            let _ = cmd_tx.send(AppCommand::LoadAutoplayRadio {
-                                seed_video_id: seed,
+                    s.collection_error.clear();
+                    s.collection_browse_id = detail.browse_id.clone();
+                    s.live_collection_suggestions.clear();
+                    s.collection_suggestions_loading = false;
+                    let col_bare = ShellState::strip_vl(&detail.browse_id);
+                    let can_edit = detail.is_editable
+                        || s.live_library_playlists
+                            .iter()
+                            .any(|p| ShellState::strip_vl(&p.id) == col_bare);
+                    if !s.preview_enabled
+                        && can_edit
+                        && ShellState::is_deletable_playlist(&detail.browse_id)
+                    {
+                        let (seed_ids, exclude_ids) = s.playlist_suggestion_seeds(&detail);
+                        if !seed_ids.is_empty() {
+                            s.collection_suggestions_loading = true;
+                            let _ = cmd_tx.send(AppCommand::LoadCollectionSuggestions {
+                                browse_id: detail.browse_id.clone(),
+                                seed_ids,
+                                exclude_ids,
                             });
                         }
-                    } else {
-                        s.status_notice =
-                            "No playable tracks found in this collection.".to_string();
                     }
+                    s.live_collection = Some(detail);
+                    s.collection_filter.clear();
+                    s.collection_page = 1;
+                    s.collection_state = "ready".to_string();
+                    app.set_collection_filter(SharedString::from(""));
+                }
+                Err(err) => {
+                    s.collection_error = err;
+                    s.collection_state = "error".to_string();
+                    s.live_collection_suggestions.clear();
+                    s.collection_suggestions_loading = false;
+                }
+            }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::CollectionSuggestionsLoaded { browse_id, tracks } => {
+            if s.collection_browse_id != browse_id {
+                return UiSyncKind::None;
+            }
+            s.collection_suggestions_loading = false;
+            let existing_ids: HashSet<&str> = s
+                .live_collection
+                .as_ref()
+                .map(|c| c.tracks.iter().map(|t| t.video_id.as_str()).collect())
+                .unwrap_or_default();
+            s.live_collection_suggestions = tracks
+                .into_iter()
+                .filter(|t| !existing_ids.contains(t.video_id.as_str()) && !s.is_track_hidden(t))
+                .collect();
+            crate::core::mem::trim_heap();
+            UiSyncKind::Full
+        }
+        UiEvent::CollectionQueueLoaded { tracks, play_next } => {
+            match tracks {
+                Ok(list) if !list.is_empty() => {
+                    let count = list.len();
+                    let was_empty = s.queue.items().is_empty();
+                    if was_empty {
+                        if let Some(first) = s.play_track_list(list, 0)
+                            && !s.preview_enabled
+                        {
+                            let _ = cmd_tx.send(AppCommand::PlayTrack { track: first });
+                        }
+                    } else if play_next {
+                        for t in list.into_iter().rev() {
+                            s.queue.play_next(t);
+                        }
+                        s.status_notice = format!("Queued {count} tracks to play next.");
+                    } else {
+                        for t in list {
+                            s.queue.add_to_end(t);
+                        }
+                        s.status_notice = format!("Added {count} tracks to queue.");
+                    }
+                }
+                Ok(_) => {
+                    s.status_notice = "No playable tracks found in this playlist.".to_string();
                 }
                 Err(err) => {
                     s.status_notice = err;
                 }
             }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::PlaylistCreated { card, notice } => {
+            let new_bare = ShellState::strip_vl(&card.id).to_string();
+            s.live_library_playlists
+                .retain(|p| ShellState::strip_vl(&p.id) != new_bare);
+            // Insert right after "Liked Music" (index 1) or at top so it appears in Sidebar immediately!
+            let insert_pos = usize::from(
+                s.live_library_playlists.first().is_some_and(|p| {
+                    p.id == "LM"
+                        || p.id == "VLLM"
+                        || p.title.eq_ignore_ascii_case("Liked Music")
+                }),
+            );
+            s.live_library_playlists.insert(insert_pos, card);
+            let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
+                s.live_library_playlists.clone(),
+            ));
+            s.status_notice = notice;
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::PlaylistDeleted {
+            playlist_id,
+            notice,
+        } => {
+            let bare = ShellState::strip_vl(&playlist_id).to_string();
+            s.live_library_playlists
+                .retain(|p| ShellState::strip_vl(&p.id) != bare);
+            img_cache.invalidate_custom_playlist_cover(&playlist_id);
+            let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
+                s.live_library_playlists.clone(),
+            ));
+            if s.history.current() == "collection"
+                && ShellState::strip_vl(&s.collection_browse_id) == bare
+            {
+                s.live_collection = None;
+                s.collection_browse_id.clear();
+                s.history.navigate("home");
+            }
+            s.status_notice = notice;
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::CollectionPlayNowLoaded { tracks, shuffle } => {
+            match tracks {
+                Ok(list) if !list.is_empty() => {
+                    s.status_notice.clear();
+                    let start = if shuffle {
+                        (std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.subsec_nanos() as usize)
+                            .unwrap_or(0))
+                            % list.len()
+                    } else {
+                        0
+                    };
+                    if let Some(first) = s.play_track_list(list, start) {
+                        if shuffle && !s.queue.is_shuffle() {
+                            s.queue.toggle_shuffle();
+                        }
+                        if !s.preview_enabled {
+                            let _ = cmd_tx.send(AppCommand::PlayTrack { track: first });
+                            if let Some(next_id) = s.next_queue_video_id() {
+                                let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {
+                    s.status_notice = "No playable tracks found in this playlist.".to_string();
+                }
+                Err(err) => {
+                    s.status_notice = err;
+                }
+            }
+            crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::Notice(msg) => {
+            s.status_notice = msg;
             UiSyncKind::Full
         }
         UiEvent::ThumbLoaded { url, kind, thumb } => {
             let img = thumb.to_slint_image();
             let backdrop = thumb.to_backdrop_image();
-            img_cache.insert(url, kind, img, thumb.ambient_rgb, backdrop);
-            UiSyncKind::Full
+            let ambient_rgb = thumb.ambient_rgb;
+            drop(thumb);
+            img_cache.insert(url, kind, img, ambient_rgb, backdrop);
+            if !img_cache.has_pending_requests() {
+                crate::core::mem::trim_heap_now();
+            }
+            UiSyncKind::ThumbsOnly
         }
         UiEvent::ThumbFailed { url, kind } => {
             img_cache.mark_failed(url, kind);
@@ -1102,7 +1786,11 @@ fn apply_ui_event(
             if s.preview_enabled || s.queue.items().is_empty() {
                 return UiSyncKind::None;
             }
-            let added = s.queue.append_radio_tracks(tracks, 20);
+            let filtered: Vec<Track> = tracks
+                .into_iter()
+                .filter(|t| !s.is_track_hidden(t))
+                .collect();
+            let added = s.queue.append_radio_tracks(filtered, 20);
             if added > 0 {
                 if let Some(next_id) = s.next_queue_video_id() {
                     let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
@@ -1115,12 +1803,12 @@ fn apply_ui_event(
             if !s.config.prefer_hls {
                 s.config.prefer_hls = true;
                 app.set_prefer_hls(true);
-                let _ = cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
             }
             UiSyncKind::None
         }
         UiEvent::MediaControl(action) => apply_media_action(s, cmd_tx, action),
-        UiEvent::TrayControl(_) => UiSyncKind::None,
+        UiEvent::TrayControl(_) | UiEvent::ActivateWindow => UiSyncKind::None,
         UiEvent::ConfigSaved(res) => {
             match res {
                 Ok(()) => app.set_settings_saved_note(SharedString::from("Saved to config.toml")),
@@ -1129,6 +1817,66 @@ fn apply_ui_event(
                 }
             }
             UiSyncKind::None
+        }
+        UiEvent::UpdateChecked { manual, result } => {
+            s.update_checking = false;
+            match result {
+                Ok(crate::core::updater::UpdateCheckResult::UpToDate { current }) => {
+                    s.pending_update = None;
+                    s.update_status_note = format!("Lyra {current} is up to date.");
+                    if manual {
+                        s.status_notice = s.update_status_note.clone();
+                    }
+                }
+                Ok(crate::core::updater::UpdateCheckResult::Available(info)) => {
+                    let ver = info.version.clone();
+                    s.update_status_note = format!("Lyra {ver} is ready to install.");
+                    s.update_banner_dismissed = false;
+                    s.pending_update = Some(*info);
+                    if manual {
+                        s.whats_new_for_update = true;
+                        s.whats_new_open = true;
+                    }
+                }
+                Err(err) => {
+                    s.update_status_note = format!("Update check failed: {err}");
+                    if manual {
+                        s.status_notice = s.update_status_note.clone();
+                    }
+                }
+            }
+            UiSyncKind::Full
+        }
+        UiEvent::UpdateDownloadProgress(ratio) => {
+            s.update_download_progress = ratio.clamp(0.0, 1.0);
+            app.set_update_download_progress(s.update_download_progress);
+            UiSyncKind::None
+        }
+        UiEvent::UpdateInstallFinished(res) => {
+            s.update_installing = false;
+            match res {
+                Ok(crate::core::updater::InstallOutcome::Restarting(msg)) => {
+                    s.update_status_note = msg;
+                    SavedSession::save_or_clear(s.snapshot_session().as_ref());
+                    let _ = cmd_tx.send(AppCommand::AudioStop);
+                    let _ = slint::quit_event_loop();
+                }
+                Ok(crate::core::updater::InstallOutcome::SystemPackage { notice, .. }) => {
+                    s.update_status_note = format!("{notice} (command copied to clipboard)");
+                    s.status_notice = s.update_status_note.clone();
+                    s.whats_new_open = false;
+                }
+                Ok(crate::core::updater::InstallOutcome::OpenedExternal(msg)) => {
+                    s.update_status_note = msg.clone();
+                    s.status_notice = msg;
+                    s.whats_new_open = false;
+                }
+                Err(err) => {
+                    s.update_status_note = format!("Update failed: {err}");
+                    s.status_notice = s.update_status_note.clone();
+                }
+            }
+            UiSyncKind::Full
         }
     }
 }
@@ -1260,14 +2008,46 @@ fn apply_media_action(
     }
 }
 
+fn sync_audio_tick_interval(
+    s: &mut ShellState,
+    app: &AppWindow,
+    cmd_tx: &UnboundedSender<AppCommand>,
+) {
+    let target_ms = if s.window_hidden {
+        TICK_INTERVAL_TRAY_MS
+    } else if s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics" {
+        TICK_INTERVAL_FAST_MS
+    } else {
+        TICK_INTERVAL_NORMAL_MS
+    };
+    if s.last_tick_interval_ms != target_ms {
+        s.last_tick_interval_ms = target_ms;
+        let _ = cmd_tx.send(AppCommand::SetTickIntervalMs(target_ms));
+    }
+}
+
 fn hide_window_to_tray(
     s: &mut ShellState,
     img_cache: &mut UiImageCache,
     models: &UiModels,
     app: &AppWindow,
+    cmd_tx: &UnboundedSender<AppCommand>,
 ) {
     s.window_hidden = true;
+    s.suggestions_open = false;
+    s.live_suggestions = Default::default();
+    s.suggestions_cache.clear();
+    s.track_menu_track = None;
+    s.playlist_menu_id = None;
+    s.whats_new_open = false;
+    sync_audio_tick_interval(s, app, cmd_tx);
     app.set_settings_open(false);
+    app.set_whats_new_open(false);
+    app.set_suggestions_open(false);
+    app.set_track_menu_open(false);
+    app.set_playlist_menu_open(false);
+    app.set_collection_has_cover(false);
+    app.set_collection_cover(Image::default());
     models.clear_all_for_tray();
     img_cache.clear_all();
     app.set_now_has_cover(false);
@@ -1276,6 +2056,8 @@ fn hide_window_to_tray(
     app.set_now_cover_large(Image::default());
     app.set_lyrics_has_backdrop(false);
     app.set_lyrics_backdrop(Image::default());
+    app.set_search_top_result_has_cover(false);
+    app.set_search_top_result_cover(Image::default());
     app.set_has_account_avatar(false);
     app.set_account_avatar(Image::default());
     app.set_cat_mascot(Image::default());
@@ -1284,8 +2066,8 @@ fn hide_window_to_tray(
     app.set_cat_empty(Image::default());
     app.set_cat_error(Image::default());
     crate::core::mem::trim_heap_now();
-    // Run one more trim right after the Wayland/OS surface unmaps its software framebuffer.
-    slint::Timer::single_shot(Duration::from_millis(60), || {
+    // Run one more trim after the OS window surface unmaps its software framebuffer.
+    slint::Timer::single_shot(Duration::from_millis(120), || {
         crate::core::mem::trim_heap_now();
     });
 }
@@ -1309,12 +2091,27 @@ fn reload_cached_account_avatar(app: &AppWindow, is_authenticated: bool) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn focus_window_platform(app: &AppWindow) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(wh) = app.window().window_handle().window_handle()
+        && let RawWindowHandle::Win32(h) = wh.as_raw()
+    {
+        crate::integrations::single_instance::focus_hwnd(h.hwnd.get());
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn focus_window_platform(_app: &AppWindow) {}
+
 fn restore_window_from_tray(s: &mut ShellState, app: &AppWindow) {
     s.window_hidden = false;
     let scale = app.window().scale_factor().max(1.0);
     cat_assets::load_cat_assets(app, scale);
     reload_cached_account_avatar(app, s.is_authenticated);
+    app.window().set_minimized(false);
     let _ = app.show();
+    focus_window_platform(app);
 }
 
 fn sync_discord_rpc(s: &ShellState, discord: &mut DiscordRpcBridge) {
@@ -1480,14 +2277,18 @@ fn to_track_item(
     downloaded: bool,
     is_placeholder: bool,
     fetch_missing: bool,
+    release_when_offscreen: bool,
     list_size: ThumbSize,
+    budget: &mut ThumbFetchBudget,
     img_cache: &mut UiImageCache,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) -> TrackItem {
     let cover = if is_placeholder {
         None
-    } else if fetch_missing {
+    } else if budget.allow(t.thumbnail_url.as_deref(), list_size, fetch_missing) {
         img_cache.lookup_or_request(t.thumbnail_url.as_deref(), list_size, cmd_tx)
+    } else if release_when_offscreen {
+        None
     } else {
         img_cache.lookup_cached_only(t.thumbnail_url.as_deref(), list_size)
     };
@@ -1496,6 +2297,8 @@ fn to_track_item(
         id: SharedString::from(&t.video_id),
         title: SharedString::from(&t.title),
         subtitle: SharedString::from(t.subtitle()),
+        artist: SharedString::from(t.artists.join(", ")),
+        album: SharedString::from(t.album.as_deref().unwrap_or("")),
         duration: SharedString::from(t.duration_label()),
         liked,
         downloaded,
@@ -1505,18 +2308,23 @@ fn to_track_item(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn to_card_item(
     c: &ShelfCard,
     is_placeholder: bool,
     fetch_missing: bool,
+    release_when_offscreen: bool,
     card_size: ThumbSize,
+    budget: &mut ThumbFetchBudget,
     img_cache: &mut UiImageCache,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) -> ShelfCardItem {
     let cover = if is_placeholder {
         None
-    } else if fetch_missing {
+    } else if budget.allow(c.thumbnail_url.as_deref(), card_size, fetch_missing) {
         img_cache.lookup_or_request(c.thumbnail_url.as_deref(), card_size, cmd_tx)
+    } else if release_when_offscreen {
+        None
     } else {
         img_cache.lookup_cached_only(c.thumbnail_url.as_deref(), card_size)
     };
@@ -1588,135 +2396,192 @@ pub(super) fn sync_ui(
     app: &AppWindow,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) {
+    sync_ui_inner(s, img_cache, models, media, discord, app, cmd_tx, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_ui_inner(
+    s: &mut ShellState,
+    img_cache: &mut UiImageCache,
+    models: &UiModels,
+    media: &mut Option<MediaControlsBridge>,
+    discord: &mut DiscordRpcBridge,
+    app: &AppWindow,
+    cmd_tx: &UnboundedSender<AppCommand>,
+    thumbs_only: bool,
+) {
     if s.window_hidden {
-        sync_media_controls(s, media, true);
-        sync_discord_rpc(s, discord);
+        if !thumbs_only {
+            sync_audio_tick_interval(s, app, cmd_tx);
+            sync_media_controls(s, media, true);
+            sync_discord_rpc(s, discord);
+        }
         return;
     }
 
     let active_view = s.history.current().to_string();
     let queue_drawer_open = app.get_right_drawer() == "queue";
+    let is_placeholder = s.preview_enabled;
 
-    app.set_active_view(SharedString::from(&active_view));
-    app.set_can_go_back(s.history.can_go_back());
-    app.set_can_go_forward(s.history.can_go_forward());
-    app.set_preview_placeholders(s.preview_enabled);
-    app.set_is_authenticated(s.is_authenticated);
-    app.set_google_login_busy(s.google_login_busy);
-    app.set_auth_status_note(SharedString::from(&s.auth_status_note));
-    if let Some(profile) = &s.account_profile {
-        app.set_account_name(SharedString::from(&profile.name));
-        app.set_account_handle(SharedString::from(&profile.handle));
-        app.set_account_email(SharedString::from(&profile.email));
-    } else {
-        app.set_account_name(SharedString::from(""));
-        app.set_account_handle(SharedString::from(""));
-        app.set_account_email(SharedString::from(""));
-    }
-    app.set_library_state(SharedString::from(if s.preview_enabled {
-        "ready"
-    } else {
-        s.library_state.as_str()
-    }));
-    app.set_library_error(SharedString::from(&s.library_error));
-    app.set_downloads_summary(SharedString::from(s.downloads_summary()));
-    app.set_download_status(SharedString::from(&s.download_status));
-    app.set_active_mood(SharedString::from(&s.active_mood));
-    app.set_submitted_query(SharedString::from(&s.submitted_query));
-    app.set_search_filter(SharedString::from(&s.search_filter));
-    app.set_error_message(SharedString::from(&s.error_message));
-    app.set_status_notice(SharedString::from(&s.status_notice));
-
-    let (tracks_src, cards_src, explore_src, search_tracks_src, search_cards_src, is_placeholder) =
-        if s.preview_enabled {
-            let mood = s.active_mood.clone();
-            let query = s.submitted_query.clone();
-            let cat = s.placeholder_catalog();
-            let home_t: Vec<Track> = filter_placeholder_by_mood(&cat.tracks, &mood)
-                .into_iter()
-                .cloned()
-                .collect();
-            let home_c: Vec<ShelfCard> = cat.cards.iter().map(|(c, _)| c.clone()).collect();
-            let search_t: Vec<Track> = filter_placeholder_by_query(&cat.tracks, &query)
-                .into_iter()
-                .cloned()
-                .collect();
-            (home_t, home_c.clone(), home_c, search_t, Vec::new(), true)
+    if !thumbs_only {
+        sync_audio_tick_interval(s, app, cmd_tx);
+        app.set_active_view(SharedString::from(&active_view));
+        app.set_can_go_back(s.history.can_go_back());
+        app.set_can_go_forward(s.history.can_go_forward());
+        app.set_preview_placeholders(s.preview_enabled);
+        app.set_is_authenticated(s.is_authenticated);
+        app.set_google_login_busy(s.google_login_busy);
+        app.set_auth_status_note(SharedString::from(&s.auth_status_note));
+        if let Some(profile) = &s.account_profile {
+            app.set_account_name(SharedString::from(&profile.name));
+            app.set_account_handle(SharedString::from(&profile.handle));
+            app.set_account_email(SharedString::from(&profile.email));
         } else {
-            (
-                s.live_home_tracks.clone(),
-                s.live_home_cards.clone(),
-                s.live_explore_cards.clone(),
-                s.live_search_tracks.clone(),
-                s.live_search_cards.clone(),
-                false,
-            )
+            app.set_account_name(SharedString::from(""));
+            app.set_account_handle(SharedString::from(""));
+            app.set_account_email(SharedString::from(""));
+        }
+        app.set_library_state(SharedString::from(if s.preview_enabled {
+            "ready"
+        } else {
+            s.library_state.as_str()
+        }));
+        app.set_library_error(SharedString::from(&s.library_error));
+        app.set_downloads_summary(SharedString::from(s.downloads_summary()));
+        app.set_download_status(SharedString::from(&s.download_status));
+        app.set_active_mood(SharedString::from(&s.active_mood));
+        app.set_submitted_query(SharedString::from(&s.submitted_query));
+        app.set_search_filter(SharedString::from(&s.search_filter));
+        app.set_error_message(SharedString::from(&s.error_message));
+        let notice_lower = s.status_notice.to_ascii_lowercase();
+        let show_settings_btn = notice_lower.contains("settings")
+            || notice_lower.contains("sign in")
+            || notice_lower.contains("cookie")
+            || notice_lower.contains("yt-dlp");
+        app.set_status_notice(SharedString::from(&s.status_notice));
+        app.set_status_notice_show_settings(show_settings_btn);
+        if s.status_notice != s.last_synced_notice {
+            s.last_synced_notice = s.status_notice.clone();
+            if !s.status_notice.is_empty() && !show_settings_btn {
+                let expected = SharedString::from(&s.status_notice);
+                let weak_notice = app.as_weak();
+                slint::Timer::single_shot(Duration::from_secs(4), move || {
+                    if let Some(app) = weak_notice.upgrade()
+                        && app.get_status_notice() == expected
+                    {
+                        app.invoke_dismiss_notice();
+                    }
+                });
+            }
+        }
+
+        let mood_labels: Vec<SharedString> = if !s.preview_enabled && !s.live_moods.is_empty() {
+            s.live_moods
+                .iter()
+                .map(|m| SharedString::from(&m.label))
+                .collect()
+        } else {
+            ["Feel good", "Relax", "Focus", "Energize", "Workout", "Sleep", "Commute", "Sad"]
+                .into_iter()
+                .map(SharedString::from)
+                .collect()
         };
+        sync_vec_model(&models.mood_labels, &mood_labels);
 
-    let mood_labels: Vec<SharedString> = if !s.preview_enabled && !s.live_moods.is_empty() {
-        s.live_moods
-            .iter()
-            .map(|m| SharedString::from(&m.label))
-            .collect()
-    } else {
-        ["Feel good", "Relax", "Focus", "Energize", "Workout", "Sleep", "Commute", "Sad"]
-            .into_iter()
-            .map(SharedString::from)
-            .collect()
-    };
-    sync_vec_model(&models.mood_labels, &mood_labels);
+        let content_state = if s.preview_enabled {
+            "ready"
+        } else {
+            s.content_state.as_str()
+        };
+        app.set_content_state(SharedString::from(content_state));
 
-    let content_state = if s.preview_enabled {
-        "ready"
-    } else {
-        s.content_state.as_str()
-    };
-    app.set_content_state(SharedString::from(content_state));
+        if !s.is_authenticated && app.get_has_account_avatar() {
+            app.set_has_account_avatar(false);
+            app.set_account_avatar(Image::default());
+        }
+
+        app.set_spotify_signed_in(s.spotify_signed_in);
+        app.set_spotify_login_busy(s.spotify_login_busy);
+        app.set_spotify_account_name(SharedString::from(&s.spotify_account_name));
+        app.set_selected_spotify_id(SharedString::from(&s.selected_spotify_id));
+        app.set_transfer_badge(SharedString::from(s.transfer_sidebar_badge()));
+        app.set_transfer_progress_ratio(s.transfer_progress_ratio());
+
+        // Auto-Updater & What's New state (0 retained lines while modal is closed)
+        app.set_auto_check_updates(s.config.auto_check_updates);
+        app.set_update_channel(SharedString::from(&s.config.update_channel));
+        app.set_update_checking(s.update_checking);
+        app.set_update_installing(s.update_installing);
+        app.set_update_download_progress(s.update_download_progress);
+        app.set_update_available(s.pending_update.is_some());
+        app.set_update_banner_dismissed(s.update_banner_dismissed);
+        app.set_update_latest_version(SharedString::from(
+            s.pending_update
+                .as_ref()
+                .map(|u| u.version.as_str())
+                .unwrap_or(""),
+        ));
+        app.set_update_status_note(SharedString::from(&s.update_status_note));
+        app.set_whats_new_open(s.whats_new_open);
+        if s.whats_new_open {
+            if s.whats_new_for_update
+                && let Some(upd) = &s.pending_update
+            {
+                app.set_whats_new_for_update(true);
+                app.set_whats_new_version(SharedString::from(&upd.version));
+                let lines: Vec<SharedString> =
+                    upd.notes_lines.iter().map(SharedString::from).collect();
+                sync_vec_model(&models.whats_new_notes, &lines);
+            } else {
+                app.set_whats_new_for_update(false);
+                app.set_whats_new_version(SharedString::from(
+                    crate::core::updater::CURRENT_VERSION,
+                ));
+                let lines: Vec<SharedString> = crate::core::updater::bundled_whats_new_lines()
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                sync_vec_model(&models.whats_new_notes, &lines);
+            }
+        } else {
+            clear_vec_model_if_nonempty(&models.whats_new_notes);
+        }
+
+        let settings_open = app.get_settings_open();
+        if settings_open {
+            let ch_items: Vec<AccountChannelItem> = s
+                .account_profile
+                .as_ref()
+                .map(|p| {
+                    p.channels
+                        .iter()
+                        .map(|c| AccountChannelItem {
+                            name: SharedString::from(&c.name),
+                            handle: SharedString::from(&c.handle),
+                            page_id: SharedString::from(&c.page_id),
+                            selected: c.selected,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            sync_vec_model(&models.account_channels, &ch_items);
+        } else {
+            clear_vec_model_if_nonempty(&models.account_channels);
+        }
+    }
 
     // Match exact physical widget pixels so Slint software renderer blits 1:1 without aliasing.
     let scale = app.window().scale_factor().max(1.0);
     let list_size = ThumbSize::list_for_scale(scale);
     let card_size = ThumbSize::card_for_scale(scale);
 
-    // Account avatar is decoded directly from local 0600 disk cache (~6-12 KB) via
-    // `reload_cached_account_avatar` so shelf LRU eviction never wipes it.
-    if !s.is_authenticated && app.get_has_account_avatar() {
-        app.set_has_account_avatar(false);
-        app.set_account_avatar(Image::default());
-    }
-
-    app.set_spotify_signed_in(s.spotify_signed_in);
-    app.set_spotify_login_busy(s.spotify_login_busy);
-    app.set_spotify_account_name(SharedString::from(&s.spotify_account_name));
-    app.set_selected_spotify_id(SharedString::from(&s.selected_spotify_id));
-    app.set_transfer_badge(SharedString::from(s.transfer_sidebar_badge()));
-    app.set_transfer_progress_ratio(s.transfer_progress_ratio());
-
-    let settings_open = app.get_settings_open();
-    if settings_open {
-        let ch_items: Vec<AccountChannelItem> = s
-            .account_profile
-            .as_ref()
-            .map(|p| {
-                p.channels
-                    .iter()
-                    .map(|c| AccountChannelItem {
-                        name: SharedString::from(&c.name),
-                        handle: SharedString::from(&c.handle),
-                        page_id: SharedString::from(&c.page_id),
-                        selected: c.selected,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        sync_vec_model(&models.account_channels, &ch_items);
-    } else {
-        clear_vec_model_if_nonempty(&models.account_channels);
-    }
-
     // Sync ONLY the currently visible view and clear off-screen models so evicted
     // `slint::Image` RGBA buffers are immediately released from RAM.
+    let view_switched = s.last_synced_view != active_view;
     let mut freed_offscreen = false;
+    if view_switched {
+        freed_offscreen |= img_cache.evict_card_thumbs();
+    }
 
     if active_view == "transfer" {
         app.set_transfer_status(SharedString::from(&s.transfer_status));
@@ -1915,11 +2780,134 @@ pub(super) fn sync_ui(
         freed_offscreen |= clear_vec_model_if_nonempty(&models.spotify_playlists);
         freed_offscreen |= img_cache.evict_transfer_covers();
     }
+    // Hard per-frame thumbnail fetch budget (<= 29 unique keys) guarantees active stage +
+    // overlays + Now Playing (<= 31) NEVER exceed the 32-entry LRU cap -> zero blink loops!
+    let mut thumb_budget = ThumbFetchBudget::new(MAX_STAGE_THUMB_BUDGET);
+
+    // Floating Search Suggestions Dropdown (0 widgets & 0 retained images when closed)
+    let show_sug = s.suggestions_open
+        && (!s.live_suggestions.queries.is_empty() || !s.live_suggestions.items.is_empty());
+    app.set_suggestions_open(show_sug);
+    if show_sug {
+        let q_models: Vec<SearchSuggestionQueryItem> = s
+            .live_suggestions
+            .queries
+            .iter()
+            .take(6)
+            .map(|q| SearchSuggestionQueryItem {
+                query: SharedString::from(&q.query),
+                is_history: q.is_history,
+            })
+            .collect();
+        let e_models: Vec<SearchSuggestionEntityItem> = s
+            .live_suggestions
+            .items
+            .iter()
+            .take(5)
+            .map(|it| match it {
+                crate::innertube::SearchSuggestionItem::Track(t) => {
+                    let cov = if thumb_budget.allow(t.thumbnail_url.as_deref(), list_size, true) {
+                        img_cache.lookup_or_request(t.thumbnail_url.as_deref(), list_size, cmd_tx)
+                    } else {
+                        img_cache.lookup_cached_only(t.thumbnail_url.as_deref(), list_size)
+                    };
+                    let has_cover = cov.is_some();
+                    SearchSuggestionEntityItem {
+                        id: SharedString::from(&t.video_id),
+                        is_track: true,
+                        title: SharedString::from(&t.title),
+                        subtitle: SharedString::from(format!("Song • {}", t.subtitle())),
+                        cover: cov.unwrap_or_default(),
+                        has_cover,
+                    }
+                }
+                crate::innertube::SearchSuggestionItem::Card(c) => {
+                    let cov = if thumb_budget.allow(c.thumbnail_url.as_deref(), list_size, true) {
+                        img_cache.lookup_or_request(c.thumbnail_url.as_deref(), list_size, cmd_tx)
+                    } else {
+                        img_cache.lookup_cached_only(c.thumbnail_url.as_deref(), list_size)
+                    };
+                    let has_cover = cov.is_some();
+                    SearchSuggestionEntityItem {
+                        id: SharedString::from(&c.id),
+                        is_track: false,
+                        title: SharedString::from(&c.title),
+                        subtitle: SharedString::from(&c.subtitle),
+                        cover: cov.unwrap_or_default(),
+                        has_cover,
+                    }
+                }
+            })
+            .collect();
+        sync_vec_model(&models.suggestion_queries, &q_models);
+        sync_vec_model(&models.suggestion_entities, &e_models);
+    } else {
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.suggestion_queries);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.suggestion_entities);
+    }
+
+    // While the Search Suggestions dropdown is open, pause background thumbnail fetches
+    // so suggestion covers never compete with Home/Explore inside the 32-entry LRU (0 blinking!).
+    let allow_bg_fetch = !show_sug;
+
+    // Sync Queue Drawer BEFORE the main stage so when open its <= 8 covers are prioritized
+    // inside `thumb_budget` without ever triggering LRU eviction against Home/Library.
+    app.set_has_queue(!s.queue.items().is_empty());
+    app.set_queue_total_count(s.queue.items().len() as i32);
+    if queue_drawer_open {
+        let (page_tracks, q_page, q_total) =
+            paginate_flat(s.queue.items(), QUEUE_PAGE_SIZE, s.queue_page);
+        s.queue_page = q_page;
+        app.set_queue_page(q_page as i32);
+        app.set_queue_total_pages(q_total as i32);
+        let queue_models: Vec<TrackItem> = page_tracks
+            .iter()
+            .map(|t| {
+                to_track_item(
+                    t,
+                    s.liked_ids.contains(&t.video_id),
+                    s.downloaded_ids.contains(&t.video_id),
+                    is_placeholder,
+                    allow_bg_fetch,
+                    false,
+                    list_size,
+                    &mut thumb_budget,
+                    img_cache,
+                    cmd_tx,
+                )
+            })
+            .collect();
+        sync_vec_model(&models.queue_items, &queue_models);
+    } else {
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.queue_items);
+    }
+
     if active_view == "home" {
-        let (raw_cols, page, total_pages) = paginate_shelf_3x4(&tracks_src, s.mixes_page);
-        s.mixes_page = page;
-        app.set_mixes_page(page as i32);
-        app.set_mixes_total_pages(total_pages as i32);
+        let placeholder_tracks: Vec<Track> = if is_placeholder {
+            let mood = s.active_mood.clone();
+            let cat = s.placeholder_catalog();
+            filter_placeholder_by_mood(&cat.tracks, &mood)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (mixes_title, tracks_ref): (&str, &[Track]) = if is_placeholder {
+            ("Song mixes", &placeholder_tracks)
+        } else if let Some(first_sh) = s.live_home_track_shelves.first() {
+            (first_sh.title.as_str(), first_sh.tracks.as_slice())
+        } else {
+            ("Song mixes", &s.live_home_tracks)
+        };
+        app.set_home_mixes_title(SharedString::from(mixes_title));
+        let mixes_fetch = allow_bg_fetch && s.home_scroll_px < 160.0;
+        let raw_mixes: Vec<Track> = tracks_ref
+            .iter()
+            .filter(|t| !s.is_track_hidden(t))
+            .cloned()
+            .collect();
+        let (raw_cols, _, _) = paginate_shelf_4x3(&raw_mixes, 1);
         let col_1: Vec<TrackItem> = raw_cols[0]
             .iter()
             .map(|t| {
@@ -1928,8 +2916,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    mixes_fetch,
+                    !mixes_fetch,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -1943,8 +2933,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    mixes_fetch,
+                    !mixes_fetch,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -1958,43 +2950,433 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    mixes_fetch,
+                    !mixes_fetch,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
             })
             .collect();
-        sync_vec_model(&models.mixes_col_1, &col_1);
-        sync_vec_model(&models.mixes_col_2, &col_2);
-        sync_vec_model(&models.mixes_col_3, &col_3);
-
-        let (raw_cards, l_page, l_total) =
-            paginate_flat(&cards_src, LISTEN_PAGE_SIZE, s.listen_page);
-        s.listen_page = l_page;
-        app.set_listen_page(l_page as i32);
-        app.set_listen_total_pages(l_total as i32);
-        let page_cards: Vec<ShelfCardItem> = raw_cards
+        let col_4: Vec<TrackItem> = raw_cols[3]
             .iter()
-            .map(|c| to_card_item(c, is_placeholder, true, card_size, img_cache, cmd_tx))
+            .map(|t| {
+                to_track_item(
+                    t,
+                    s.liked_ids.contains(&t.video_id),
+                    s.downloaded_ids.contains(&t.video_id),
+                    is_placeholder,
+                    mixes_fetch,
+                    !mixes_fetch,
+                    list_size,
+                    &mut thumb_budget,
+                    img_cache,
+                    cmd_tx,
+                )
+            })
             .collect();
-        sync_vec_model(&models.listen_again_cards, &page_cards);
+        let mixes_changed = sync_vec_model(&models.mixes_col_1, &col_1)
+            | sync_vec_model(&models.mixes_col_2, &col_2)
+            | sync_vec_model(&models.mixes_col_3, &col_3)
+            | sync_vec_model(&models.mixes_col_4, &col_4);
+        if mixes_changed && !mixes_fetch {
+            freed_offscreen = true;
+        }
+
+        // Home Card Shelf 1 (Listen again — up to 14 cards with < > chevrons, fetches visible 9)
+        let placeholder_cards: Vec<ShelfCard> = if is_placeholder {
+            s.placeholder_catalog()
+                .cards
+                .iter()
+                .map(|(c, _)| c.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (shelf1_title, shelf1_ref): (&str, &[ShelfCard]) =
+            if !is_placeholder && !s.live_home_card_shelves.is_empty() {
+                (
+                    s.live_home_card_shelves[0].title.as_str(),
+                    s.live_home_card_shelves[0].cards.as_slice(),
+                )
+            } else if is_placeholder {
+                ("Listen again", placeholder_cards.as_slice())
+            } else {
+                ("Listen again", s.live_home_cards.as_slice())
+            };
+
+        app.set_home_shelf_1_title(SharedString::from(shelf1_title));
+        let listen_fetch = allow_bg_fetch && s.home_scroll_px < 500.0;
+        let listen_slice_len = shelf1_ref.len().min(HOME_CARD_SHELF_LIMIT);
+        let listen_scroll_x = s.home_card_shelf_scroll_px.get(&0).copied().unwrap_or(0.0);
+        let listen_win = card_shelf_fetch_window(listen_slice_len, listen_scroll_x);
+        let page_cards: Vec<ShelfCardItem> = shelf1_ref
+            .iter()
+            .take(listen_slice_len)
+            .enumerate()
+            .map(|(ci, c)| {
+                let want = listen_fetch && listen_win.contains(&ci);
+                to_card_item(
+                    c,
+                    is_placeholder,
+                    want,
+                    !listen_fetch,
+                    card_size,
+                    &mut thumb_budget,
+                    img_cache,
+                    cmd_tx,
+                )
+            })
+            .collect();
+        if sync_vec_model(&models.listen_again_cards, &page_cards) && !listen_fetch {
+            freed_offscreen = true;
+        }
+
+        // Home Track Shelf 2 (Covers & remixes / 2nd Track Shelf — equal-width 4x2 static grid)
+        let (t2_title, t2_ref): (&str, &[Track]) =
+            if !is_placeholder && s.live_home_track_shelves.len() >= 2 {
+                (
+                    s.live_home_track_shelves[1].title.as_str(),
+                    s.live_home_track_shelves[1].tracks.as_slice(),
+                )
+            } else if !is_placeholder && s.live_home_tracks.len() > 12 {
+                ("More picks for you", &s.live_home_tracks[12..])
+            } else {
+                ("", &[])
+            };
+        let t2_filtered: Vec<Track> = t2_ref
+            .iter()
+            .filter(|t| !s.is_track_hidden(t))
+            .cloned()
+            .collect();
+        let has_t2 = !t2_filtered.is_empty();
+        if has_t2 {
+            app.set_home_tracks_2_title(SharedString::from(t2_title));
+            let tracks2_fetch = allow_bg_fetch && s.home_scroll_px < 820.0;
+            let (t2_cols, _, _) = paginate_shelf_4x_rows(&t2_filtered, 2, 1);
+            let tc1: Vec<TrackItem> = t2_cols[0]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        tracks2_fetch,
+                        !tracks2_fetch,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let tc2: Vec<TrackItem> = t2_cols[1]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        tracks2_fetch,
+                        !tracks2_fetch,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let tc3: Vec<TrackItem> = t2_cols[2]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        tracks2_fetch,
+                        !tracks2_fetch,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let tc4: Vec<TrackItem> = t2_cols[3]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        tracks2_fetch,
+                        !tracks2_fetch,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let t2_changed = sync_vec_model(&models.home_tracks_2_col_1, &tc1)
+                | sync_vec_model(&models.home_tracks_2_col_2, &tc2)
+                | sync_vec_model(&models.home_tracks_2_col_3, &tc3)
+                | sync_vec_model(&models.home_tracks_2_col_4, &tc4);
+            if t2_changed && !tracks2_fetch {
+                freed_offscreen = true;
+            }
+        } else {
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_1);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_2);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_3);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_4);
+        }
+
+        // Dynamic infinite Home Card Shelves 2..N: persistent inner `VecModel`s update in-place
+        // without destroying `CardCarouselShelf` widgets or resetting `scroll-x`, and strict
+        // vertical + horizontal viewport windows + `thumb_budget` guarantee zero LRU blinking.
+        if !is_placeholder && s.live_home_card_shelves.len() >= 2 {
+            use slint::Model;
+            let extra_shelves = &s.live_home_card_shelves[1..];
+            let extra_start_y = if has_t2 { 840.0 } else { 640.0 };
+            let mut inner_models = models.home_extra_card_models.borrow_mut();
+
+            while inner_models.len() > extra_shelves.len() {
+                inner_models.pop();
+            }
+            while models.home_extra_shelves.row_count() > extra_shelves.len() {
+                let last = models.home_extra_shelves.row_count() - 1;
+                models.home_extra_shelves.remove(last);
+            }
+
+            for (idx, sh) in extra_shelves.iter().enumerate() {
+                let shelf_y = extra_start_y + (idx as f32) * 320.0;
+                let shelf_fetch = allow_bg_fetch
+                    && (!has_t2 || s.home_scroll_px >= 160.0)
+                    && shelf_y >= s.home_scroll_px - 160.0
+                    && shelf_y <= s.home_scroll_px + 760.0;
+                let card_len = sh.cards.len().min(HOME_CARD_SHELF_LIMIT);
+                let scroll_x = s
+                    .home_card_shelf_scroll_px
+                    .get(&(idx + 1))
+                    .copied()
+                    .unwrap_or(0.0);
+                let win = card_shelf_fetch_window(card_len, scroll_x);
+                let cards: Vec<ShelfCardItem> = sh
+                    .cards
+                    .iter()
+                    .take(card_len)
+                    .enumerate()
+                    .map(|(ci, c)| {
+                        let want = shelf_fetch && win.contains(&ci);
+                        to_card_item(
+                            c,
+                            false,
+                            want,
+                            !shelf_fetch,
+                            card_size,
+                            &mut thumb_budget,
+                            img_cache,
+                            cmd_tx,
+                        )
+                    })
+                    .collect();
+
+                if idx >= inner_models.len() {
+                    let card_model = Rc::new(VecModel::from(cards));
+                    let item = HomeCardShelfItem {
+                        title: SharedString::from(&sh.title),
+                        cards: ModelRc::from(card_model.clone()),
+                    };
+                    inner_models.push(card_model);
+                    models.home_extra_shelves.push(item);
+                } else {
+                    if sync_vec_model(&inner_models[idx], &cards) && !shelf_fetch {
+                        freed_offscreen = true;
+                    }
+                    let next_title = SharedString::from(&sh.title);
+                    if let Some(mut existing) = models.home_extra_shelves.row_data(idx)
+                        && existing.title != next_title
+                    {
+                        existing.title = next_title;
+                        models.home_extra_shelves.set_row_data(idx, existing);
+                    }
+                }
+            }
+        } else {
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.home_extra_shelves);
+            models.home_extra_card_models.borrow_mut().clear();
+        }
+        app.set_home_has_more(
+            !is_placeholder
+                && s.home_continuation.is_some()
+                && s.live_home_card_shelves.len() < MAX_HOME_CARD_SHELVES,
+        );
+        app.set_home_loading_more(s.home_loading_more);
     } else {
+        app.set_home_has_more(false);
+        app.set_home_loading_more(false);
         freed_offscreen |= clear_vec_model_if_nonempty(&models.mixes_col_1);
         freed_offscreen |= clear_vec_model_if_nonempty(&models.mixes_col_2);
         freed_offscreen |= clear_vec_model_if_nonempty(&models.mixes_col_3);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.mixes_col_4);
         freed_offscreen |= clear_vec_model_if_nonempty(&models.listen_again_cards);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_1);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_2);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_3);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.home_tracks_2_col_4);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.home_extra_shelves);
+        models.home_extra_card_models.borrow_mut().clear();
     }
 
     if active_view == "explore" {
-        let exp_models: Vec<ShelfCardItem> = explore_src
+        let placeholder_exp: Vec<ShelfCard> = if is_placeholder {
+            s.placeholder_catalog()
+                .cards
+                .iter()
+                .map(|(c, _)| c.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (exp1_title, exp1_ref): (&str, &[ShelfCard]) = if is_placeholder {
+            ("New albums & singles", &placeholder_exp)
+        } else if let Some(s1) = s.live_explore_card_shelves.first() {
+            (s1.title.as_str(), s1.cards.as_slice())
+        } else {
+            ("New albums & singles", &s.live_explore_cards)
+        };
+        app.set_explore_shelf_1_title(SharedString::from(exp1_title));
+        let exp1_len = exp1_ref.len().min(EXPLORE_CARD_SHELF_LIMIT);
+        let exp1_win = card_shelf_fetch_window(
+            exp1_len,
+            s.explore_card_shelf_scroll_px.get(&0).copied().unwrap_or(0.0),
+        );
+        let exp_models: Vec<ShelfCardItem> = exp1_ref
             .iter()
-            .take(LISTEN_PAGE_SIZE)
-            .map(|c| to_card_item(c, is_placeholder, true, card_size, img_cache, cmd_tx))
+            .take(exp1_len)
+            .enumerate()
+            .map(|(ci, c)| {
+                let want = allow_bg_fetch && exp1_win.contains(&ci);
+                to_card_item(
+                    c,
+                    is_placeholder,
+                    want,
+                    false,
+                    card_size,
+                    &mut thumb_budget,
+                    img_cache,
+                    cmd_tx,
+                )
+            })
             .collect();
         sync_vec_model(&models.explore_cards, &exp_models);
+
+        if !is_placeholder && !s.live_explore_tracks.is_empty() {
+            app.set_explore_tracks_title(SharedString::from(&s.live_explore_tracks_title));
+            let (ecols, _, _) = paginate_shelf_3x_rows(&s.live_explore_tracks, 3, 1);
+            let e1: Vec<TrackItem> = ecols[0]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        allow_bg_fetch,
+                        false,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let e2: Vec<TrackItem> = ecols[1]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        allow_bg_fetch,
+                        false,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            let e3: Vec<TrackItem> = ecols[2]
+                .iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        allow_bg_fetch,
+                        false,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            sync_vec_model(&models.explore_col_1, &e1);
+            sync_vec_model(&models.explore_col_2, &e2);
+            sync_vec_model(&models.explore_col_3, &e3);
+        } else {
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_1);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_2);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_3);
+        }
+
+        if !is_placeholder && s.live_explore_card_shelves.len() >= 2 {
+            let s2 = &s.live_explore_card_shelves[1];
+            app.set_explore_shelf_2_title(SharedString::from(&s2.title));
+            let exp2_len = s2.cards.len().min(EXPLORE_CARD_SHELF_LIMIT);
+            let exp2_win = card_shelf_fetch_window(
+                exp2_len,
+                s.explore_card_shelf_scroll_px.get(&1).copied().unwrap_or(0.0),
+            );
+            let exp2_models: Vec<ShelfCardItem> = s2
+                .cards
+                .iter()
+                .take(exp2_len)
+                .enumerate()
+                .map(|(ci, c)| {
+                    let want = allow_bg_fetch && exp2_win.contains(&ci);
+                    to_card_item(
+                        c,
+                        false,
+                        want,
+                        false,
+                        card_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            sync_vec_model(&models.explore_cards_2, &exp2_models);
+        } else {
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_cards_2);
+        }
     } else {
         freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_cards);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_1);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_2);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_col_3);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.explore_cards_2);
     }
 
     let pl_models: Vec<PlaylistNavItem> = if s.preview_enabled {
@@ -2006,16 +3388,41 @@ pub(super) fn sync_ui(
                 id: SharedString::from(&p.id),
                 title: SharedString::from(&p.title),
                 subtitle: SharedString::from(&p.subtitle),
+                pinned: false,
+                cover: Image::default(),
+                has_cover: false,
             })
             .collect()
     } else if s.is_authenticated {
-        s.live_library_playlists
+        let mut visible_pls: Vec<&ShelfCard> = s
+            .live_library_playlists
             .iter()
+            .filter(|p| !s.is_playlist_hidden(&p.id))
+            .collect();
+        visible_pls.sort_by_key(|p| !s.is_playlist_pinned(&p.id));
+        visible_pls
+            .into_iter()
             .take(SIDEBAR_PLAYLIST_LIMIT)
-            .map(|p| PlaylistNavItem {
-                id: SharedString::from(&p.id),
-                title: SharedString::from(&p.title),
-                subtitle: SharedString::from(&p.subtitle),
+            .map(|p| {
+                let cov = img_cache
+                    .lookup_custom_playlist_cover(&p.id, list_size)
+                    .or_else(|| {
+                        img_cache.lookup_or_request_sidebar_cover(
+                            p.thumbnail_url.as_deref(),
+                            list_size,
+                            allow_bg_fetch,
+                            cmd_tx,
+                        )
+                    });
+                let has_cover = cov.is_some();
+                PlaylistNavItem {
+                    id: SharedString::from(&p.id),
+                    title: SharedString::from(&p.title),
+                    subtitle: SharedString::from(&p.subtitle),
+                    pinned: s.is_playlist_pinned(&p.id),
+                    cover: cov.unwrap_or_default(),
+                    has_cover,
+                }
             })
             .collect()
     } else {
@@ -2055,8 +3462,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2070,8 +3479,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2085,8 +3496,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2103,7 +3516,31 @@ pub(super) fn sync_ui(
         app.set_library_pl_total_pages(pl_total as i32);
         let pl_cards: Vec<ShelfCardItem> = raw_pls
             .iter()
-            .map(|c| to_card_item(c, is_placeholder, true, card_size, img_cache, cmd_tx))
+            .map(|c| {
+                if !is_placeholder
+                    && let Some(custom) = img_cache.lookup_custom_playlist_cover(&c.id, card_size)
+                {
+                    ShelfCardItem {
+                        id: SharedString::from(&c.id),
+                        title: SharedString::from(&c.title),
+                        subtitle: SharedString::from(&c.subtitle),
+                        is_placeholder: false,
+                        cover: custom,
+                        has_cover: true,
+                    }
+                } else {
+                    to_card_item(
+                        c,
+                        is_placeholder,
+                        allow_bg_fetch,
+                        false,
+                        card_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                }
+            })
             .collect();
         sync_vec_model(&models.library_playlists, &pl_cards);
 
@@ -2120,8 +3557,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     false,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2135,8 +3574,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     false,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2150,8 +3591,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     false,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
@@ -2186,8 +3629,10 @@ pub(super) fn sync_ui(
                     s.liked_ids.contains(&t.video_id),
                     true,
                     false,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 );
@@ -2202,60 +3647,365 @@ pub(super) fn sync_ui(
     }
 
     if active_view == "search" {
-        let sr_tracks: Vec<TrackItem> = search_tracks_src
+        let placeholder_search: Vec<Track> = if is_placeholder {
+            let query = s.submitted_query.clone();
+            let cat = s.placeholder_catalog();
+            filter_placeholder_by_query(&cat.tracks, &query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let search_tracks_ref: &[Track] = if is_placeholder {
+            &placeholder_search
+        } else {
+            &s.live_search_tracks
+        };
+        let search_cards_ref: &[ShelfCard] = if is_placeholder {
+            &[]
+        } else {
+            &s.live_search_cards
+        };
+        let hero_thumb_size = ThumbSize::List(96);
+        let hero_is_card = !search_cards_ref.is_empty()
+            && (search_tracks_ref.is_empty()
+                || matches!(
+                    s.search_filter.as_str(),
+                    "Albums" | "Artists" | "Playlists"
+                ));
+
+        let mut track_offset = 0usize;
+        let mut card_offset = 0usize;
+
+        if hero_is_card && let Some(card) = search_cards_ref.first() {
+            let cov = if is_placeholder {
+                None
+            } else if thumb_budget.allow(
+                card.thumbnail_url.as_deref(),
+                hero_thumb_size,
+                allow_bg_fetch,
+            ) {
+                img_cache.lookup_or_request(card.thumbnail_url.as_deref(), hero_thumb_size, cmd_tx)
+            } else {
+                img_cache.lookup_cached_only(card.thumbnail_url.as_deref(), hero_thumb_size)
+            };
+            app.set_search_has_top_result(true);
+            app.set_search_top_result_is_card(true);
+            app.set_search_top_result_id(SharedString::from(&card.id));
+            app.set_search_top_result_title(SharedString::from(&card.title));
+            app.set_search_top_result_subtitle(SharedString::from(&card.subtitle));
+            app.set_search_top_result_has_cover(cov.is_some());
+            app.set_search_top_result_cover(cov.unwrap_or_default());
+            card_offset = 1;
+        } else if let Some(track) = search_tracks_ref.first() {
+            let cov = if is_placeholder {
+                None
+            } else if thumb_budget.allow(
+                track.thumbnail_url.as_deref(),
+                hero_thumb_size,
+                allow_bg_fetch,
+            ) {
+                img_cache.lookup_or_request(
+                    track.thumbnail_url.as_deref(),
+                    hero_thumb_size,
+                    cmd_tx,
+                )
+            } else {
+                img_cache.lookup_cached_only(track.thumbnail_url.as_deref(), hero_thumb_size)
+            };
+            app.set_search_has_top_result(true);
+            app.set_search_top_result_is_card(false);
+            app.set_search_top_result_id(SharedString::from(&track.video_id));
+            app.set_search_top_result_title(SharedString::from(&track.title));
+            app.set_search_top_result_subtitle(SharedString::from(track.subtitle()));
+            app.set_search_top_result_has_cover(cov.is_some());
+            app.set_search_top_result_cover(cov.unwrap_or_default());
+            track_offset = 1;
+        } else {
+            app.set_search_has_top_result(false);
+            app.set_search_top_result_has_cover(false);
+            app.set_search_top_result_cover(Image::default());
+        }
+
+        let top_songs: Vec<TrackItem> = search_tracks_ref
             .iter()
-            .take(12)
+            .skip(track_offset)
+            .take(4)
             .map(|t| {
                 to_track_item(
                     t,
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    true,
+                    allow_bg_fetch,
+                    false,
                     list_size,
+                    &mut thumb_budget,
                     img_cache,
                     cmd_tx,
                 )
             })
             .collect();
-        let sr_cards: Vec<ShelfCardItem> = search_cards_src
+        let mut more_1: Vec<TrackItem> = Vec::new();
+        let mut more_2: Vec<TrackItem> = Vec::new();
+        for (i, t) in search_tracks_ref
             .iter()
-            .take(LISTEN_PAGE_SIZE)
-            .map(|c| to_card_item(c, is_placeholder, true, card_size, img_cache, cmd_tx))
+            .skip(track_offset + 4)
+            .take(8)
+            .enumerate()
+        {
+            let item = to_track_item(
+                t,
+                s.liked_ids.contains(&t.video_id),
+                s.downloaded_ids.contains(&t.video_id),
+                is_placeholder,
+                allow_bg_fetch,
+                false,
+                list_size,
+                &mut thumb_budget,
+                img_cache,
+                cmd_tx,
+            );
+            if i % 2 == 0 {
+                more_1.push(item);
+            } else {
+                more_2.push(item);
+            }
+        }
+        let sr_card_slice = &search_cards_ref[card_offset.min(search_cards_ref.len())..];
+        let sr_card_len = sr_card_slice.len().min(SEARCH_CARD_SHELF_LIMIT);
+        let sr_win = card_shelf_fetch_window(sr_card_len, s.search_card_shelf_scroll_px);
+        let sr_cards: Vec<ShelfCardItem> = sr_card_slice
+            .iter()
+            .take(sr_card_len)
+            .enumerate()
+            .map(|(ci, c)| {
+                let want = allow_bg_fetch && sr_win.contains(&ci);
+                to_card_item(
+                    c,
+                    is_placeholder,
+                    want,
+                    false,
+                    card_size,
+                    &mut thumb_budget,
+                    img_cache,
+                    cmd_tx,
+                )
+            })
             .collect();
-        sync_vec_model(&models.search_results, &sr_tracks);
+        sync_vec_model(&models.search_top_songs, &top_songs);
+        sync_vec_model(&models.search_more_col_1, &more_1);
+        sync_vec_model(&models.search_more_col_2, &more_2);
         sync_vec_model(&models.search_cards, &sr_cards);
     } else {
-        freed_offscreen |= clear_vec_model_if_nonempty(&models.search_results);
+        app.set_search_has_top_result(false);
+        app.set_search_top_result_has_cover(false);
+        app.set_search_top_result_cover(Image::default());
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.search_top_songs);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.search_more_col_1);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.search_more_col_2);
         freed_offscreen |= clear_vec_model_if_nonempty(&models.search_cards);
     }
 
-    app.set_has_queue(!s.queue.items().is_empty());
-    app.set_queue_total_count(s.queue.items().len() as i32);
-    if queue_drawer_open {
-        let (page_tracks, q_page, q_total) =
-            paginate_flat(s.queue.items(), QUEUE_PAGE_SIZE, s.queue_page);
-        s.queue_page = q_page;
-        app.set_queue_page(q_page as i32);
-        app.set_queue_total_pages(q_total as i32);
-        let queue_models: Vec<TrackItem> = page_tracks
-            .iter()
-            .map(|t| {
-                to_track_item(
-                    t,
-                    s.liked_ids.contains(&t.video_id),
-                    s.downloaded_ids.contains(&t.video_id),
-                    is_placeholder,
-                    true,
-                    list_size,
-                    img_cache,
-                    cmd_tx,
-                )
-            })
-            .collect();
-        sync_vec_model(&models.queue_items, &queue_models);
+    if active_view == "collection" {
+        app.set_collection_state(SharedString::from(&s.collection_state));
+        app.set_collection_error(SharedString::from(&s.collection_error));
+        if let Some(col) = &s.live_collection {
+            let col_bare = ShellState::strip_vl(&col.browse_id);
+            let can_edit = col.is_editable
+                || s.live_library_playlists
+                    .iter()
+                    .any(|p| ShellState::strip_vl(&p.id) == col_bare);
+            let cov = img_cache
+                .lookup_custom_playlist_cover(&col.browse_id, card_size)
+                .or_else(|| {
+                    if thumb_budget.allow(
+                        col.thumbnail_url.as_deref(),
+                        card_size,
+                        allow_bg_fetch,
+                    ) {
+                        img_cache.lookup_or_request(
+                            col.thumbnail_url.as_deref(),
+                            card_size,
+                            cmd_tx,
+                        )
+                    } else {
+                        img_cache.lookup_cached_only(col.thumbnail_url.as_deref(), card_size)
+                    }
+                });
+            app.set_collection_id(SharedString::from(&col.browse_id));
+            app.set_collection_kind(SharedString::from(&col.kind_label));
+            app.set_collection_title(SharedString::from(&col.title));
+            app.set_collection_subtitle(SharedString::from(&col.subtitle));
+            app.set_collection_second_subtitle(SharedString::from(&col.second_subtitle));
+            app.set_collection_description(SharedString::from(&col.description));
+            app.set_collection_has_cover(cov.is_some());
+            app.set_collection_cover(cov.unwrap_or_default());
+            app.set_collection_can_edit_cover(can_edit);
+            app.set_collection_can_delete(
+                can_edit && ShellState::is_deletable_playlist(&col.browse_id),
+            );
+
+            let needle = s.collection_filter.trim().to_ascii_lowercase();
+            let filtered: Vec<&Track> = col
+                .tracks
+                .iter()
+                .filter(|t| {
+                    needle.is_empty()
+                        || t.title.to_ascii_lowercase().contains(&needle)
+                        || t.subtitle().to_ascii_lowercase().contains(&needle)
+                })
+                .collect();
+            let (page_tracks, c_page, c_total) =
+                paginate_flat(&filtered, COLLECTION_PAGE_SIZE, s.collection_page);
+            s.collection_page = c_page;
+            app.set_collection_page(c_page as i32);
+            app.set_collection_total_pages(c_total as i32);
+            let col_models: Vec<TrackItem> = page_tracks
+                .into_iter()
+                .map(|t| {
+                    to_track_item(
+                        t,
+                        s.liked_ids.contains(&t.video_id),
+                        s.downloaded_ids.contains(&t.video_id),
+                        false,
+                        allow_bg_fetch,
+                        false,
+                        list_size,
+                        &mut thumb_budget,
+                        img_cache,
+                        cmd_tx,
+                    )
+                })
+                .collect();
+            sync_vec_model(&models.collection_tracks, &col_models);
+
+            let show_suggestions =
+                can_edit && ShellState::is_deletable_playlist(&col.browse_id) && needle.is_empty();
+            app.set_collection_suggestions_loading(
+                show_suggestions && s.collection_suggestions_loading,
+            );
+            if show_suggestions {
+                let sug_models: Vec<TrackItem> = s
+                    .live_collection_suggestions
+                    .iter()
+                    .take(crate::ui::state::COLLECTION_SUGGESTIONS_LIMIT)
+                    .map(|t| {
+                        to_track_item(
+                            t,
+                            s.liked_ids.contains(&t.video_id),
+                            s.downloaded_ids.contains(&t.video_id),
+                            false,
+                            allow_bg_fetch,
+                            false,
+                            list_size,
+                            &mut thumb_budget,
+                            img_cache,
+                            cmd_tx,
+                        )
+                    })
+                    .collect();
+                sync_vec_model(&models.collection_suggestions, &sug_models);
+            } else {
+                freed_offscreen |= clear_vec_model_if_nonempty(&models.collection_suggestions);
+            }
+        } else {
+            app.set_collection_has_cover(false);
+            app.set_collection_cover(Image::default());
+            app.set_collection_can_edit_cover(false);
+            app.set_collection_can_delete(false);
+            app.set_collection_suggestions_loading(false);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.collection_tracks);
+            freed_offscreen |= clear_vec_model_if_nonempty(&models.collection_suggestions);
+        }
     } else {
-        freed_offscreen |= clear_vec_model_if_nonempty(&models.queue_items);
+        app.set_collection_has_cover(false);
+        app.set_collection_cover(Image::default());
+        app.set_collection_can_delete(false);
+        app.set_collection_suggestions_loading(false);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.collection_tracks);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.collection_suggestions);
+    }
+
+    // Floating Cursor-Anchored Track Context Menu (0 widget RAM & 0 extra LRU slots when closed)
+    if let Some(ref mt) = s.track_menu_track {
+        let can_remove = active_view == "collection"
+            && s.live_collection.as_ref().is_some_and(|col| {
+                col.is_editable && col.set_video_ids.contains_key(&mt.video_id)
+            });
+        app.set_track_menu_open(true);
+        app.set_track_menu_id(SharedString::from(&mt.video_id));
+        app.set_track_menu_title(SharedString::from(&mt.title));
+        app.set_track_menu_subtitle(SharedString::from(mt.subtitle()));
+        app.set_track_menu_liked(s.liked_ids.contains(&mt.video_id));
+        app.set_track_menu_disliked(s.disliked_ids.contains(&mt.video_id));
+        app.set_track_menu_artist(SharedString::from(
+            mt.artists.first().map(String::as_str).unwrap_or(""),
+        ));
+        app.set_track_menu_downloaded(s.downloaded_ids.contains(&mt.video_id));
+        app.set_track_menu_can_remove_from_playlist(can_remove);
+        let menu_pls: Vec<PlaylistNavItem> = if s.is_authenticated {
+            s.live_library_playlists
+                .iter()
+                .filter(|p| {
+                    let id = p.id.as_str();
+                    id != "LM" && id != "VLLM" && !p.title.eq_ignore_ascii_case("Liked Music")
+                })
+                .take(8)
+                .map(|p| {
+                    let cov = img_cache
+                        .lookup_custom_playlist_cover(&p.id, list_size)
+                        .or_else(|| {
+                            img_cache.lookup_or_request_sidebar_cover(
+                                p.thumbnail_url.as_deref(),
+                                list_size,
+                                false,
+                                cmd_tx,
+                            )
+                        });
+                    let has_cover = cov.is_some();
+                    PlaylistNavItem {
+                        id: SharedString::from(&p.id),
+                        title: SharedString::from(&p.title),
+                        subtitle: SharedString::from(&p.subtitle),
+                        pinned: s.is_playlist_pinned(&p.id),
+                        cover: cov.unwrap_or_default(),
+                        has_cover,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        sync_vec_model(&models.menu_playlists, &menu_pls);
+    } else {
+        app.set_track_menu_open(false);
+        app.set_track_menu_disliked(false);
+        app.set_track_menu_artist(SharedString::from(""));
+        app.set_track_menu_can_remove_from_playlist(false);
+        freed_offscreen |= clear_vec_model_if_nonempty(&models.menu_playlists);
+    }
+
+    // Floating Cursor-Anchored Playlist Context Menu
+    if let Some(ref pid) = s.playlist_menu_id {
+        let title = s
+            .live_library_playlists
+            .iter()
+            .find(|p| p.id == *pid)
+            .map(|p| p.title.as_str())
+            .unwrap_or("Playlist");
+        app.set_playlist_menu_open(true);
+        app.set_playlist_menu_id(SharedString::from(pid));
+        app.set_playlist_menu_title(SharedString::from(title));
+        app.set_playlist_menu_pinned(s.is_playlist_pinned(pid));
+        app.set_playlist_menu_hidden(s.is_playlist_hidden(pid));
+        app.set_playlist_menu_can_delete(
+            s.is_authenticated && ShellState::is_deletable_playlist(pid),
+        );
+    } else {
+        app.set_playlist_menu_open(false);
+        app.set_playlist_menu_can_delete(false);
     }
 
     if let Some(track) = &s.now_track {
@@ -2292,6 +4042,35 @@ pub(super) fn sync_ui(
             }
             None => Color::from_argb_u8(0, 0, 0, 0),
         };
+        if let Some(rgb) = ambient_rgb {
+            let pal = derive_dynamic_palette(rgb, s.config.dark_mode, s.config.glass_mode);
+            app.set_has_dynamic_cover(true);
+            app.set_dynamic_accent(Color::from_rgb_u8(
+                pal.accent[0],
+                pal.accent[1],
+                pal.accent[2],
+            ));
+            app.set_dynamic_accent_warm(Color::from_rgb_u8(
+                pal.accent_warm[0],
+                pal.accent_warm[1],
+                pal.accent_warm[2],
+            ));
+            app.set_dynamic_window_bg(Color::from_argb_u8(
+                pal.window_bg[3],
+                pal.window_bg[0],
+                pal.window_bg[1],
+                pal.window_bg[2],
+            ));
+            app.set_dynamic_active(Color::from_argb_u8(
+                pal.active_surface[3],
+                pal.active_surface[0],
+                pal.active_surface[1],
+                pal.active_surface[2],
+            ));
+        }
+        // Note: When `ambient_rgb` is None because the new track's cover is still downloading,
+        // intentionally keep the previous cover's dynamic palette so `AppWindow.background`
+        // cross-fades smoothly to the new cover color without flashing back to default.
         app.set_lyrics_ambient_color(ambient_color);
         app.set_lyrics_has_backdrop(lyrics_backdrop.is_some());
         app.set_lyrics_backdrop(lyrics_backdrop.unwrap_or_default());
@@ -2400,6 +4179,7 @@ pub(super) fn sync_ui(
         app.set_duration_label(SharedString::from("0:00"));
         app.set_lyrics_status(SharedString::from("idle"));
         app.set_lyrics_source(SharedString::from(""));
+        app.set_has_dynamic_cover(false);
         app.set_lyrics_ambient_color(Color::from_argb_u8(0, 0, 0, 0));
         app.set_lyrics_has_backdrop(false);
         app.set_lyrics_backdrop(Image::default());
@@ -2407,8 +4187,31 @@ pub(super) fn sync_ui(
         sync_vec_model(&models.lyric_lines, &[]);
     }
 
+    if view_switched {
+        let was_initialized = !s.last_synced_view.is_empty();
+        s.last_synced_view = active_view;
+        // Crisp 280ms slide-up + fade-in on page switches (45ms snap window ensures at least
+        // 2 rendered frames on 60Hz/144Hz so Slint always animates the full out-transition).
+        if was_initialized {
+            app.set_page_entering(true);
+            let weak_slide = app.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(45), move || {
+                if let Some(app) = weak_slide.upgrade() {
+                    app.set_page_entering(false);
+                }
+            });
+        }
+    }
     if freed_offscreen {
-        crate::core::mem::trim_heap();
+        if view_switched {
+            crate::core::mem::trim_heap_now();
+        } else {
+            crate::core::mem::trim_heap();
+        }
+    }
+
+    if thumbs_only {
+        return;
     }
 
     let show_buf = s.show_buffering_indicator();
@@ -2467,6 +4270,13 @@ pub(super) fn dispatch_refresh(s: &mut ShellState, cmd_tx: &UnboundedSender<AppC
             let _ = cmd_tx.send(AppCommand::Search {
                 query: s.submitted_query.clone(),
                 filter: SearchFilter::from_label(&s.search_filter),
+            });
+        }
+        "collection" if !s.collection_browse_id.is_empty() => {
+            s.collection_state = "loading".to_string();
+            s.collection_error.clear();
+            let _ = cmd_tx.send(AppCommand::OpenCollection {
+                browse_id: s.collection_browse_id.clone(),
             });
         }
         _ => {}
@@ -2539,5 +4349,63 @@ mod tests {
         cache.clear_failures();
         assert!(cache.lookup_or_request(Some(url), kind, &tx).is_none());
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn thumb_budget_and_sidebar_cache_prevent_lru_eviction_blink_loop() {
+        let mut cache = UiImageCache::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let list = ThumbSize::List(48);
+
+        // Request 5 sidebar playlist covers: must live outside the 32-entry main LRU
+        for i in 0..SIDEBAR_PLAYLIST_LIMIT {
+            let url = format!("https://img.example/pl-{i}.jpg");
+            assert!(
+                cache
+                    .lookup_or_request_sidebar_cover(Some(&url), list, true, &tx)
+                    .is_none()
+            );
+            cache.insert(url, list, Image::default(), [40, 40, 40], None);
+        }
+        assert_eq!(cache.images.len(), 0);
+        assert_eq!(cache.sidebar_remote_covers.len(), SIDEBAR_PLAYLIST_LIMIT);
+
+        // Simulate 50 stage items competing in one frame: hard budget caps at MAX_STAGE_THUMB_BUDGET (29)
+        let mut budget = ThumbFetchBudget::new(MAX_STAGE_THUMB_BUDGET);
+        let mut allowed_urls = Vec::new();
+        for i in 0..50 {
+            let url = format!("https://img.example/stage-{i}.jpg");
+            if budget.allow(Some(&url), list, true) {
+                assert!(cache.lookup_or_request(Some(&url), list, &tx).is_none());
+                cache.insert(url.clone(), list, Image::default(), [80, 60, 50], None);
+                allowed_urls.push(url);
+            }
+        }
+        assert_eq!(allowed_urls.len(), MAX_STAGE_THUMB_BUDGET);
+        assert!(allowed_urls.len() + 2 < THUMB_CACHE_CAP);
+
+        // Add Now Playing small + large covers: NONE of the 29 active stage thumbs get evicted!
+        let now_url = "https://img.example/now.jpg".to_string();
+        let _ = cache.lookup_or_request(Some(&now_url), list, &tx);
+        cache.insert(now_url.clone(), list, Image::default(), [90, 70, 60], None);
+        let large = ThumbSize::Cover(COVER_THUMB_MAX_PX);
+        let _ = cache.lookup_or_request(Some(&now_url), large, &tx);
+        cache.insert(now_url, large, Image::default(), [90, 70, 60], None);
+        while rx.try_recv().is_ok() {}
+
+        // Re-running the exact same frame produces ZERO new FetchThumb commands (0% idle CPU, 0 blinking)
+        for url in &allowed_urls {
+            assert!(cache.lookup_or_request(Some(url), list, &tx).is_some());
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!cache.has_pending_requests());
+    }
+
+    #[test]
+    fn card_shelf_fetch_window_slides_cleanly_across_carousel() {
+        assert_eq!(card_shelf_fetch_window(6, 0.0), 0..6);
+        assert_eq!(card_shelf_fetch_window(14, 0.0), 0..8);
+        assert_eq!(card_shelf_fetch_window(14, 420.0), 2..10);
+        assert_eq!(card_shelf_fetch_window(14, 5000.0), 6..14);
     }
 }

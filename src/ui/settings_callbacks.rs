@@ -12,15 +12,15 @@ use crate::ui::{AppWindow, dispatch_refresh};
 const SETTINGS_TABS: [(&str, &str); 11] = [
     ("playback", "playback autoplay radio hls stream audio"),
     ("lyrics", "lyrics autoscroll synced instrumental dots"),
-    ("themes", "themes dark light espresso mocha oat latte color"),
-    ("appearance", "appearance glass frosted transparency sidebar compact"),
+    ("themes", "themes dark light sumi night washi cream espresso mocha oat latte color"),
+    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons"),
     ("account", "account google login sign in channel youtube cookies browser"),
     ("connections", "connections spotify apple music playlist transfer import export csv m3u"),
     ("discord", "discord rpc rich presence paused hide details logo status app name client id"),
     ("general", "general tray close minimize preview placeholder"),
     ("downloads", "downloads yt-dlp ffmpeg offline m4a path"),
     ("shortcuts", "keyboard shortcuts hotkey space seek mute queue lyrics"),
-    ("about", "about version lyra rust slint info"),
+    ("about", "about version lyra rust slint info update whats new changelog channel"),
 ];
 
 pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
@@ -83,9 +83,30 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     app.on_toggle_sidebar(move || {
         if let Some(app) = weak.upgrade() {
             let mut s = c.state.borrow_mut();
-            s.config.sidebar_collapsed = !s.config.sidebar_collapsed;
+            let next_layout = if s.config.nav_layout == "rail" {
+                "sidebar"
+            } else {
+                "rail"
+            };
+            s.config.nav_layout = next_layout.to_string();
+            s.config.sidebar_collapsed = next_layout == "rail";
+            app.set_nav_layout(SharedString::from(next_layout));
             app.set_sidebar_collapsed(s.config.sidebar_collapsed);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_nav_layout(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_nav_layout(&mode);
+            let mut s = c.state.borrow_mut();
+            s.config.nav_layout = normalized.clone();
+            s.config.sidebar_collapsed = normalized == "rail";
+            app.set_nav_layout(SharedString::from(&normalized));
+            app.set_sidebar_collapsed(s.config.sidebar_collapsed);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -93,10 +114,13 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let c = ctx.clone();
     app.on_toggle_dark_mode(move || {
         if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.dark_mode = !s.config.dark_mode;
-            app.set_dark_mode(s.config.dark_mode);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.dark_mode = !s.config.dark_mode;
+                app.set_dark_mode(s.config.dark_mode);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            c.sync(&app);
         }
     });
 
@@ -104,10 +128,38 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let c = ctx.clone();
     app.on_toggle_glass_mode(move || {
         if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.glass_mode = !s.config.glass_mode;
+                app.set_glass_mode(s.config.glass_mode);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_dynamic_color(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.dynamic_color = !s.config.dynamic_color;
+                app.set_dynamic_color(s.config.dynamic_color);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_cat_icons(move || {
+        if let Some(app) = weak.upgrade() {
             let mut s = c.state.borrow_mut();
-            s.config.glass_mode = !s.config.glass_mode;
-            app.set_glass_mode(s.config.glass_mode);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            s.config.cat_icons = !s.config.cat_icons;
+            app.set_cat_icons(s.config.cat_icons);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -125,7 +177,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                     seed_video_id: seed,
                 });
             }
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -136,7 +188,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             let mut s = c.state.borrow_mut();
             s.config.prefer_hls = !s.config.prefer_hls;
             app.set_prefer_hls(s.config.prefer_hls);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -147,7 +199,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             let mut s = c.state.borrow_mut();
             s.config.lyrics_autoscroll = !s.config.lyrics_autoscroll;
             app.set_lyrics_autoscroll(s.config.lyrics_autoscroll);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -160,7 +212,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 s.config.lyrics_show_instrumental = !s.config.lyrics_show_instrumental;
                 app.set_lyrics_show_instrumental(s.config.lyrics_show_instrumental);
                 s.last_active_lyric_idx = None;
-                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
             }
             c.sync(&app);
         }
@@ -173,7 +225,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             let mut s = c.state.borrow_mut();
             s.config.close_to_tray = !s.config.close_to_tray;
             app.set_close_to_tray(s.config.close_to_tray);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -189,7 +241,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 trimmed.to_string()
             };
             app.set_yt_dlp_path(SharedString::from(&s.config.yt_dlp_path));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -202,7 +254,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             app.set_cookies_from_browser(SharedString::from(&s.config.cookies_from_browser));
             s.auth_status_note = "Checking cookies...".to_string();
             app.set_auth_status_note(SharedString::from(&s.auth_status_note));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -237,7 +289,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 s.config.account_page_id.clear();
                 app.set_cookies_from_browser(SharedString::from(""));
                 app.set_cookies_file(SharedString::from(""));
-                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
                 let _ = c.cmd_tx.send(AppCommand::SignOutAccount);
             }
             c.sync(&app);
@@ -254,7 +306,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 s.config.account_page_id = pid.clone();
                 s.auth_status_note = "Switching YouTube channel...".to_string();
                 s.library_state = "loading".to_string();
-                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
                 let _ = c
                     .cmd_tx
                     .send(AppCommand::SelectAccountChannel { page_id: pid });
@@ -307,7 +359,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -321,7 +373,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -335,7 +387,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -349,7 +401,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -368,7 +420,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -382,7 +434,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -396,7 +448,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -417,7 +469,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -431,7 +483,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -450,7 +502,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -475,7 +527,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             c.discord
                 .borrow_mut()
                 .update_config(DiscordRpcConfig::from_app_config(&s.config));
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(s.config.clone()));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -505,6 +557,135 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 }
             }
             c.sync(&app);
+        }
+    });
+
+    // --- Auto-Update & What's New callbacks ---
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_auto_check_updates(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.auto_check_updates = !s.config.auto_check_updates;
+            app.set_auto_check_updates(s.config.auto_check_updates);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_update_channel(move |ch| {
+        if let Some(app) = weak.upgrade() {
+            let norm = crate::core::updater::normalize_update_channel(&ch);
+            {
+                let mut s = c.state.borrow_mut();
+                if s.config.update_channel == norm {
+                    return;
+                }
+                s.config.update_channel = norm.clone();
+                s.pending_update = None;
+                s.update_status_note = format!("Switched to {norm} channel. Checking...");
+                s.update_checking = true;
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                let _ = c.cmd_tx.send(AppCommand::CheckForUpdates {
+                    channel: norm,
+                    manual: false,
+                });
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_check_for_updates(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if s.update_checking || s.update_installing {
+                    return;
+                }
+                s.update_checking = true;
+                s.update_status_note = "Checking GitHub Releases...".to_string();
+                let ch = s.config.update_channel.clone();
+                let _ = c.cmd_tx.send(AppCommand::CheckForUpdates {
+                    channel: ch,
+                    manual: true,
+                });
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_install_update(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if s.update_installing {
+                    return;
+                }
+                if let Some(info) = s.pending_update.clone() {
+                    s.update_installing = true;
+                    s.update_download_progress = 0.04;
+                    s.update_status_note = format!("Downloading Lyra {}...", info.version);
+                    let _ = c.cmd_tx.send(AppCommand::InstallUpdate(Box::new(info)));
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_dismiss_update_banner(move || {
+        if let Some(app) = weak.upgrade() {
+            c.state.borrow_mut().update_banner_dismissed = true;
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_open_whats_new(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.whats_new_for_update = s.pending_update.is_some();
+                s.whats_new_open = true;
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_close_whats_new(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                if s.update_installing {
+                    return;
+                }
+                s.whats_new_open = false;
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_open_releases_page(move || {
+        if weak.upgrade().is_some() {
+            let url = c
+                .state
+                .borrow()
+                .pending_update
+                .as_ref()
+                .map(|u| u.release_url.clone())
+                .unwrap_or_else(|| crate::core::updater::RELEASES_PAGE_URL.to_string());
+            let _ = c.cmd_tx.send(AppCommand::OpenExternalUrl(url));
         }
     });
 }

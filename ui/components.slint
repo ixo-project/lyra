@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import {
-    HeartIcon, MusicNoteIcon, PlayIcon, PauseIcon, DownloadIcon, CheckIcon, TrashIcon
+    HeartIcon, MusicNoteIcon, PlayIcon, PauseIcon, DownloadIcon, CheckIcon, TrashIcon,
+    CatHeadButtonShape, CatPawIcon, CatMenuIcon
 } from "icons.slint";
 import { CatAssets, CatStateIllustration } from "cat_art.slint";
 
@@ -13,6 +14,8 @@ export struct TrackItem {
     id: string,
     title: string,
     subtitle: string,
+    artist: string,
+    album: string,
     duration: string,
     liked: bool,
     downloaded: bool,
@@ -34,6 +37,28 @@ export struct PlaylistNavItem {
     id: string,
     title: string,
     subtitle: string,
+    pinned: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct HomeCardShelfItem {
+    title: string,
+    cards: [ShelfCardItem],
+}
+
+export struct SearchSuggestionQueryItem {
+    query: string,
+    is-history: bool,
+}
+
+export struct SearchSuggestionEntityItem {
+    id: string,
+    is-track: bool,
+    title: string,
+    subtitle: string,
+    cover: image,
+    has-cover: bool,
 }
 
 export struct LyricLineItem {
@@ -259,7 +284,11 @@ export component MoodChip inherits Rectangle {
 
         if root.active : VerticalLayout {
             alignment: center;
-            Rectangle {
+            if Theme.cat-icons : CatPawIcon {
+                tint: Theme.accent;
+                icon-size: 11px;
+            }
+            if !Theme.cat-icons : Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: Theme.radius-pill;
@@ -313,19 +342,10 @@ export component SidebarNavItem inherits Rectangle {
         }
     }
 
-    if root.active : Rectangle {
-        x: 2px;
-        y: 10px;
-        width: 3px;
-        height: parent.height - 20px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
-
     HorizontalLayout {
-        padding-left: root.collapsed ? 0px : 14px;
+        padding-left: root.collapsed ? 0px : 12px;
         padding-right: root.collapsed ? 0px : 12px;
-        spacing: 12px;
+        spacing: 11px;
         alignment: root.collapsed ? center : start;
 
         VerticalLayout {
@@ -344,6 +364,39 @@ export component SidebarNavItem inherits Rectangle {
     }
 }
 
+/// Clean section heading with subtle cat-paw mark and optional trailing metadata.
+export component SectionHeading inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> meta: "";
+    in property <length> title-size: 20px;
+
+    spacing: 9px;
+    alignment: start;
+
+    if Theme.cat-icons : VerticalLayout {
+        alignment: center;
+        CatPawIcon {
+            tint: Theme.accent;
+            icon-size: 14px;
+        }
+    }
+
+    Text {
+        text: root.title;
+        font-size: root.title-size;
+        font-weight: 700;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+    }
+
+    if root.meta != "" : Text {
+        text: root.meta;
+        font-size: 12px;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+    }
+}
+
 export component TrackGridRow inherits Rectangle {
     in property <TrackItem> item;
     in property <bool> active: false;
@@ -352,20 +405,20 @@ export component TrackGridRow inherits Rectangle {
     callback like-clicked(string);
     callback download-clicked(string);
     callback remove-download-clicked(string);
+    callback menu-clicked(string, length, length);
     callback hovered(string);
 
-    height: 64px;
+    height: 60px;
     border-radius: Theme.radius-md;
     background: root.active
         ? Theme.bg-active
-        : (row-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
-    border-width: row-fs.has-focus ? 2px : 1px;
+        : (row-ta.has-hover ? Theme.bg-hover : transparent);
+    border-width: row-fs.has-focus ? 2px : (root.active ? 1px : 0px);
     border-color: row-fs.has-focus
         ? Theme.focus-ring
-        : (root.active ? Theme.accent : Theme.border-glass);
+        : (root.active ? Theme.accent : transparent);
 
     animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
 
     HorizontalLayout {
         padding-left: 8px;
@@ -394,6 +447,15 @@ export component TrackGridRow inherits Rectangle {
                 changed has-hover => {
                     if (self.has-hover && root.item.id != "") {
                         root.hovered(root.item.id);
+                    }
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right && !root.item.is-placeholder) {
+                        root.menu-clicked(
+                            root.item.id,
+                            self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y
+                        );
                     }
                 }
                 clicked => {
@@ -496,25 +558,6 @@ export component TrackGridRow inherits Rectangle {
             vertical-alignment: center;
         }
 
-        if !root.item.is-placeholder && !root.show-remove-download : VerticalLayout {
-            alignment: center;
-            IconButton {
-                label: root.item.downloaded ? "Saved offline" : "Save track offline";
-                size: 28px;
-                active: root.item.downloaded;
-                clicked => { root.download-clicked(root.item.id); }
-
-                if root.item.downloaded : CheckIcon {
-                    tint: Theme.accent;
-                    icon-size: 14px;
-                }
-                if !root.item.downloaded : DownloadIcon {
-                    tint: Theme.text-muted;
-                    icon-size: 14px;
-                }
-            }
-        }
-
         if root.show-remove-download : VerticalLayout {
             alignment: center;
             IconButton {
@@ -529,18 +572,24 @@ export component TrackGridRow inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        if !root.item.is-placeholder : VerticalLayout {
             alignment: center;
-            IconButton {
-                label: root.item.liked ? "Unlike track" : "Like track";
+            cat-menu-btn := IconButton {
+                label: "Track menu";
                 size: 30px;
                 active: root.item.liked;
-                clicked => { root.like-clicked(root.item.id); }
+                clicked => {
+                    root.menu-clicked(
+                        root.item.id,
+                        cat-menu-btn.absolute-position.x + cat-menu-btn.width,
+                        cat-menu-btn.absolute-position.y + cat-menu-btn.height
+                    );
+                }
 
-                HeartIcon {
+                CatMenuIcon {
                     tint: root.item.liked ? Theme.accent : Theme.text-muted;
-                    filled: root.item.liked;
-                    icon-size: 15px;
+                    cat-styled: Theme.cat-icons;
+                    icon-size: 16px;
                 }
             }
         }
@@ -549,19 +598,23 @@ export component TrackGridRow inherits Rectangle {
 
 export component SquareShelfCard inherits Rectangle {
     in property <ShelfCardItem> item;
+    in property <bool> fluid: false;
+    in property <length> card-width: 196px;
+    in property <bool> can-edit-cover: false;
     callback clicked(string);
+    callback edit-cover-clicked(string);
 
-    width: 144px;
-    height: 192px;
+    horizontal-stretch: root.fluid ? 1 : 0;
+    min-width: root.fluid ? 132px : root.card-width;
+    preferred-width: root.fluid ? 184px : root.card-width;
+    max-width: root.fluid ? 260px : root.card-width;
+    height: root.fluid ? 222px : (root.card-width + 52px);
     border-radius: Theme.radius-md;
-    background: ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
-    border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus
-        ? Theme.focus-ring
-        : (ta.has-hover ? Theme.accent : Theme.border-glass);
+    background: ta.has-hover ? Theme.bg-hover : transparent;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: fs.has-focus ? Theme.focus-ring : transparent;
 
     animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
 
     accessible-role: button;
     accessible-label: "Open " + root.item.title;
@@ -585,16 +638,16 @@ export component SquareShelfCard inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 8px;
+        padding: 4px;
         spacing: 8px;
 
         Rectangle {
-            width: 128px;
-            height: 128px;
-            border-radius: Theme.radius-sm;
-            background: Theme.bg-canvas;
+            width: 100%;
+            height: root.fluid ? 164px : (root.card-width - 8px);
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
             border-width: 1px;
-            border-color: Theme.border-glass;
+            border-color: ta.has-hover ? Theme.accent : Theme.border-glass;
             clip: true;
 
             if root.item.has-cover : Image {
@@ -610,7 +663,7 @@ export component SquareShelfCard inherits Rectangle {
                     alignment: center;
                     MusicNoteIcon {
                         tint: Theme.text-muted;
-                        icon-size: 28px;
+                        icon-size: 30px;
                     }
                 }
             }
@@ -622,17 +675,35 @@ export component SquareShelfCard inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
-                            width: 38px;
-                            height: 38px;
-                            border-radius: Theme.radius-pill;
-                            background: Theme.play-circle-bg;
+                            width: 44px;
+                            height: 44px;
+                            background: transparent;
+
+                            if Theme.cat-icons : CatHeadButtonShape {
+                                x: 0px;
+                                y: 0px;
+                                icon-size: 44px;
+                                fill-color: Theme.play-circle-bg;
+                            }
+                            if !Theme.cat-icons : Rectangle {
+                                x: 2px;
+                                y: 2px;
+                                width: 40px;
+                                height: 40px;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.play-circle-bg;
+                            }
                             HorizontalLayout {
+                                x: 0px;
+                                y: Theme.cat-icons ? 3px : 0px;
+                                width: parent.width;
+                                height: parent.height - (Theme.cat-icons ? 3px : 0px);
                                 alignment: center;
                                 VerticalLayout {
                                     alignment: center;
                                     PlayIcon {
                                         tint: Theme.play-circle-fg;
-                                        icon-size: 18px;
+                                        icon-size: 17px;
                                     }
                                 }
                             }
@@ -640,13 +711,43 @@ export component SquareShelfCard inherits Rectangle {
                     }
                 }
             }
+
+            if root.can-edit-cover : Rectangle {
+                x: parent.width - 74px;
+                y: 8px;
+                width: 66px;
+                height: 24px;
+                visible: ta.has-hover || edit-cov-ta.has-hover;
+                border-radius: Theme.radius-pill;
+                background: edit-cov-ta.has-hover ? Theme.accent : (Theme.dark-mode ? #141118dd : #fffbf5ee);
+                border-width: 1px;
+                border-color: Theme.border-control;
+
+                edit-cov-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.edit-cover-clicked(root.item.id); }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Set photo";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: edit-cov-ta.has-hover ? Theme.play-circle-fg : Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
         }
 
         VerticalLayout {
+            padding-left: 2px;
+            padding-right: 2px;
             spacing: 2px;
             Text {
                 text: root.item.title;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
                 color: Theme.text-primary;
                 overflow: elide;
@@ -656,6 +757,136 @@ export component SquareShelfCard inherits Rectangle {
                 font-size: 11px;
                 color: Theme.text-muted;
                 overflow: elide;
+            }
+        }
+    }
+}
+
+/// Wide horizontal editorial card used for Community / Mixed for you smooth horizontal
+/// carousels (fills 100% width cleanly with rich visual variety and animated slide).
+export component EditorialShelfCard inherits Rectangle {
+    in property <ShelfCardItem> item;
+    in property <length> card-width: 460px;
+    callback clicked(string);
+
+    width: root.card-width;
+    height: 90px;
+    border-radius: Theme.radius-md;
+    background: ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (ta.has-hover ? Theme.accent : Theme.border-glass);
+    clip: true;
+
+    animate background { duration: 150ms; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: "Open " + root.item.title;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked(root.item.id);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.clicked(root.item.id);
+        }
+    }
+
+    HorizontalLayout {
+        padding: 9px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 68px;
+            height: 68px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-canvas;
+            border-width: 1px;
+            border-color: Theme.border-glass;
+            clip: true;
+
+            if root.item.has-cover : Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.cover;
+                image-fit: cover;
+            }
+            if !root.item.has-cover : HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    MusicNoteIcon { tint: Theme.accent; icon-size: 24px; }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: root.item.title;
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.item.subtitle != "" ? root.item.subtitle : "Mix • YouTube Music";
+                font-size: 12px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                background: transparent;
+                opacity: ta.has-hover ? 1.0 : 0.72;
+
+                if Theme.cat-icons : CatHeadButtonShape {
+                    x: 0px;
+                    y: 0px;
+                    icon-size: 38px;
+                    fill-color: ta.has-hover ? Theme.accent-warm : Theme.play-circle-bg;
+                }
+                if !Theme.cat-icons : Rectangle {
+                    x: 2px;
+                    y: 2px;
+                    width: 34px;
+                    height: 34px;
+                    border-radius: Theme.radius-pill;
+                    background: ta.has-hover ? Theme.accent-warm : Theme.play-circle-bg;
+                }
+                HorizontalLayout {
+                    x: 0px;
+                    y: Theme.cat-icons ? 3px : 0px;
+                    width: parent.width;
+                    height: parent.height - (Theme.cat-icons ? 3px : 0px);
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        PlayIcon {
+                            tint: Theme.play-circle-fg;
+                            icon-size: 14px;
+                        }
+                    }
+                }
             }
         }
     }

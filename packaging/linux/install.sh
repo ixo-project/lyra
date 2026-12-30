@@ -17,7 +17,7 @@ elif [[ -x "${REPO_ROOT}/target/release/lyra" && -x "${REPO_ROOT}/target/release
   LYRA_BIN="${REPO_ROOT}/target/release/lyra"
   LOGIN_BIN="${REPO_ROOT}/target/release/lyra-login"
   DESKTOP_SRC="${SCRIPT_DIR}/lyra.desktop"
-  ICON_SRC="${REPO_ROOT}/ui/assets/cat_mascot.png"
+  ICON_SRC="${REPO_ROOT}/packaging/icons/lyra_256.png"
 else
   echo "Error: Release binaries not found. Run 'cargo build --workspace --release' first or run from an extracted release archive." >&2
   exit 1

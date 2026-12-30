@@ -1,0 +1,864 @@
+import { Theme } from "theme.slint";
+import {
+    PlayIcon, PauseIcon, ShuffleIcon, MusicNoteIcon, CatSearchIcon, SearchIcon,
+    CatMenuIcon, CatPawIcon, ChevronLeftIcon, ChevronRightIcon, RadioIcon, TrashIcon,
+    PlusIcon, RefreshIcon
+} from "icons.slint";
+import { CatAssets } from "cat_art.slint";
+import {
+    TrackItem, IconButton, PillButton, StateBanner, PlaybackState
+} from "components.slint";
+import { HomeSkeleton } from "skeletons.slint";
+
+/// Full Playlist / Album / Mix detail page with hero artwork, Play / Shuffle / Radio
+/// controls, live "Find in this list" filter, album column, and cat-themed track menu.
+export component CollectionView inherits VerticalLayout {
+    in property <string> collection-state: "loading";
+    in property <string> collection-error: "";
+    in property <string> collection-id: "";
+    in property <string> collection-kind: "PLAYLIST";
+    in property <string> collection-title: "";
+    in property <string> collection-subtitle: "";
+    in property <string> collection-second-subtitle: "";
+    in property <string> collection-description: "";
+    in property <image> collection-cover;
+    in property <bool> collection-has-cover: false;
+    in property <bool> collection-can-edit-cover: false;
+    in property <bool> collection-can-delete: false;
+    in-out property <string> collection-filter: "";
+    in property <string> now-id: "";
+    in property <[TrackItem]> collection-tracks: [];
+    in property <int> collection-page: 1;
+    in property <int> collection-total-pages: 1;
+    in property <[TrackItem]> collection-suggestions: [];
+    in property <bool> collection-suggestions-loading: false;
+
+    callback retry-load();
+    callback play-collection();
+    callback shuffle-collection();
+    callback radio-collection();
+    callback pick-cover(string);
+    callback delete-collection();
+    callback filter-edited(string);
+    callback play-track-at(string);
+    callback play-suggested-track(string);
+    callback add-suggested-track(string);
+    callback refresh-suggestions();
+    callback open-track-menu(string, length, length);
+    callback hover-track(string);
+    callback prev-page();
+    callback next-page();
+
+    spacing: 22px;
+    alignment: start;
+
+    if root.collection-state == "loading" : HomeSkeleton {}
+
+    if root.collection-state == "error" : StateBanner {
+        state: "error";
+        cat-kind: "yarn";
+        title: "Could not load collection";
+        message: root.collection-error;
+        action-label: "Retry";
+        action-clicked => { root.retry-load(); }
+    }
+
+    if root.collection-state == "ready" : VerticalLayout {
+        spacing: 24px;
+
+        // Hero Header (Aeri-inspired clean editorial layout over cover-tinted glass)
+        HorizontalLayout {
+            spacing: 24px;
+            alignment: start;
+
+            // 180x180 square artwork
+            Rectangle {
+                width: 180px;
+                height: 180px;
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-elevated;
+                border-width: 1px;
+                border-color: Theme.border-glass;
+                clip: true;
+
+                if root.collection-has-cover : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.collection-cover;
+                    image-fit: cover;
+                }
+
+                if !root.collection-has-cover : HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        MusicNoteIcon {
+                            tint: Theme.accent;
+                            icon-size: 46px;
+                        }
+                    }
+                }
+
+                if root.collection-can-edit-cover : cover-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.pick-cover(root.collection-id); }
+
+                    if self.has-hover : Rectangle {
+                        background: Theme.bg-scrim;
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                Text {
+                                    text: "Change photo";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: Theme.text-on-scrim;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right metadata + actions
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: end;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if Theme.cat-icons : VerticalLayout {
+                        alignment: center;
+                        CatPawIcon {
+                            tint: Theme.accent;
+                            icon-size: 11px;
+                        }
+                    }
+
+                    Text {
+                        text: root.collection-kind;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 1.4px;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: root.collection-title != "" ? root.collection-title : "Playlist";
+                    font-size: 30px;
+                    font-weight: 800;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.collection-subtitle != "" : Text {
+                    text: root.collection-subtitle;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+
+                if root.collection-second-subtitle != "" : Text {
+                    text: root.collection-second-subtitle;
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+
+                if root.collection-description != "" : Text {
+                    text: root.collection-description;
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    max-height: 36px;
+                    overflow: elide;
+                }
+
+                // Action Row + Right-aligned Find in this list
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        // Primary Play button
+                        Rectangle {
+                            height: 36px;
+                            border-radius: Theme.radius-pill;
+                            background: play-btn-ta.has-hover ? Theme.accent-warm : Theme.play-circle-bg;
+
+                            play-btn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.play-collection(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 18px;
+                                padding-right: 20px;
+                                spacing: 7px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    PlayIcon { tint: Theme.play-circle-fg; icon-size: 14px; }
+                                }
+                                Text {
+                                    text: "Play";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.play-circle-fg;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Shuffle button
+                        Rectangle {
+                            height: 36px;
+                            border-radius: Theme.radius-pill;
+                            background: shuf-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            shuf-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.shuffle-collection(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 16px;
+                                spacing: 7px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ShuffleIcon { tint: Theme.text-primary; icon-size: 14px; }
+                                }
+                                Text {
+                                    text: "Shuffle";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Radio button
+                        Rectangle {
+                            height: 36px;
+                            border-radius: Theme.radius-pill;
+                            background: rad-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-glass;
+
+                            rad-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.radio-collection(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 16px;
+                                spacing: 7px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    RadioIcon { tint: Theme.text-primary; icon-size: 14px; }
+                                }
+                                Text {
+                                    text: "Radio";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.collection-can-edit-cover : PillButton {
+                            text: "Set photo";
+                            clicked => { root.pick-cover(root.collection-id); }
+                        }
+
+                        if root.collection-can-delete : IconButton {
+                            label: "Delete playlist";
+                            size: 36px;
+                            bordered: true;
+                            clicked => { root.delete-collection(); }
+                            TrashIcon { tint: Theme.accent; icon-size: 15px; }
+                        }
+                    }
+
+                    // Compact "Find in this list" filter
+                    Rectangle {
+                        width: 224px;
+                        height: 36px;
+                        border-radius: Theme.radius-pill;
+                        background: Theme.bg-elevated;
+                        border-width: filter-input.has-focus ? 1.5px : 1px;
+                        border-color: filter-input.has-focus ? Theme.accent : Theme.border-glass;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                if Theme.cat-icons : CatSearchIcon {
+                                    tint: filter-input.has-focus ? Theme.accent : Theme.text-muted;
+                                    icon-size: 14px;
+                                }
+                                if !Theme.cat-icons : SearchIcon {
+                                    tint: filter-input.has-focus ? Theme.accent : Theme.text-muted;
+                                    icon-size: 14px;
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                clip: true;
+
+                                if root.collection-filter == "" : Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "Find in this list";
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                filter-input := TextInput {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text <=> root.collection-filter;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    selection-background-color: Theme.bg-active;
+                                    selection-foreground-color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                    edited => { root.filter-edited(self.text); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty tracklist banner (offers one-click Delete for empty user playlists)
+        if root.collection-tracks.length == 0 : StateBanner {
+            state: "empty";
+            cat-kind: "box";
+            title: root.collection-filter != ""
+                ? "No matching songs"
+                : (root.collection-can-delete ? "This playlist is empty" : "No playable tracks found");
+            message: root.collection-filter != ""
+                ? "Try clearing the filter text above."
+                : (root.collection-can-delete
+                    ? "YouTube Music keeps empty playlists until you delete them."
+                    : "This collection returned no playable tracks.");
+            action-label: (root.collection-filter == "" && root.collection-can-delete) ? "Delete playlist" : "";
+            action-clicked => { root.delete-collection(); }
+        }
+
+        // Clean borderless track table (photo #3 style)
+        if root.collection-tracks.length > 0 : VerticalLayout {
+            spacing: 2px;
+
+            for item in root.collection-tracks : Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-md;
+                background: root.now-id == item.id
+                    ? Theme.bg-active
+                    : (crow-ta.has-hover ? Theme.bg-hover : transparent);
+                border-width: root.now-id == item.id ? 1px : 0px;
+                border-color: root.now-id == item.id ? Theme.accent : transparent;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+
+                        crow-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover && item.id != "") {
+                                    root.hover-track(item.id);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.open-track-menu(
+                                        item.id,
+                                        self.absolute-position.x + self.mouse-x,
+                                        self.absolute-position.y + self.mouse-y
+                                    );
+                                }
+                            }
+                            clicked => { root.play-track-at(item.id); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            // 40x40 square cover
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 40px;
+                                    height: 40px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-canvas;
+                                    border-width: 1px;
+                                    border-color: root.now-id == item.id ? Theme.accent : Theme.border-glass;
+                                    clip: true;
+
+                                    if item.has-cover : Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: item.cover;
+                                        image-fit: cover;
+                                    }
+                                    if !item.has-cover : HorizontalLayout {
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            MusicNoteIcon {
+                                                tint: root.now-id == item.id ? Theme.accent : Theme.text-muted;
+                                                icon-size: 16px;
+                                            }
+                                        }
+                                    }
+
+                                    if crow-ta.has-hover || root.now-id == item.id : Rectangle {
+                                        background: Theme.bg-scrim;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                if root.now-id == item.id && PlaybackState.is-playing : PauseIcon {
+                                                    tint: Theme.text-on-scrim;
+                                                    icon-size: 14px;
+                                                }
+                                                if !(root.now-id == item.id && PlaybackState.is-playing) : PlayIcon {
+                                                    tint: Theme.text-on-scrim;
+                                                    icon-size: 14px;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Title + Artist (strictly aligned column: preferred-width 0px prevents long
+                            // titles from shifting the Album column right!)
+                            VerticalLayout {
+                                horizontal-stretch: 2;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: item.title;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: root.now-id == item.id ? Theme.accent : Theme.text-primary;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: item.artist != "" ? item.artist : item.subtitle;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+
+                            // Album column (strictly aligned vertically across every row)
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                alignment: center;
+
+                                Text {
+                                    text: item.album;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    // Active cat indicator
+                    if root.now-id == item.id : VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 34px;
+                            height: 34px;
+                            source: PlaybackState.is-playing ? CatAssets.vibing : CatAssets.sleeping;
+                            image-fit: contain;
+                        }
+                    }
+
+                    // Fixed-width right-aligned duration so every row aligns cleanly
+                    Text {
+                        width: 44px;
+                        text: (item.duration != "" && item.duration != "--:--") ? item.duration : "";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    // Cat-themed track options menu button
+                    VerticalLayout {
+                        alignment: center;
+                        col-menu-btn := IconButton {
+                            label: "Track options";
+                            size: 30px;
+                            clicked => {
+                                root.open-track-menu(
+                                    item.id,
+                                    col-menu-btn.absolute-position.x + col-menu-btn.width,
+                                    col-menu-btn.absolute-position.y + col-menu-btn.height
+                                );
+                            }
+
+                            CatMenuIcon {
+                                tint: item.liked ? Theme.accent : Theme.text-muted;
+                                cat-styled: Theme.cat-icons;
+                                icon-size: 16px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clean pagination footer when collection has > 25 songs (keeps live widgets & RAM tiny)
+        if root.collection-total-pages > 1 : HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            padding-top: 6px;
+
+            IconButton {
+                label: "Previous page";
+                size: 32px;
+                bordered: true;
+                enabled: root.collection-page > 1;
+                clicked => { root.prev-page(); }
+                ChevronLeftIcon { tint: Theme.text-primary; }
+            }
+
+            Text {
+                text: "Page " + root.collection-page + " / " + root.collection-total-pages;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            IconButton {
+                label: "Next page";
+                size: 32px;
+                bordered: true;
+                enabled: root.collection-page < root.collection-total-pages;
+                clicked => { root.next-page(); }
+                ChevronRightIcon { tint: Theme.text-primary; }
+            }
+        }
+
+        // Dynamic Suggested Songs for editable user playlists (fresh random picks matched to playlist vibe)
+        if root.collection-can-delete && root.collection-filter == "" && (root.collection-suggestions.length > 0 || root.collection-suggestions-loading) : VerticalLayout {
+            padding-top: 10px;
+            spacing: 12px;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+
+                        if Theme.cat-icons : VerticalLayout {
+                            alignment: center;
+                            CatPawIcon {
+                                tint: Theme.accent;
+                                icon-size: 13px;
+                            }
+                        }
+
+                        Text {
+                            text: "Suggested songs";
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.collection-suggestions-loading
+                            ? "Finding fresh tracks that match this playlist..."
+                            : "Fresh picks matched to the vibe of this playlist";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-pill;
+                        background: sref-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border-glass;
+                        opacity: root.collection-suggestions-loading ? 0.55 : 1.0;
+
+                        sref-ta := TouchArea {
+                            enabled: !root.collection-suggestions-loading;
+                            mouse-cursor: pointer;
+                            clicked => { root.refresh-suggestions(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                RefreshIcon { tint: Theme.text-primary; icon-size: 13px; }
+                            }
+                            Text {
+                                text: "Refresh";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.collection-suggestions.length > 0 : VerticalLayout {
+                spacing: 2px;
+
+                for item in root.collection-suggestions : Rectangle {
+                    height: 54px;
+                    border-radius: Theme.radius-md;
+                    background: root.now-id == item.id
+                        ? Theme.bg-active
+                        : (srow-ta.has-hover ? Theme.bg-hover : transparent);
+                    border-width: root.now-id == item.id ? 1px : 0px;
+                    border-color: root.now-id == item.id ? Theme.accent : transparent;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: transparent;
+
+                            srow-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (self.has-hover && item.id != "") {
+                                        root.hover-track(item.id);
+                                    }
+                                }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                        root.open-track-menu(
+                                            item.id,
+                                            self.absolute-position.x + self.mouse-x,
+                                            self.absolute-position.y + self.mouse-y
+                                        );
+                                    }
+                                }
+                                clicked => { root.play-suggested-track(item.id); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 40px;
+                                        height: 40px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-canvas;
+                                        border-width: 1px;
+                                        border-color: root.now-id == item.id ? Theme.accent : Theme.border-glass;
+                                        clip: true;
+
+                                        if item.has-cover : Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: item.cover;
+                                            image-fit: cover;
+                                        }
+                                        if !item.has-cover : HorizontalLayout {
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                MusicNoteIcon {
+                                                    tint: root.now-id == item.id ? Theme.accent : Theme.text-muted;
+                                                    icon-size: 16px;
+                                                }
+                                            }
+                                        }
+
+                                        if srow-ta.has-hover || root.now-id == item.id : Rectangle {
+                                            background: Theme.bg-scrim;
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    if root.now-id == item.id && PlaybackState.is-playing : PauseIcon {
+                                                        tint: Theme.text-on-scrim;
+                                                        icon-size: 14px;
+                                                    }
+                                                    if !(root.now-id == item.id && PlaybackState.is-playing) : PlayIcon {
+                                                        tint: Theme.text-on-scrim;
+                                                        icon-size: 14px;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 2;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: item.title;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: root.now-id == item.id ? Theme.accent : Theme.text-primary;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: item.artist != "" ? item.artist : item.subtitle;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: item.album;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: 44px;
+                            text: (item.duration != "" && item.duration != "--:--") ? item.duration : "";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            Rectangle {
+                                width: 68px;
+                                height: 30px;
+                                border-radius: Theme.radius-pill;
+                                background: add-sug-ta.has-hover ? Theme.accent : Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: add-sug-ta.has-hover ? Theme.accent : Theme.border-control;
+
+                                add-sug-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.add-suggested-track(item.id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 5px;
+                                    alignment: center;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PlusIcon {
+                                            tint: add-sug-ta.has-hover ? Theme.play-circle-fg : Theme.text-primary;
+                                            icon-size: 12px;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Add";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: add-sug-ta.has-hover ? Theme.play-circle-fg : Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

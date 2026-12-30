@@ -1,7 +1,8 @@
 import { Theme } from "theme.slint";
 import {
     HeartIcon, ShuffleIcon, SkipPrevIcon, PlayIcon, PauseIcon, SkipNextIcon,
-    RepeatIcon, VolumeIcon, LyricsIcon, QueueIcon, MusicNoteIcon, DownloadIcon, CheckIcon
+    RepeatIcon, VolumeIcon, LyricsIcon, QueueIcon, MusicNoteIcon, DownloadIcon, CheckIcon,
+    CatHeadButtonShape, CatPawPrevIcon, CatPawNextIcon
 } from "icons.slint";
 import { SliderKnob, PlayerCatCompanion } from "cat_art.slint";
 import { IconButton } from "components.slint";
@@ -41,11 +42,13 @@ export component BottomPlayerBar inherits Rectangle {
     callback toggle-drawer(string);
     callback toggle-lyrics-stage();
 
-    height: 86px;
+    height: 88px;
     background: Theme.bg-bar;
+    animate background { duration: 550ms; easing: ease-out; }
     border-radius: Theme.radius-lg;
     border-width: 1px;
-    border-color: Theme.border-glass;
+    border-color: root.now-id != "" ? Theme.border-glass : Theme.border-subtle;
+    clip: true;
 
     VerticalLayout {
         padding-left: 16px;
@@ -71,6 +74,7 @@ export component BottomPlayerBar inherits Rectangle {
                 height: 4px;
                 border-radius: 2px;
                 background: Theme.border-control;
+                opacity: 0.55;
             }
 
             Rectangle {
@@ -82,7 +86,14 @@ export component BottomPlayerBar inherits Rectangle {
                 background: Theme.accent;
             }
 
-            if root.now-id != "" : SliderKnob {
+            if root.now-id != "" && Theme.cat-icons : CatHeadButtonShape {
+                icon-size: (seek-ta.has-hover || seek-area.dragging) ? 16px : 13px;
+                fill-color: Theme.accent-warm;
+                x: max(0px, min(parent.width - self.width, parent.width * seek-area.shown - self.width / 2));
+                y: (parent.height - self.height) / 2 - 1px;
+            }
+
+            if root.now-id != "" && !Theme.cat-icons : SliderKnob {
                 size: seek-area.knob-size;
                 x: max(0px, min(parent.width - self.width, parent.width * seek-area.shown - self.width / 2));
                 y: (parent.height - self.height) / 2;
@@ -114,7 +125,6 @@ export component BottomPlayerBar inherits Rectangle {
         }
 
         // Main transport row with 3 decoupled zones so center controls stay dead-center
-        // regardless of track title length or elapsed time width.
         Rectangle {
             vertical-stretch: 1;
             background: transparent;
@@ -123,7 +133,7 @@ export component BottomPlayerBar inherits Rectangle {
             left-zone := Rectangle {
                 x: 0px;
                 y: 0px;
-                width: max(0px, (parent.width - 224px) / 2 - 14px);
+                width: max(0px, (parent.width - 236px) / 2 - 14px);
                 height: parent.height;
                 background: transparent;
                 clip: true;
@@ -184,8 +194,6 @@ export component BottomPlayerBar inherits Rectangle {
                         }
                     }
 
-                    // Deterministic clamped text slot so long titles elide cleanly without
-                    // pushing Like/Download out of bounds or shifting center transport controls.
                     Rectangle {
                         width: max(0px, min(280px, left-zone.width - 144px));
                         height: parent.height;
@@ -255,11 +263,11 @@ export component BottomPlayerBar inherits Rectangle {
                 }
             }
 
-            // Center zone: Transport locked mathematically to horizontal center
+            // Center zone: Neko Transport locked mathematically to horizontal center
             Rectangle {
-                x: (parent.width - 224px) / 2;
+                x: (parent.width - 236px) / 2;
                 y: 0px;
-                width: 224px;
+                width: 236px;
                 height: parent.height;
                 background: transparent;
 
@@ -285,23 +293,25 @@ export component BottomPlayerBar inherits Rectangle {
                         IconButton {
                             label: "Previous track";
                             enabled: root.has-queue;
-                            size: 34px;
+                            size: 36px;
                             clicked => { root.prev-track(); }
-                            SkipPrevIcon { tint: Theme.text-primary; }
+                            if Theme.cat-icons : CatPawPrevIcon {
+                                tint: Theme.text-primary;
+                                icon-size: 19px;
+                            }
+                            if !Theme.cat-icons : SkipPrevIcon {
+                                tint: Theme.text-primary;
+                            }
                         }
                     }
 
+                    // Primary Play/Pause: sculpted Cat-Head silhouette when cat-icons is enabled
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
-                            width: 42px;
-                            height: 42px;
-                            border-radius: Theme.radius-pill;
-                            background: play-ta.has-hover && root.now-id != ""
-                                ? Theme.accent-warm
-                                : Theme.play-circle-bg;
-                            border-width: play-fs.has-focus ? 2px : 0px;
-                            border-color: Theme.focus-ring;
+                            width: 46px;
+                            height: 46px;
+                            background: transparent;
                             opacity: root.now-id != "" ? 1.0 : 0.45;
 
                             accessible-role: button;
@@ -328,17 +338,54 @@ export component BottomPlayerBar inherits Rectangle {
                                 }
                             }
 
+                            if Theme.cat-icons : CatHeadButtonShape {
+                                x: 0px;
+                                y: 0px;
+                                icon-size: 46px;
+                                fill-color: play-ta.has-hover && root.now-id != ""
+                                    ? Theme.accent-warm
+                                    : Theme.play-circle-bg;
+                            }
+
+                            if !Theme.cat-icons : Rectangle {
+                                x: 2px;
+                                y: 2px;
+                                width: 42px;
+                                height: 42px;
+                                border-radius: Theme.radius-pill;
+                                background: play-ta.has-hover && root.now-id != ""
+                                    ? Theme.accent-warm
+                                    : Theme.play-circle-bg;
+                                border-width: play-fs.has-focus ? 2px : 0px;
+                                border-color: Theme.focus-ring;
+                            }
+
+                            if Theme.cat-icons && play-fs.has-focus : Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: 46px;
+                                height: 46px;
+                                border-radius: Theme.radius-pill;
+                                border-width: 2px;
+                                border-color: Theme.focus-ring;
+                                background: transparent;
+                            }
+
                             HorizontalLayout {
+                                x: 0px;
+                                y: Theme.cat-icons ? 5px : 0px;
+                                width: parent.width;
+                                height: parent.height - (Theme.cat-icons ? 5px : 0px);
                                 alignment: center;
                                 VerticalLayout {
                                     alignment: center;
                                     if root.is-playing : PauseIcon {
                                         tint: Theme.play-circle-fg;
-                                        icon-size: 18px;
+                                        icon-size: 16px;
                                     }
                                     if !root.is-playing : PlayIcon {
                                         tint: Theme.play-circle-fg;
-                                        icon-size: 18px;
+                                        icon-size: 16px;
                                     }
                                 }
                             }
@@ -350,9 +397,15 @@ export component BottomPlayerBar inherits Rectangle {
                         IconButton {
                             label: "Next track";
                             enabled: root.has-queue;
-                            size: 34px;
+                            size: 36px;
                             clicked => { root.next-track(); }
-                            SkipNextIcon { tint: Theme.text-primary; }
+                            if Theme.cat-icons : CatPawNextIcon {
+                                tint: Theme.text-primary;
+                                icon-size: 19px;
+                            }
+                            if !Theme.cat-icons : SkipNextIcon {
+                                tint: Theme.text-primary;
+                            }
                         }
                     }
 
@@ -382,9 +435,9 @@ export component BottomPlayerBar inherits Rectangle {
 
             // Right zone: Companion Cat + Time + Draggable Volume + Lyrics & Queue Toggles
             Rectangle {
-                x: (parent.width + 224px) / 2 + 14px;
+                x: (parent.width + 236px) / 2 + 14px;
                 y: 0px;
-                width: max(0px, (parent.width - 224px) / 2 - 14px);
+                width: max(0px, (parent.width - 236px) / 2 - 14px);
                 height: parent.height;
                 background: transparent;
                 clip: true;
@@ -427,7 +480,6 @@ export component BottomPlayerBar inherits Rectangle {
                         }
                     }
 
-                    // Smooth click + drag + wheel volume slider anchored cleanly from x: 0px
                     VerticalLayout {
                         alignment: center;
                         vol-area := Rectangle {
@@ -449,6 +501,7 @@ export component BottomPlayerBar inherits Rectangle {
                                 height: 4px;
                                 border-radius: 2px;
                                 background: Theme.border-control;
+                                opacity: 0.55;
                             }
 
                             Rectangle {

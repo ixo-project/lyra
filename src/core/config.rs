@@ -11,12 +11,23 @@ pub const DEFAULT_DISCORD_CUSTOM_APP_NAME: &str = "Lyra";
 pub const DEFAULT_DISCORD_STATUS_TEXT: &str = "title_artist";
 pub const DEFAULT_DISCORD_LOGO_URL: &str =
     "https://raw.githubusercontent.com/ixo-project/lyra/main/ui/assets/cat_mascot.png";
+pub const DEFAULT_NAV_LAYOUT: &str = "sidebar";
+
+pub fn normalize_nav_layout(raw: &str) -> String {
+    match raw.trim() {
+        "sidebar" | "rail" | "topbar" => raw.trim().to_string(),
+        _ => DEFAULT_NAV_LAYOUT.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub dark_mode: bool,
     pub glass_mode: bool,
     pub sidebar_collapsed: bool,
+    pub nav_layout: String,
+    pub dynamic_color: bool,
+    pub cat_icons: bool,
     pub yt_dlp_path: String,
     pub cookies_from_browser: String,
     pub cookies_file: String,
@@ -37,6 +48,14 @@ pub struct AppConfig {
     pub discord_custom_app_name: String,
     pub discord_status_text: String,
     pub discord_client_id: String,
+    pub pinned_playlist_ids: Vec<String>,
+    pub hidden_sidebar_playlist_ids: Vec<String>,
+    pub disliked_track_ids: Vec<String>,
+    pub hidden_track_ids: Vec<String>,
+    pub hidden_artists: Vec<String>,
+    pub auto_check_updates: bool,
+    pub update_channel: String,
+    pub last_seen_version: String,
 }
 
 impl Default for AppConfig {
@@ -45,6 +64,9 @@ impl Default for AppConfig {
             dark_mode: true,
             glass_mode: true,
             sidebar_collapsed: false,
+            nav_layout: DEFAULT_NAV_LAYOUT.to_string(),
+            dynamic_color: true,
+            cat_icons: true,
             yt_dlp_path: "yt-dlp".to_string(),
             cookies_from_browser: String::new(),
             cookies_file: String::new(),
@@ -56,7 +78,7 @@ impl Default for AppConfig {
             lyrics_show_instrumental: true,
             close_to_tray: true,
             discord_rpc_enabled: true,
-            discord_show_paused: true,
+            discord_show_paused: false,
             discord_hide_details: false,
             discord_show_logo: true,
             discord_logo_url: DEFAULT_DISCORD_LOGO_URL.to_string(),
@@ -65,8 +87,36 @@ impl Default for AppConfig {
             discord_custom_app_name: DEFAULT_DISCORD_CUSTOM_APP_NAME.to_string(),
             discord_status_text: DEFAULT_DISCORD_STATUS_TEXT.to_string(),
             discord_client_id: DEFAULT_DISCORD_CLIENT_ID.to_string(),
+            pinned_playlist_ids: Vec::new(),
+            hidden_sidebar_playlist_ids: Vec::new(),
+            disliked_track_ids: Vec::new(),
+            hidden_track_ids: Vec::new(),
+            hidden_artists: Vec::new(),
+            auto_check_updates: true,
+            update_channel: crate::core::updater::default_update_channel().to_string(),
+            last_seen_version: String::new(),
         }
     }
+}
+
+fn encode_toml_list(items: &[String]) -> String {
+    let joined = items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('|', " "))
+        .collect::<Vec<_>>()
+        .join("|");
+    escape_toml_str(&joined)
+}
+
+fn decode_toml_list(val: &str) -> Vec<String> {
+    let raw = unescape_toml_str(val);
+    raw.split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn escape_toml_str(s: &str) -> String {
@@ -112,7 +162,7 @@ impl AppConfig {
 
     pub fn reset_discord_defaults(&mut self) {
         self.discord_rpc_enabled = true;
-        self.discord_show_paused = true;
+        self.discord_show_paused = false;
         self.discord_hide_details = false;
         self.discord_show_logo = true;
         self.discord_logo_url = DEFAULT_DISCORD_LOGO_URL.to_string();
@@ -140,6 +190,7 @@ impl AppConfig {
     }
 
     pub fn to_toml_string(&self) -> String {
+        let escaped_nav_layout = escape_toml_str(&normalize_nav_layout(&self.nav_layout));
         let escaped_path = escape_toml_str(&self.yt_dlp_path);
         let escaped_browser = escape_toml_str(self.cookies_from_browser.trim());
         let escaped_cookies_file = escape_toml_str(self.cookies_file.trim());
@@ -149,12 +200,23 @@ impl AppConfig {
         let escaped_status = escape_toml_str(&normalize_status_text_mode(&self.discord_status_text));
         let escaped_logo_url = escape_toml_str(self.discord_logo_url.trim());
         let escaped_client_id = escape_toml_str(self.discord_client_id.trim());
+        let pinned_pls = encode_toml_list(&self.pinned_playlist_ids);
+        let hidden_pls = encode_toml_list(&self.hidden_sidebar_playlist_ids);
+        let disliked_tracks = encode_toml_list(&self.disliked_track_ids);
+        let hidden_tracks = encode_toml_list(&self.hidden_track_ids);
+        let hidden_arts = encode_toml_list(&self.hidden_artists);
+        let escaped_update_channel =
+            escape_toml_str(&crate::core::updater::normalize_update_channel(&self.update_channel));
+        let escaped_seen_ver = escape_toml_str(self.last_seen_version.trim());
         let volume = self.volume.clamp(0.0, 1.0);
         format!(
             "# Lyra user configuration\n\
 dark_mode = {}\n\
 glass_mode = {}\n\
 sidebar_collapsed = {}\n\
+nav_layout = \"{}\"\n\
+dynamic_color = {}\n\
+cat_icons = {}\n\
 yt_dlp_path = \"{}\"\n\
 cookies_from_browser = \"{}\"\n\
 cookies_file = \"{}\"\n\
@@ -174,10 +236,21 @@ discord_show_button = {}\n\
 discord_app_name_mode = \"{}\"\n\
 discord_custom_app_name = \"{}\"\n\
 discord_status_text = \"{}\"\n\
-discord_client_id = \"{}\"\n",
+discord_client_id = \"{}\"\n\
+pinned_playlist_ids = \"{}\"\n\
+hidden_sidebar_playlist_ids = \"{}\"\n\
+disliked_track_ids = \"{}\"\n\
+hidden_track_ids = \"{}\"\n\
+hidden_artists = \"{}\"\n\
+auto_check_updates = {}\n\
+update_channel = \"{}\"\n\
+last_seen_version = \"{}\"\n",
             self.dark_mode,
             self.glass_mode,
             self.sidebar_collapsed,
+            escaped_nav_layout,
+            self.dynamic_color,
+            self.cat_icons,
             escaped_path,
             escaped_browser,
             escaped_cookies_file,
@@ -198,11 +271,20 @@ discord_client_id = \"{}\"\n",
             escaped_custom_app,
             escaped_status,
             escaped_client_id,
+            pinned_pls,
+            hidden_pls,
+            disliked_tracks,
+            hidden_tracks,
+            hidden_arts,
+            self.auto_check_updates,
+            escaped_update_channel,
+            escaped_seen_ver,
         )
     }
 
     pub fn from_toml_str(raw: &str) -> Self {
         let mut cfg = Self::default();
+        let mut saw_nav_layout = false;
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -227,6 +309,20 @@ discord_client_id = \"{}\"\n",
                 "sidebar_collapsed" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.sidebar_collapsed = b;
+                    }
+                }
+                "nav_layout" => {
+                    cfg.nav_layout = normalize_nav_layout(&unescape_toml_str(val));
+                    saw_nav_layout = true;
+                }
+                "dynamic_color" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.dynamic_color = b;
+                    }
+                }
+                "cat_icons" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.cat_icons = b;
                     }
                 }
                 "yt_dlp_path" => {
@@ -323,8 +419,40 @@ discord_client_id = \"{}\"\n",
                         cfg.discord_client_id = unquoted;
                     }
                 }
+                "pinned_playlist_ids" => {
+                    cfg.pinned_playlist_ids = decode_toml_list(val);
+                }
+                "hidden_sidebar_playlist_ids" => {
+                    cfg.hidden_sidebar_playlist_ids = decode_toml_list(val);
+                }
+                "disliked_track_ids" => {
+                    cfg.disliked_track_ids = decode_toml_list(val);
+                }
+                "hidden_track_ids" => {
+                    cfg.hidden_track_ids = decode_toml_list(val);
+                }
+                "hidden_artists" => {
+                    cfg.hidden_artists = decode_toml_list(val);
+                }
+                "auto_check_updates" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_check_updates = b;
+                    }
+                }
+                "update_channel" => {
+                    cfg.update_channel =
+                        crate::core::updater::normalize_update_channel(&unescape_toml_str(val));
+                }
+                "last_seen_version" => {
+                    cfg.last_seen_version = unescape_toml_str(val).trim().to_string();
+                }
                 _ => {}
             }
+        }
+        if !saw_nav_layout && cfg.sidebar_collapsed {
+            cfg.nav_layout = "rail".to_string();
+        } else {
+            cfg.sidebar_collapsed = cfg.nav_layout == "rail";
         }
         cfg
     }
@@ -339,7 +467,10 @@ mod tests {
         let original = AppConfig {
             dark_mode: false,
             glass_mode: false,
-            sidebar_collapsed: true,
+            sidebar_collapsed: false,
+            nav_layout: "topbar".to_string(),
+            dynamic_color: false,
+            cat_icons: false,
             yt_dlp_path: "/usr/local/bin/yt-dlp".to_string(),
             cookies_from_browser: "firefox".to_string(),
             cookies_file: "/home/user/.config/lyra/cookies.txt".to_string(),
@@ -360,11 +491,22 @@ mod tests {
             discord_custom_app_name: "Lyra Cafe".to_string(),
             discord_status_text: "artist".to_string(),
             discord_client_id: "123456789012345678".to_string(),
+            pinned_playlist_ids: vec!["VLPL1".to_string()],
+            hidden_sidebar_playlist_ids: vec!["VLPL2".to_string()],
+            disliked_track_ids: vec!["vid_bad".to_string()],
+            hidden_track_ids: vec!["vid_hide".to_string()],
+            hidden_artists: vec!["noisy artist".to_string()],
+            auto_check_updates: false,
+            update_channel: "stable".to_string(),
+            last_seen_version: "0.2.0".to_string(),
         };
         let encoded = original.to_toml_string();
         let decoded = AppConfig::from_toml_str(&encoded);
         assert_eq!(decoded.dark_mode, original.dark_mode);
         assert_eq!(decoded.glass_mode, original.glass_mode);
+        assert_eq!(decoded.nav_layout, "topbar");
+        assert!(!decoded.dynamic_color);
+        assert!(!decoded.cat_icons);
         assert_eq!(decoded.sidebar_collapsed, original.sidebar_collapsed);
         assert_eq!(decoded.yt_dlp_path, original.yt_dlp_path);
         assert_eq!(decoded.cookies_from_browser, original.cookies_from_browser);
@@ -389,6 +531,9 @@ mod tests {
         assert_eq!(decoded.discord_custom_app_name, "Lyra Cafe");
         assert_eq!(decoded.discord_status_text, "artist");
         assert_eq!(decoded.discord_client_id, "123456789012345678");
+        assert!(!decoded.auto_check_updates);
+        assert_eq!(decoded.update_channel, "stable");
+        assert_eq!(decoded.last_seen_version, "0.2.0");
     }
 
     #[test]
@@ -398,12 +543,15 @@ mod tests {
         assert!(!decoded.dark_mode);
         assert!(decoded.glass_mode);
         assert!(!decoded.sidebar_collapsed);
+        assert_eq!(decoded.nav_layout, "sidebar");
+        assert!(decoded.dynamic_color);
+        assert!(decoded.cat_icons);
         assert!(decoded.autoplay_enabled);
         assert!(decoded.lyrics_autoscroll);
         assert!(decoded.lyrics_show_instrumental);
         assert!(decoded.close_to_tray);
         assert!(decoded.discord_rpc_enabled);
-        assert!(decoded.discord_show_paused);
+        assert!(!decoded.discord_show_paused);
         assert!(!decoded.discord_hide_details);
         assert!(decoded.discord_show_logo);
         assert_eq!(decoded.discord_logo_url, DEFAULT_DISCORD_LOGO_URL);

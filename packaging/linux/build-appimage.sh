@@ -18,8 +18,8 @@ install -Dm755 "${REPO_ROOT}/target/release/lyra" "${APPDIR}/usr/bin/lyra"
 install -Dm755 "${REPO_ROOT}/target/release/lyra-login" "${APPDIR}/usr/bin/lyra-login"
 install -Dm644 "${SCRIPT_DIR}/lyra.desktop" "${APPDIR}/lyra.desktop"
 install -Dm644 "${SCRIPT_DIR}/lyra.desktop" "${APPDIR}/usr/share/applications/lyra.desktop"
-install -Dm644 "${REPO_ROOT}/ui/assets/cat_mascot.png" "${APPDIR}/lyra.png"
-install -Dm644 "${REPO_ROOT}/ui/assets/cat_mascot.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/lyra.png"
+install -Dm644 "${REPO_ROOT}/packaging/icons/lyra_256.png" "${APPDIR}/lyra.png"
+install -Dm644 "${REPO_ROOT}/packaging/icons/lyra_256.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/lyra.png"
 ln -sf "lyra.png" "${APPDIR}/.DirIcon"
 
 cat > "${APPDIR}/AppRun" <<'EOF'

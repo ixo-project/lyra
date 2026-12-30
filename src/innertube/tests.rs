@@ -1,9 +1,10 @@
 use serde_json::json;
 
-use crate::innertube::models::{InnertubeLyrics, InnertubeTimedLyric};
+use crate::innertube::models::{InnertubeLyrics, InnertubeTimedLyric, SearchSuggestionItem};
 use crate::innertube::parse::{
-    parse_collection_tracks, parse_duration_secs, parse_home_or_explore, parse_lyrics_response,
-    parse_search_response, parse_watch_next, upgrade_google_thumb_url,
+    parse_collection_detail, parse_collection_tracks, parse_duration_secs, parse_home_or_explore,
+    parse_lyrics_response, parse_search_response, parse_search_suggestions, parse_watch_next,
+    parse_youtube_complete_suggestions, upgrade_google_thumb_url,
 };
 
 #[test]
@@ -676,4 +677,347 @@ fn parses_search_top_result_card_and_orders_catalog_before_personal_library() {
     assert_eq!(page.tracks[0].duration_secs, Some(262));
     assert_eq!(page.tracks[1].video_id, "vid_cat_august_live");
     assert_eq!(page.tracks[2].video_id, "vid_lib_cardigan");
+}
+
+#[test]
+fn parses_all_search_top_result_overlay_and_carousel_shelves() {
+    let fixture = json!({
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "itemSectionRenderer": {
+                                            "contents": [{
+                                                "musicCardShelfRenderer": {
+                                                    "title": { "runs": [{ "text": "august" }] },
+                                                    "subtitle": {
+                                                        "runs": [
+                                                            { "text": "Song" },
+                                                            { "text": " • " },
+                                                            { "text": "Taylor Swift" },
+                                                            { "text": " • " },
+                                                            { "text": "4:22" }
+                                                        ]
+                                                    },
+                                                    "thumbnailOverlay": {
+                                                        "musicItemThumbnailOverlayRenderer": {
+                                                            "content": {
+                                                                "musicPlayButtonRenderer": {
+                                                                    "playNavigationEndpoint": {
+                                                                        "watchEndpoint": { "videoId": "vid_august_overlay" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "contents": [{
+                                                        "musicResponsiveListItemRenderer": {
+                                                            "playlistItemData": { "videoId": "vid_related_cardigan" },
+                                                            "flexColumns": [
+                                                                {
+                                                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                                                        "text": { "runs": [{ "text": "cardigan" }] }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                                                        "text": { "runs": [{ "text": "Taylor Swift" }] }
+                                                                    }
+                                                                }
+                                                            ]
+                                                        }
+                                                    }]
+                                                }
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "musicCarouselShelfRenderer": {
+                                            "contents": [{
+                                                "musicTwoRowItemRenderer": {
+                                                    "title": { "runs": [{ "text": "folklore" }] },
+                                                    "subtitle": { "runs": [{ "text": "Album • Taylor Swift" }] },
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": { "browseId": "MPREb_folklore" }
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+
+    let page = parse_search_response(&fixture);
+    assert_eq!(page.tracks.len(), 2);
+    assert_eq!(page.tracks[0].video_id, "vid_august_overlay");
+    assert_eq!(page.tracks[0].title, "august");
+    assert_eq!(page.tracks[1].video_id, "vid_related_cardigan");
+    assert_eq!(page.cards.len(), 1);
+    assert_eq!(page.cards[0].id, "MPREb_folklore");
+    assert_eq!(page.cards[0].title, "folklore");
+}
+
+#[test]
+fn parses_search_suggestions_queries_and_direct_entities() {
+    let fixture = json!({
+        "contents": [
+            {
+                "searchSuggestionsSectionRenderer": {
+                    "contents": [
+                        {
+                            "historySuggestionRenderer": {
+                                "suggestion": { "runs": [{ "text": "blue" }, { "text": " yung kai" }] },
+                                "navigationEndpoint": {
+                                    "searchEndpoint": { "query": "blue yung kai" }
+                                }
+                            }
+                        },
+                        {
+                            "searchSuggestionRenderer": {
+                                "suggestion": { "runs": [{ "text": "blue acoustic" }] },
+                                "navigationEndpoint": {
+                                    "searchEndpoint": { "query": "blue acoustic" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "searchSuggestionsSectionRenderer": {
+                    "contents": [
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "vid_blue_1" },
+                                "flexColumns": [
+                                    {
+                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": { "runs": [{ "text": "blue" }] }
+                                        }
+                                    },
+                                    {
+                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": {
+                                                "runs": [
+                                                    { "text": "Song" },
+                                                    { "text": " • " },
+                                                    { "text": "yung kai" },
+                                                    { "text": " • " },
+                                                    { "text": "959M plays" }
+                                                ]
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "navigationEndpoint": {
+                                    "browseEndpoint": { "browseId": "UC_blue_artist" }
+                                },
+                                "flexColumns": [
+                                    {
+                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": { "runs": [{ "text": "Blue" }] }
+                                        }
+                                    },
+                                    {
+                                        "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": { "runs": [{ "text": "Artist • 9.75M monthly audience" }] }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let sug = parse_search_suggestions(&fixture);
+    assert_eq!(sug.queries.len(), 2);
+    assert_eq!(sug.queries[0].query, "blue yung kai");
+    assert!(sug.queries[0].is_history);
+    assert_eq!(sug.queries[1].query, "blue acoustic");
+    assert!(!sug.queries[1].is_history);
+    assert_eq!(sug.items.len(), 2);
+    match &sug.items[0] {
+        SearchSuggestionItem::Track(t) => {
+            assert_eq!(t.video_id, "vid_blue_1");
+            assert_eq!(t.title, "blue");
+            assert_eq!(t.artists, vec!["yung kai"]);
+        }
+        _ => panic!("expected track suggestion"),
+    }
+    match &sug.items[1] {
+        SearchSuggestionItem::Card(c) => {
+            assert_eq!(c.id, "UC_blue_artist");
+            assert_eq!(c.title, "Blue");
+        }
+        _ => panic!("expected card suggestion"),
+    }
+
+    let complete = json!(["clarity", ["clarity zedd", "clarity lyrics", "clarity slowed"]]);
+    let fallback = parse_youtube_complete_suggestions(&complete);
+    assert_eq!(fallback.len(), 3);
+    assert_eq!(fallback[0].query, "clarity zedd");
+}
+
+#[test]
+fn listen_again_keeps_mix_and_song_two_row_items_in_same_card_shelf() {
+    let fixture = json!({
+        "contents": {
+            "singleColumnBrowseResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [{
+                                    "musicCarouselShelfRenderer": {
+                                        "header": {
+                                            "musicCarouselShelfBasicHeaderRenderer": {
+                                                "title": { "runs": [{ "text": "Listen again" }] }
+                                            }
+                                        },
+                                        "contents": [
+                                            {
+                                                "musicTwoRowItemRenderer": {
+                                                    "title": { "runs": [{ "text": "Replay Mix" }] },
+                                                    "subtitle": { "runs": [{ "text": "Mix • YouTube Music" }] },
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": { "browseId": "VLRDCLAK5uy" }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "musicTwoRowItemRenderer": {
+                                                    "title": { "runs": [{ "text": "Clarity (feat. Foxes)" }] },
+                                                    "subtitle": { "runs": [{ "text": "Song • Zedd" }] },
+                                                    "navigationEndpoint": {
+                                                        "watchEndpoint": { "videoId": "vid_clarity_1" }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+
+    let feed = parse_home_or_explore(&fixture);
+    assert_eq!(feed.card_shelves.len(), 1);
+    assert_eq!(feed.card_shelves[0].title, "Listen again");
+    assert_eq!(feed.card_shelves[0].cards.len(), 2);
+    assert!(!feed.card_shelves[0].cards[0].is_video);
+    assert!(feed.card_shelves[0].cards[1].is_video);
+    assert_eq!(feed.card_shelves[0].cards[1].id, "vid_clarity_1");
+}
+
+#[test]
+fn parses_collection_detail_header_metadata_and_tracks() {
+    let fixture = json!({
+        "contents": {
+            "twoColumnBrowseResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [{
+                                    "musicResponsiveHeaderRenderer": {
+                                        "title": { "runs": [{ "text": "Replay Mix" }] },
+                                        "subtitle": { "runs": [{ "text": "YouTube Music" }] },
+                                        "secondSubtitle": { "runs": [{ "text": "100 songs • 6 hr, 14 min" }] },
+                                        "description": {
+                                            "musicDescriptionShelfRenderer": {
+                                                "description": { "runs": [{ "text": "Songs you listen to most." }] }
+                                            }
+                                        },
+                                        "thumbnail": {
+                                            "musicThumbnailRenderer": {
+                                                "thumbnail": {
+                                                    "thumbnails": [{ "url": "https://lh3.googleusercontent.com/abc=w120-h120", "width": 120, "height": 120 }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }],
+                "secondaryContents": {
+                    "sectionListRenderer": {
+                        "contents": [{
+                            "musicPlaylistShelfRenderer": {
+                                "contents": [
+                                    {
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": {
+                                                "videoId": "vid_rep_1",
+                                                "playlistSetVideoId": "SET_VID_001"
+                                            },
+                                            "flexColumns": [
+                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Nobody Gets Me" }] } } },
+                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "SZA" }] } } },
+                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "SOS" }] } } }
+                                            ],
+                                            "fixedColumns": [
+                                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:01" }] } } }
+                                            ]
+                                        }
+                                    },
+                                    {
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": { "videoId": "vid_rep_2" },
+                                            "flexColumns": [
+                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Pelangi" }] } } },
+                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "HIVI!" }] } } }
+                                            ],
+                                            "fixedColumns": [
+                                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:39" }] } } }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        }
+    });
+
+    let detail = parse_collection_detail(&fixture, "VLRDCLAK5uy_replay");
+    assert_eq!(detail.kind_label, "MIX");
+    assert_eq!(detail.title, "Replay Mix");
+    assert_eq!(detail.subtitle, "YouTube Music");
+    assert_eq!(detail.second_subtitle, "100 songs • 6 hr, 14 min");
+    assert_eq!(detail.description, "Songs you listen to most.");
+    assert!(detail.thumbnail_url.as_deref().unwrap().contains("w256"));
+    assert_eq!(detail.tracks.len(), 2);
+    assert_eq!(detail.tracks[0].title, "Nobody Gets Me");
+    assert_eq!(detail.tracks[0].album.as_deref(), Some("SOS"));
+    assert_eq!(detail.tracks[1].album, None);
+    assert!(detail.is_editable);
+    assert_eq!(
+        detail.set_video_ids.get("vid_rep_1").map(String::as_str),
+        Some("SET_VID_001")
+    );
 }

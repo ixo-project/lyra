@@ -1,10 +1,15 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::innertube::Track;
+use crate::innertube::{HomeFeed, ShelfCard, Track};
+
+/// Serializes read-modify-write updates to `startup_cache.json` so concurrent
+/// `HomeLoaded` and `SidebarPlaylistsLoaded` completions never clobber each other.
+static STARTUP_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Cap saved queue tracks around the active song so `session.json` stays tiny (~3-5 KB).
 pub const MAX_SAVED_QUEUE_TRACKS: usize = 30;
@@ -128,6 +133,140 @@ impl SavedSession {
     }
 }
 
+/// Compact local startup cache (~15 KB, 0600) so Lyra opens immediately with real
+/// Home songs, shelves, and Sidebar playlists instead of flashing skeleton loaders.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StartupCache {
+    pub home: Option<HomeFeed>,
+    pub playlists: Vec<ShelfCard>,
+}
+
+impl StartupCache {
+    pub fn cache_path() -> Option<PathBuf> {
+        ProjectDirs::from("org", "ixo", "lyra")
+            .map(|dirs| dirs.config_dir().join("startup_cache.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::cache_path() else {
+            return Self::default();
+        };
+        let _guard = STARTUP_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Self::load_from_path(&path)
+    }
+
+    fn load_from_path(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn compact_home_feed(feed: &HomeFeed) -> HomeFeed {
+        let track_shelves: Vec<crate::innertube::HomeTrackShelf> = feed
+            .track_shelves
+            .iter()
+            .take(2)
+            .map(|sh| crate::innertube::HomeTrackShelf {
+                title: sh.title.clone(),
+                tracks: sh.tracks.iter().take(12).cloned().collect(),
+            })
+            .collect();
+        let card_shelves: Vec<crate::innertube::HomeCardShelf> = feed
+            .card_shelves
+            .iter()
+            .take(3)
+            .map(|sh| crate::innertube::HomeCardShelf {
+                title: sh.title.clone(),
+                cards: sh.cards.iter().take(9).cloned().collect(),
+            })
+            .collect();
+        // Avoid duplicating tracks/cards when structured shelves already hold them.
+        let tracks = if track_shelves.is_empty() {
+            feed.tracks.iter().take(20).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let cards = if card_shelves.is_empty() {
+            feed.cards.iter().take(12).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        HomeFeed {
+            moods: feed.moods.iter().take(12).cloned().collect(),
+            tracks,
+            track_shelves,
+            cards,
+            card_shelves,
+            continuation: None,
+        }
+    }
+
+    pub fn save_home(feed: &HomeFeed) {
+        let Some(path) = Self::cache_path() else {
+            return;
+        };
+        Self::save_home_to_path(&path, feed);
+    }
+
+    fn save_home_to_path(path: &Path, feed: &HomeFeed) {
+        let compact = Self::compact_home_feed(feed);
+        if compact.tracks.is_empty()
+            && compact.track_shelves.is_empty()
+            && compact.cards.is_empty()
+            && compact.card_shelves.is_empty()
+        {
+            return;
+        }
+        let _guard = STARTUP_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = Self::load_from_path(path);
+        cache.home = Some(compact);
+        Self::write_to_path(path, &cache);
+    }
+
+    pub fn save_playlists(playlists: &[ShelfCard]) {
+        let Some(path) = Self::cache_path() else {
+            return;
+        };
+        Self::save_playlists_to_path(&path, playlists);
+    }
+
+    fn save_playlists_to_path(path: &Path, playlists: &[ShelfCard]) {
+        let _guard = STARTUP_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = Self::load_from_path(path);
+        cache.playlists = playlists.iter().take(24).cloned().collect();
+        Self::write_to_path(path, &cache);
+    }
+
+    pub fn clear_playlists() {
+        let Some(path) = Self::cache_path() else {
+            return;
+        };
+        let _guard = STARTUP_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = Self::load_from_path(&path);
+        cache.playlists.clear();
+        Self::write_to_path(&path, &cache);
+    }
+
+    fn write_to_path(path: &Path, cache: &Self) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(cache) {
+            let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+            if fs::write(&tmp, json.as_bytes()).is_ok() && fs::rename(&tmp, path).is_err() {
+                let _ = fs::write(path, json.as_bytes());
+                let _ = fs::remove_file(&tmp);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +321,55 @@ mod tests {
             "off",
         );
         assert!(saved.is_none());
+    }
+
+    #[test]
+    fn startup_cache_concurrent_home_and_playlist_saves_never_clobber() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "lyra_startup_cache_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp_path);
+
+        let feed = HomeFeed {
+            moods: Vec::new(),
+            tracks: Vec::new(),
+            track_shelves: vec![crate::innertube::HomeTrackShelf {
+                title: "Song mixes".to_string(),
+                tracks: vec![mk_track("abc123", 180)],
+            }],
+            cards: Vec::new(),
+            card_shelves: Vec::new(),
+            continuation: None,
+        };
+        let playlists = vec![ShelfCard {
+            id: "VLPL123".to_string(),
+            is_video: false,
+            title: "My Mix".to_string(),
+            subtitle: "Playlist".to_string(),
+            thumbnail_url: None,
+        }];
+
+        let p1 = tmp_path.clone();
+        let p2 = tmp_path.clone();
+        let f1 = feed.clone();
+        let pl1 = playlists.clone();
+        let t1 = std::thread::spawn(move || {
+            for _ in 0..8 {
+                StartupCache::save_home_to_path(&p1, &f1);
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for _ in 0..8 {
+                StartupCache::save_playlists_to_path(&p2, &pl1);
+            }
+        });
+        t1.join().expect("home thread");
+        t2.join().expect("playlist thread");
+
+        let loaded = StartupCache::load_from_path(&tmp_path);
+        let _ = fs::remove_file(&tmp_path);
+        assert!(loaded.home.is_some(), "home feed must not be wiped by playlist save");
+        assert_eq!(loaded.playlists.len(), 1);
     }
 }

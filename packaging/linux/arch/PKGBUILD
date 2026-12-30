@@ -34,5 +34,5 @@ package() {
   install -Dm755 "target/release/lyra" "${pkgdir}/usr/bin/lyra"
   install -Dm755 "target/release/lyra-login" "${pkgdir}/usr/bin/lyra-login"
   install -Dm644 "packaging/linux/lyra.desktop" "${pkgdir}/usr/share/applications/lyra.desktop"
-  install -Dm644 "ui/assets/cat_mascot.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/lyra.png"
+  install -Dm644 "packaging/icons/lyra_256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/lyra.png"
 }

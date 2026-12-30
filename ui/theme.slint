@@ -1,60 +1,87 @@
-// Cozy Cat Cafe Frosted Glass Design Tokens
-// Dark: Warm Espresso Mocha Glass + Peach Paw Accent
-// Light: Warm Oat-Milk Latte Glass + Terracotta Berry Accent
-// All text/surface and control border pairs verified WCAG AA (0 failures).
+// Lyra Cozy Cat Frosted Glass & Cover-Adaptive Design Tokens
+// Dark: Warm Midnight Ink + translucent cover-tinted backdrop + adaptive accent
+// Light: Warm Cream Paper + soft translucent cover tint + adaptive accent
+// All text/surface and control pairs verified WCAG AA.
 
 export global Theme {
     in-out property <bool> dark-mode: true;
     in-out property <bool> glass-mode: true;
+    in-out property <bool> dynamic-color: true;
+    in-out property <bool> cat-icons: true;
 
-    // Translucent window backdrop (0 MB extra RAM in Slint software renderer;
-    // Wayland/Hyprland compositor blurs desktop wallpaper natively behind alpha).
-    out property <color> bg-window: root.dark-mode
-        ? (root.glass-mode ? #1a1518d6 : #1a1518)
-        : (root.glass-mode ? #faf3ecd9 : #faf3ec);
+    // Cover-adaptive dynamic tokens computed in Rust with WCAG AA luminance clamping (0 KB RAM)
+    in-out property <bool> has-dynamic-cover: false;
+    in-out property <color> dynamic-accent: #f4a796;
+    in-out property <color> dynamic-accent-warm: #fad0c0;
+    in-out property <color> dynamic-window-bg: #18141cd4;
+    in-out property <color> dynamic-active: #3c2832cc;
 
-    // Floating frosted-glass island panels
-    out property <color> bg-sidebar: root.dark-mode
-        ? (root.glass-mode ? #241d21cc : #221b1f)
-        : (root.glass-mode ? #f3e8dfd9 : #f2e7de);
-    out property <color> bg-canvas: root.dark-mode
-        ? (root.glass-mode ? #20191dc4 : #1e181b)
-        : (root.glass-mode ? #fcf6f0cc : #faf3ec);
-    out property <color> bg-bar: root.dark-mode
-        ? (root.glass-mode ? #282025e6 : #241c21)
-        : (root.glass-mode ? #fffaf5eb : #fffaf5);
+    // Full-window cover-tinted translucent backdrop (solid color -> zero tiny-skia gradient RAM,
+    // animated smoothly on track change; OS compositor blurs wallpaper natively behind alpha).
+    out property <color> bg-window: (root.dynamic-color && root.has-dynamic-cover)
+        ? root.dynamic-window-bg
+        : (root.dark-mode
+            ? (root.glass-mode ? #141118d4 : #141118)
+            : (root.glass-mode ? #f7f0e6dc : #f7f0e6));
 
-    // Warm peach-mocha top ambient glow wash (static gradient, zero CPU loop)
-    out property <color> ambient-top: root.dark-mode ? #38262bb8 : #f5dfd2cc;
+    // Unified frosted surfaces sitting transparently over the cover-tinted window so the
+    // album color breathes smoothly edge-to-edge without heavy neutral grey boxes.
+    out property <color> bg-sidebar: (root.dynamic-color && root.has-dynamic-cover)
+        ? (root.dark-mode ? #0a080d46 : #ffffff52)
+        : (root.dark-mode
+            ? (root.glass-mode ? #14111878 : #1c171f)
+            : (root.glass-mode ? #efe4d790 : #efe4d7));
+    out property <color> bg-canvas: (root.dynamic-color && root.has-dynamic-cover)
+        ? (root.dark-mode ? #0a080d26 : #ffffff38)
+        : (root.dark-mode
+            ? (root.glass-mode ? #120f164c : #17131a)
+            : (root.glass-mode ? #faf4ec68 : #faf3ea));
+    out property <color> bg-bar: (root.dynamic-color && root.has-dynamic-cover)
+        ? (root.dark-mode ? #0b090fa4 : #ffffffcc)
+        : (root.dark-mode
+            ? (root.glass-mode ? #16121cd4 : #1f1923)
+            : (root.glass-mode ? #fffbf5e4 : #fffaf2));
 
-    // Frosted inner surfaces (cards, pills, mood chips, inputs)
-    out property <color> bg-elevated: root.dark-mode
-        ? (root.glass-mode ? #33292fcc : #2d2429)
-        : (root.glass-mode ? #efe1d6d9 : #efe1d6);
-    out property <color> bg-hover: root.dark-mode ? #3e3138e0 : #e6d3c5eb;
-    out property <color> bg-active: root.dark-mode ? #4a2e33eb : #fadcd2f2;
-    out property <color> bg-scrim: #1a1216aa;
+    // Frosted inner surfaces (pills, mood chips, inputs, modals)
+    out property <color> bg-elevated: (root.dynamic-color && root.has-dynamic-cover)
+        ? (root.dark-mode ? #0d0a1066 : #ffffff88)
+        : (root.dark-mode
+            ? (root.glass-mode ? #29222fb8 : #251f29)
+            : (root.glass-mode ? #eee2d5c4 : #ede0d2));
+    out property <color> bg-hover: root.dark-mode ? #ffffff16 : #00000010;
+    out property <color> bg-active: (root.dynamic-color && root.has-dynamic-cover)
+        ? root.dynamic-active
+        : (root.dark-mode ? #3c2832cc : #f8d9cedc);
+    out property <color> bg-scrim: #130e159c;
 
-    // Frosted specular rim & WCAG AA control borders (>= 4.43:1 non-text contrast)
-    out property <color> border-glass: root.dark-mode ? #fff0e526 : #8c6d6233;
-    out property <color> border-subtle: root.dark-mode ? #3d3037 : #dfd0c5;
-    out property <color> border-control: root.dark-mode ? #9e8682 : #7d6058;
-    out property <color> focus-ring: root.dark-mode ? #ffd1b3 : #9e301e;
+    // Skeleton placeholder surfaces (unmounted once content loads -> 0% CPU)
+    out property <color> skeleton-base: root.dark-mode ? #ffffff10 : #0000000d;
+    out property <color> skeleton-hi: root.dark-mode ? #ffffff1a : #00000016;
 
-    // Warm cream / espresso typography (>= 6.16:1 muted, >= 11.12:1 primary)
-    out property <color> text-primary: root.dark-mode ? #fdf6f0 : #2b1e1a;
-    out property <color> text-muted: root.dark-mode ? #ccb8b0 : #5c443e;
+    // Subtle rims & WCAG AA control borders
+    out property <color> border-glass: root.dark-mode ? #fff2e81c : #7c5f5526;
+    out property <color> border-subtle: root.dark-mode ? #ffffff14 : #00000014;
+    out property <color> border-control: root.dark-mode ? #9b858d : #785d56;
+    out property <color> focus-ring: root.dark-mode ? #ffd8c2 : #a83526;
+
+    // Primary / muted typography (>= 6.4:1 muted, >= 11.5:1 primary)
+    out property <color> text-primary: root.dark-mode ? #f8f1ea : #231a18;
+    out property <color> text-muted: root.dark-mode ? #c9b9b7 : #5a4540;
     out property <color> text-on-scrim: #fffaf5;
 
-    // Cozy pastel peach / terracotta accent + caramel warm secondary
-    out property <color> accent: root.dark-mode ? #ffb09c : #9e301e;
-    out property <color> accent-warm: root.dark-mode ? #f5cba7 : #b85d38;
+    // Dynamic cover accent with signature Peach (dark) / Terracotta (light) fallback
+    out property <color> accent: (root.dynamic-color && root.has-dynamic-cover)
+        ? root.dynamic-accent
+        : (root.dark-mode ? #f4a796 : #a83526);
+    out property <color> accent-warm: (root.dynamic-color && root.has-dynamic-cover)
+        ? root.dynamic-accent-warm
+        : (root.dark-mode ? #fad0c0 : #c24b3a);
 
-    // Primary circular Play/Pause transport contrast pair (>= 6.99:1)
-    out property <color> play-circle-bg: root.dark-mode ? #ffb09c : #9e301e;
-    out property <color> play-circle-fg: root.dark-mode ? #1f1518 : #fffaf5;
+    // Primary transport contrast pair (guaranteed >= 4.5:1 across all covers)
+    out property <color> play-circle-bg: root.accent;
+    out property <color> play-circle-fg: root.dark-mode ? #171115 : #fffaf5;
 
-    // Softer Cozy Cat Cafe radius hierarchy
+    // Radius hierarchy
     out property <length> radius-sm: 10px;
     out property <length> radius-md: 14px;
     out property <length> radius-lg: 18px;

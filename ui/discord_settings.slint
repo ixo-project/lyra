@@ -12,7 +12,7 @@ component DiscordDivider inherits Rectangle {
 /// and overlapping circular Lyra mascot badge (0 extra RAM, reuses existing decoded assets).
 export component DiscordSettingsPane inherits VerticalLayout {
     in property <bool> discord-rpc-enabled: true;
-    in property <bool> discord-show-paused: true;
+    in property <bool> discord-show-paused: false;
     in property <bool> discord-hide-details: false;
     in property <bool> discord-show-logo: true;
     in-out property <string> discord-logo-url: "";

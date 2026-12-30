@@ -18,8 +18,10 @@ install -m755 "${BIN_DIR}/lyra" "${APP_BUNDLE}/Contents/MacOS/lyra"
 install -m755 "${BIN_DIR}/lyra-login" "${APP_BUNDLE}/Contents/MacOS/lyra-login"
 sed "s/__VERSION__/${VERSION}/g" "${SCRIPT_DIR}/Info.plist" > "${APP_BUNDLE}/Contents/Info.plist"
 
-ICON_SRC="${REPO_ROOT}/ui/assets/cat_mascot.png"
-if [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+if [[ -f "${SCRIPT_DIR}/lyra.icns" ]]; then
+  install -m644 "${SCRIPT_DIR}/lyra.icns" "${APP_BUNDLE}/Contents/Resources/Lyra.icns"
+elif [[ -f "${REPO_ROOT}/packaging/icons/lyra_1024.png" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+  ICON_SRC="${REPO_ROOT}/packaging/icons/lyra_1024.png"
   ICONSET="${OUT_DIR}/Lyra.iconset"
   rm -rf "${ICONSET}"
   mkdir -p "${ICONSET}"

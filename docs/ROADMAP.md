@@ -36,16 +36,42 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] `src/integrations/tray.rs`: Linux `zbus` `StatusNotifierItem` + `com.canonical.dbusmenu` (0 GTK3 RAM bloat) and Windows/macOS `tray-icon`, with hide-to-tray full thumbnail cache eviction + immediate `malloc_trim(0)`
 - [x] `src/core/session.rs`: playback session persistence (`session.json`, up to 30 queue tracks, elapsed timestamp, shuffle/repeat, resumes paused at saved second)
 - [x] Memory & CPU benchmark on Linux (`btop`, Arch Linux Hyprland 1920x1080 fullscreen): `49 MB / 0.0% CPU` idle open, `34 MB` idle tray, `66 MB / 0.2% CPU` playing fullscreen, `43 MB / 0.3% CPU` playing in tray (vs `ytm-rs` 200-300 MB)
+- [x] Memory & CPU benchmark on Windows (AtlasOS, `v0.1.0-nyanko.20261229`, Task Manager): `14.5 MB / 0% CPU` idle open, `18.4 MB / 0% CPU` idle tray, `19.6 MB / 1.0% CPU` playing open, `17.1 MB / 0.2% CPU` playing in tray (vs Aeri `25.6 MB` idle / `33.0 MB` playing)
 - [x] Cross-platform installers & multi-distro packaging (`packaging/windows/lyra.iss` with silent update support, `packaging/linux/install.sh`, `lyra.desktop`, Arch `PKGBUILD`, Debian `.deb`, Fedora `.rpm`, AppImage, macOS `.dmg`, and `.github/workflows/release.yml`)
 
-## Phase 5: Next Milestones (Redesign, Auto-Updater, Package Managers & Exclusive Features)
-- [ ] UI Redesign & Visual Polish (Home, Search, Library, Spicy Lyrics stage, typography & spacing refinement while keeping low RAM/CPU budget)
-- [ ] In-app Auto-Updater consuming GitHub Releases `latest.json`:
-  - Windows: silent in-place Inno Setup update (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-`, zero wizard)
-  - Linux: in-place AppImage / `~/.local/bin` binary swap with SHA256 verification
-  - macOS: `Lyra.app` bundle update flow
-- [ ] "What's New" modal / changelog view shown automatically after updating to a new version (and accessible from Settings)
-- [ ] Publish to package managers: AUR (`lyra` / `lyra-bin`), Winget, Scoop, Homebrew cask, and optional Flathub
+## Phase 5: Next Milestones (Bug Fixes, Redesign, Auto-Updater, Package Managers & Exclusive Features)
+### Known Bugs (Windows Tester Report — `v0.1.0-nyanko.20261229`)
+- [x] **Single-instance lock / duplicate process on reopen from tray:** Added zero-dep cross-platform `src/integrations/single_instance.rs` (Unix domain socket on Linux/macOS, Win32 Named Mutex + Auto-Reset Event + `SetForegroundWindow` on Windows) so relaunching Lyra restores/focuses the running instance instead of spawning a duplicate
+- [x] **Playlist Transfer custom name ignored:** Added `ShellState::maybe_autofill_transfer_name` so `TransferProgress`, `TransferReady`, and Spotify playlist selection never overwrite a user-typed custom playlist name
+- [x] **Playlist Transfer `Create playlist` button stays clickable after creation:** Guarded `on_commit_playlist_transfer` / `on_set_transfer_destination` when `committing`/`done` and replaced the bottom commit bar upon completion with a disabled `"Playlist created"` confirmation pill + `"Open & Play Playlist"` button
+
+### Feature Requests (Tester Feedback)
+- [ ] **Mini Player:** Compact floating player window (cover art, track title, like/dislike, prev/play-pause/next)
+- [ ] **Selectable App Icon:** Settings -> Appearance option to pick window/taskbar/tray/Start menu icon
+- [ ] **System Tray toggle in Settings:** Option to enable/disable minimize-to-tray behavior on close
+- [x] **Right-click context menus:** Cursor-anchored right-click & cat-menu popups across tracks and playlists (`Play next`, `Add to queue`, `Like`/`Dislike`, `Hide song`/`Hide artist`, `Add to`/`Remove from playlist`, `Delete playlist`, `Pin`/`Hide from sidebar`, `Set photo`)
+
+### Planned Workflow & Milestones
+Target order: `Fix bugs -> Optimize usage -> Redesign -> Test Linux -> Release dev yyyymmdd -> Test Windows -> Release stable (repeat if needed) -> Exclusive features`
+Efficiency rule: Keep Windows Task Manager RAM **strictly under 24 MB even with features & animations enabled** (far below Aeri ~25.6-33.0 MB; current Lyra Windows baseline ~14.5-19.6 MB). Every new feature must be zero-bloat, opt-in / lazy-loaded, and measured after changes.
+
+- [x] Optimize RAM/CPU usage further where possible before redesign (Windows `HeapCompact` + `SetProcessWorkingSetSize` working-set trim on tray/pause/stop, lazy-spawned Discord RPC worker with 256 KB stack, 256 KB tray thread stacks, adaptive audio tick rate `200/500/1000 ms`, true zero-wakeup blocking pause in audio loops, `cpal::Stream` drop on stop, `MAX_CONCURRENT_THUMBS = 2`, tighter `reqwest` idle pool, `codegen-units = 1`)
+- [x] UI Redesign & Visual Polish (Frosted-glass Dark/Light themes with smooth full-window cover-adaptive dynamic background, WCAG AA contrast clamping, customizable 3-mode Navigation Bar `Left Sidebar` / `Slim Rail` / `Top Bar`, pure-vector sculpted cat-head Play & paw Prev/Next icons, rich multi-shelf scrollable Home & Explore views, 2-column Bento Search View + live debounced `music/get_search_suggestions` dropdown, zero-CPU Skeleton Loading states, instant StartupCache hydration, smooth startup/page/scroll-reveal animations, native XDG Desktop Portal Wayland file picker, dynamic playlist `Suggested songs`, refined Spicy Lyrics, and complete `IXO Kuro` default mascot/icon pack with `IXO Ginger` & `Classic` preserved for Icon Picker)
+- [ ] Post-redesign exclusive features (all opt-in / lazy-loaded):
+  - [ ] Desktop Pet / Nyanko Companion (low-FPS PNG sprite swap, pause/sleep states)
+  - [ ] Auto-Duck Volume (detect mic/Discord/video/meeting audio and smoothly lower/restore volume)
+  - [ ] Local Wi-Fi Phone Remote Control via QR (lazy-started tiny HTTP/JSON remote on LAN)
+  - [ ] App/Game Trigger Playlist ("Auto-Vibe" based on active window/process)
+  - [ ] Seamless Crossfade (brief overlap during final 3-5s only, no permanent RAM growth)
+  - [ ] Quick Peek Hotkey (transient mini capsule + lyrics that auto-hides, 0 RAM when hidden)
+  - [ ] One-Click Vibe Steering ("More Chill" / "More Hype" buttons to steer autoplay radio)
+  - [ ] Minimal Beat-Pulse Bar (single lightweight rect driven by audio level, zero shaders)
+- [x] In-app Auto-Updater consuming GitHub Releases `latest.json` (`src/core/updater.rs`, 0 extra crates):
+  - Windows: silent in-place Inno Setup update (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-`, zero wizard) + silent portable zip fallback
+  - Linux: atomic AppImage / `~/.local/bin` binary swap + system-package detection (`yay -Syu lyra-bin` / `paru -Syu lyra-bin`)
+  - macOS: `.dmg` download & open flow
+- [x] "What's New" modal (`ui/whats_new_modal.slint`) shown automatically after updating to a new version and accessible from `Settings > About`
+- [x] Automated AUR (`lyra-bin`) publishing job in `.github/workflows/release.yml` + `packaging/linux/arch/PKGBUILD-bin` (Winget, Scoop, Homebrew cask, and optional Flathub still pending)
 - [ ] Brainstorm & implement exclusive features that Aeri does not have
 - [ ] Verify green GitHub Actions CI & first tagged release (`v0.1.0`) across Linux, Windows, and macOS
-- [ ] Optional: evaluate adding `codegen-units = 1` to `[profile.release]` in `Cargo.toml` for slightly smaller release binary size
+- [x] Optional: evaluate adding `codegen-units = 1` to `[profile.release]` in `Cargo.toml` for slightly smaller release binary size

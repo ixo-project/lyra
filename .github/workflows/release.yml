@@ -15,6 +15,11 @@ on:
         required: false
         default: false
         type: boolean
+      publish_aur:
+        description: "Publish/update AUR package (lyra-bin) after GitHub Release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -58,6 +63,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Sync Cargo package version to release tag
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          sed -i -E "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
+          sed -i -E "0,/^version = \".*\"/s//version = \"${VER}\"/" crates/lyra-login/Cargo.toml
+
       - name: Build release binaries
         run: cargo build --workspace --release
 
@@ -73,7 +84,7 @@ jobs:
           mkdir -p dist/lyra-linux-x86_64
           cp target/release/lyra target/release/lyra-login dist/lyra-linux-x86_64/
           cp packaging/linux/lyra.desktop packaging/linux/install.sh packaging/linux/uninstall.sh dist/lyra-linux-x86_64/
-          cp ui/assets/cat_mascot.png dist/lyra-linux-x86_64/lyra.png
+          cp packaging/icons/lyra_256.png dist/lyra-linux-x86_64/lyra.png
           chmod +x dist/lyra-linux-x86_64/install.sh dist/lyra-linux-x86_64/uninstall.sh
           tar -C dist -czf "dist/lyra-${{ steps.ver.outputs.version }}-linux-x86_64.tar.gz" lyra-linux-x86_64
           rm -rf dist/lyra-linux-x86_64
@@ -86,7 +97,7 @@ jobs:
           mkdir -p "${HOME}/rpmbuild/SOURCES" "${HOME}/rpmbuild/SPECS" "${HOME}/rpmbuild/RPMS"
           cp target/release/lyra target/release/lyra-login "${HOME}/rpmbuild/SOURCES/"
           cp packaging/linux/lyra.desktop "${HOME}/rpmbuild/SOURCES/"
-          cp ui/assets/cat_mascot.png "${HOME}/rpmbuild/SOURCES/lyra.png"
+          cp packaging/icons/lyra_256.png "${HOME}/rpmbuild/SOURCES/lyra.png"
           RPM_VER="${{ steps.ver.outputs.version }}"
           RPM_VER="${RPM_VER//-/\~}"
           rpmbuild -bb --define "_version ${RPM_VER}" packaging/linux/rpm/lyra.spec
@@ -121,6 +132,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      - name: Sync Cargo package version to release tag
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          foreach ($f in @("Cargo.toml", "crates\lyra-login\Cargo.toml")) {
+            $txt = Get-Content -Raw $f
+            $txt = [regex]::Replace($txt, '(?m)^version = ".*"$', "version = `"$ver`"", 1)
+            Set-Content -NoNewline $f $txt
+          }
 
       - name: Build release binaries
         run: cargo build --workspace --release
@@ -181,6 +202,18 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
 
+      - name: Sync Cargo package version to release tag
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          python3 -c '
+          import re, sys
+          ver = sys.argv[1]
+          for p in ("Cargo.toml", "crates/lyra-login/Cargo.toml"):
+              s = open(p).read()
+              s = re.sub(r"^version = \".*\"$", f"version = \"{ver}\"", s, count=1, flags=re.M)
+              open(p, "w").write(s)
+          ' "${VER}"
+
       - name: Build release binaries
         run: cargo build --workspace --release --target ${{ matrix.target }}
 
@@ -203,6 +236,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve version
         id: ver
@@ -227,38 +262,54 @@ jobs:
           VER="${{ steps.ver.outputs.version }}"
           BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           (cd artifacts && sha256sum * > SHA256SUMS.txt)
-          MACOS_JSON=""
-          if [[ -f "artifacts/lyra-${VER}-macos-arm64.dmg" ]]; then
-            MACOS_JSON="${MACOS_JSON},
-              \"macos-arm64\": {
-                \"dmg_url\": \"${BASE}/lyra-${VER}-macos-arm64.dmg\"
-              }"
+          WIN_SHA=""
+          if [[ -f "artifacts/lyra-setup-x86_64.exe" ]]; then
+            WIN_SHA="$(sha256sum artifacts/lyra-setup-x86_64.exe | awk '{print $1}')"
           fi
-          if [[ -f "artifacts/lyra-${VER}-macos-x86_64.dmg" ]]; then
-            MACOS_JSON="${MACOS_JSON},
-              \"macos-x86_64\": {
-                \"dmg_url\": \"${BASE}/lyra-${VER}-macos-x86_64.dmg\"
-              }"
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          if [[ -n "${PREV_TAG}" ]]; then
+            RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD" | head -n 10)"
+          else
+            RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' -n 8)"
           fi
-          cat > artifacts/latest.json <<EOF
-          {
-            "version": "${VER}",
-            "tag": "${TAG}",
-            "release_url": "https://github.com/${{ github.repository }}/releases/tag/${TAG}",
-            "platforms": {
+          python3 - "${VER}" "${TAG}" "https://github.com/${{ github.repository }}/releases/tag/${TAG}" "${BASE}" "${WIN_SHA}" "${RAW_NOTES}" <<'PY'
+          import json, os, sys
+          ver, tag, release_url, base, win_sha, notes = sys.argv[1:7]
+          platforms = {
               "windows-x86_64": {
-                "installer_url": "${BASE}/lyra-setup-x86_64.exe",
-                "silent_args": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS", "/SP-"],
-                "portable_url": "${BASE}/lyra-${VER}-windows-x86_64.zip"
+                  "installer_url": f"{base}/lyra-setup-x86_64.exe",
+                  "installer_sha256": win_sha,
+                  "silent_args": [
+                      "/VERYSILENT",
+                      "/SUPPRESSMSGBOXES",
+                      "/NORESTART",
+                      "/CLOSEAPPLICATIONS",
+                      "/RESTARTAPPLICATIONS",
+                      "/SP-",
+                  ],
+                  "portable_url": f"{base}/lyra-{ver}-windows-x86_64.zip",
               },
               "linux-x86_64": {
-                "appimage_url": "${BASE}/lyra-${VER}-x86_64.AppImage",
-                "deb_url": "${BASE}/lyra_${VER}_amd64.deb",
-                "tarball_url": "${BASE}/lyra-${VER}-linux-x86_64.tar.gz"
-              }${MACOS_JSON}
-            }
+                  "appimage_url": f"{base}/lyra-{ver}-x86_64.AppImage",
+                  "deb_url": f"{base}/lyra_{ver}_amd64.deb",
+                  "tarball_url": f"{base}/lyra-{ver}-linux-x86_64.tar.gz",
+              },
           }
-          EOF
+          if os.path.isfile(f"artifacts/lyra-{ver}-macos-arm64.dmg"):
+              platforms["macos-arm64"] = {"dmg_url": f"{base}/lyra-{ver}-macos-arm64.dmg"}
+          if os.path.isfile(f"artifacts/lyra-{ver}-macos-x86_64.dmg"):
+              platforms["macos-x86_64"] = {"dmg_url": f"{base}/lyra-{ver}-macos-x86_64.dmg"}
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "release_url": release_url,
+              "notes": notes,
+              "platforms": platforms,
+          }
+          with open("artifacts/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -268,3 +319,140 @@ jobs:
           prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: artifacts/*
+
+  publish-aur:
+    name: Publish AUR (lyra-bin)
+    needs: [publish]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version & gate AUR publish
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          if [[ "${VER}" == *-* ]]; then
+            BASE_VER="${VER%%-*}"
+            PRE_VER="${VER#*-}"
+            PKGVER="${BASE_VER}${PRE_VER//./}"
+          else
+            PKGVER="${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkgver=${PKGVER}" >> "$GITHUB_OUTPUT"
+          if [[ "${TAG}" == *-* && "${{ github.event.inputs.publish_aur }}" != "true" ]]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping AUR publish for pre-release tag ${TAG} (set publish_aur=true on workflow_dispatch to override)."
+          else
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.ver.outputs.should_publish == 'true'
+        with:
+          name: release-linux
+          path: artifacts
+
+      - name: Push PKGBUILD and .SRCINFO to AUR
+        if: steps.ver.outputs.should_publish == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+          AUR_PACKAGE_NAME: ${{ vars.AUR_PACKAGE_NAME || 'lyra-bin' }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+          PKGVER: ${{ steps.ver.outputs.pkgver }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY}" ]]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY secret is not configured yet — skipping AUR push. See packaging/linux/arch/README.md."
+            exit 0
+          fi
+
+          TARBALL="artifacts/lyra-${VER}-linux-x86_64.tar.gz"
+          if [[ ! -f "${TARBALL}" ]]; then
+            echo "Expected ${TARBALL} not found" >&2
+            exit 1
+          fi
+          SHA256="$(sha256sum "${TARBALL}" | awk '{print $1}')"
+          AUTHOR_NAME="${AUR_USERNAME:-ixo-project}"
+          AUTHOR_EMAIL="${AUR_EMAIL:-ixo-project@users.noreply.github.com}"
+          SRC_URL="https://github.com/${REPO}/releases/download/${TAG}/lyra-${VER}-linux-x86_64.tar.gz"
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/aur_key
+          chmod 600 ~/.ssh/aur_key
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          git clone "ssh://aur@aur.archlinux.org/${AUR_PACKAGE_NAME}.git" aur-repo
+          cd aur-repo
+          git checkout -B master
+          git config user.name "${AUTHOR_NAME}"
+          git config user.email "${AUTHOR_EMAIL}"
+
+          cat > PKGBUILD <<EOF
+          # Maintainer: ${AUTHOR_NAME} <${AUTHOR_EMAIL}>
+          pkgname=${AUR_PACKAGE_NAME}
+          pkgver=${PKGVER}
+          _tag=${TAG}
+          pkgrel=1
+          pkgdesc="Ultra-lightweight desktop YouTube Music client built with Rust and Slint (prebuilt binary)"
+          arch=('x86_64')
+          url="https://github.com/${REPO}"
+          license=('MIT')
+          provides=('lyra')
+          conflicts=('lyra')
+          depends=('alsa-lib' 'dbus' 'fontconfig')
+          optdepends=(
+            'webkit2gtk-4.1: Native Google and Spotify sign-in popup (isolated lyra-login helper)'
+            'yt-dlp: Fallback stream resolver and offline downloads'
+            'ffmpeg: Offline audio muxing and embedded cover art'
+            'xdg-desktop-portal: Native Wayland file picker for custom playlist covers'
+          )
+          source=("\${pkgname}-\${pkgver}.tar.gz::${SRC_URL}")
+          sha256sums=('${SHA256}')
+
+          package() {
+            cd "\${srcdir}/lyra-linux-x86_64"
+            install -Dm755 "lyra" "\${pkgdir}/usr/bin/lyra"
+            install -Dm755 "lyra-login" "\${pkgdir}/usr/bin/lyra-login"
+            install -Dm644 "lyra.desktop" "\${pkgdir}/usr/share/applications/lyra.desktop"
+            install -Dm644 "lyra.png" "\${pkgdir}/usr/share/icons/hicolor/256x256/apps/lyra.png"
+          }
+          EOF
+
+          cat > .SRCINFO <<EOF
+          pkgbase = ${AUR_PACKAGE_NAME}
+          	pkgdesc = Ultra-lightweight desktop YouTube Music client built with Rust and Slint (prebuilt binary)
+          	pkgver = ${PKGVER}
+          	pkgrel = 1
+          	url = https://github.com/${REPO}
+          	arch = x86_64
+          	license = MIT
+          	depends = alsa-lib
+          	depends = dbus
+          	depends = fontconfig
+          	optdepends = webkit2gtk-4.1: Native Google and Spotify sign-in popup (isolated lyra-login helper)
+          	optdepends = yt-dlp: Fallback stream resolver and offline downloads
+          	optdepends = ffmpeg: Offline audio muxing and embedded cover art
+          	optdepends = xdg-desktop-portal: Native Wayland file picker for custom playlist covers
+          	provides = lyra
+          	conflicts = lyra
+          	source = ${AUR_PACKAGE_NAME}-${PKGVER}.tar.gz::${SRC_URL}
+          	sha256sums = ${SHA256}
+
+          pkgname = ${AUR_PACKAGE_NAME}
+          EOF
+
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package ${AUR_PACKAGE_NAME} is already up to date at ${PKGVER}."
+          else
+            git commit -m "Update ${AUR_PACKAGE_NAME} to ${PKGVER}"
+            git push origin HEAD:master
+          fi
