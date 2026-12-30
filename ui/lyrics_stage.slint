@@ -20,11 +20,15 @@ export component SpicyLyricsStage inherits Rectangle {
     in property <bool> has-ambient-backdrop: false;
     in property <int> active-lyric-index: -1;
     in property <bool> lyrics-autoscroll: true;
+    in property <bool> lyrics-romanize: false;
+    in property <bool> lyrics-romanize-loading: false;
+    in property <bool> lyrics-has-non-latin: false;
     in property <string> right-drawer: "";
 
     callback select-lyric-line(int);
     callback toggle-like-now();
     callback toggle-queue();
+    callback toggle-lyrics-romanize();
     callback exit-stage();
 
     property <bool> follow-active: true;
@@ -240,12 +244,25 @@ export component SpicyLyricsStage inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                if root.lyrics-status == "synced" && !root.follow-active : PillButton {
-                    text: "Follow active line";
-                    primary: true;
-                    clicked => {
-                        root.follow-active = true;
-                        root.scroll-to-active();
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    if root.lyrics-has-non-latin : PillButton {
+                        text: root.lyrics-romanize-loading
+                            ? "Romaji..."
+                            : (root.lyrics-romanize ? "Romaji: ON" : "Romaji");
+                        primary: root.lyrics-romanize;
+                        clicked => { root.toggle-lyrics-romanize(); }
+                    }
+
+                    if root.lyrics-status == "synced" && !root.follow-active : PillButton {
+                        text: "Follow active line";
+                        primary: true;
+                        clicked => {
+                            root.follow-active = true;
+                            root.scroll-to-active();
+                        }
                     }
                 }
             }
@@ -372,30 +389,53 @@ export component SpicyLyricsStage inherits Rectangle {
                                 spacing: 14px;
                                 alignment: start;
 
-                                Text {
+                                VerticalLayout {
                                     horizontal-stretch: 1;
-                                    text: line.text;
-                                    font-size: line.active
-                                        ? 27px
-                                        : (line.distance == 1 && !line.is-past ? 21px : 18px);
-                                    font-weight: line.active
-                                        ? 800
-                                        : (line.distance == 1 ? 600 : 500);
-                                    color: line.active
-                                        ? Theme.text-primary
-                                        : (line.is-past ? Theme.text-muted : Theme.text-primary);
-                                    opacity: line.active
-                                        ? 1.0
-                                        : (sl-ta.has-hover
-                                            ? 0.92
-                                            : (line.is-past
-                                                ? (line.distance == 1 ? 0.42 : 0.24)
-                                                : (line.distance == 1
-                                                    ? 0.66
-                                                    : (line.distance == 2 ? 0.40 : 0.22))));
-                                    wrap: word-wrap;
+                                    spacing: 4px;
 
-                                    animate opacity { duration: 220ms; easing: ease-out; }
+                                    Text {
+                                        text: line.text;
+                                        font-size: line.active
+                                            ? 27px
+                                            : (line.distance == 1 && !line.is-past ? 21px : 18px);
+                                        font-weight: line.active
+                                            ? 800
+                                            : (line.distance == 1 ? 600 : 500);
+                                        color: line.active
+                                            ? Theme.text-primary
+                                            : (line.is-past ? Theme.text-muted : Theme.text-primary);
+                                        opacity: line.active
+                                            ? 1.0
+                                            : (sl-ta.has-hover
+                                                ? 0.92
+                                                : (line.is-past
+                                                    ? (line.distance == 1 ? 0.42 : 0.24)
+                                                    : (line.distance == 1
+                                                        ? 0.66
+                                                        : (line.distance == 2 ? 0.40 : 0.22))));
+                                        wrap: word-wrap;
+
+                                        animate opacity { duration: 220ms; easing: ease-out; }
+                                    }
+
+                                    if line.romanized != "" : Text {
+                                        text: line.romanized;
+                                        font-size: line.active ? 15px : 13px;
+                                        font-weight: line.active ? 600 : 400;
+                                        color: line.active ? Theme.accent : Theme.text-muted;
+                                        opacity: line.active
+                                            ? 0.95
+                                            : (sl-ta.has-hover
+                                                ? 0.80
+                                                : (line.is-past
+                                                    ? (line.distance == 1 ? 0.34 : 0.20)
+                                                    : (line.distance == 1
+                                                        ? 0.54
+                                                        : (line.distance == 2 ? 0.32 : 0.18))));
+                                        wrap: word-wrap;
+
+                                        animate opacity { duration: 220ms; easing: ease-out; }
+                                    }
                                 }
 
                                 if sl-ta.has-hover || line.active : Text {
@@ -416,13 +456,26 @@ export component SpicyLyricsStage inherits Rectangle {
                                 padding-top: 5px;
                                 padding-bottom: 5px;
 
-                                Text {
+                                VerticalLayout {
                                     horizontal-stretch: 1;
-                                    text: line.text;
-                                    font-size: 18px;
-                                    font-weight: 500;
-                                    color: Theme.text-primary;
-                                    wrap: word-wrap;
+                                    spacing: 3px;
+
+                                    Text {
+                                        text: line.text;
+                                        font-size: 18px;
+                                        font-weight: 500;
+                                        color: Theme.text-primary;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if line.romanized != "" : Text {
+                                        text: line.romanized;
+                                        font-size: 13px;
+                                        font-weight: 400;
+                                        color: Theme.text-muted;
+                                        opacity: 0.85;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                         }

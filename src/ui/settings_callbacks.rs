@@ -11,9 +11,9 @@ use crate::ui::{AppWindow, dispatch_refresh};
 
 const SETTINGS_TABS: [(&str, &str); 11] = [
     ("playback", "playback autoplay radio hls stream audio"),
-    ("lyrics", "lyrics autoscroll synced instrumental dots"),
+    ("lyrics", "lyrics autoscroll synced instrumental dots romaji pinyin romanize"),
     ("themes", "themes dark light sumi night washi cream espresso mocha oat latte color"),
-    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons"),
+    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons sharp hd thumbnails"),
     ("account", "account google login sign in channel youtube cookies browser"),
     ("connections", "connections spotify apple music playlist transfer import export csv m3u"),
     ("discord", "discord rpc rich presence paused hide details logo status app name client id"),
@@ -165,6 +165,23 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_toggle_hq_thumbnails(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.hq_thumbnails = !s.config.hq_thumbnails;
+                app.set_hq_thumbnails(s.config.hq_thumbnails);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            c.img_cache.borrow_mut().evict_card_thumbs();
+            c.img_cache.borrow_mut().clear_failures();
+            crate::core::mem::trim_heap_now();
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_toggle_autoplay(move || {
         if let Some(app) = weak.upgrade() {
             let mut s = c.state.borrow_mut();
@@ -212,6 +229,26 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 s.config.lyrics_show_instrumental = !s.config.lyrics_show_instrumental;
                 app.set_lyrics_show_instrumental(s.config.lyrics_show_instrumental);
                 s.last_active_lyric_idx = None;
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_lyrics_romanize(move || {
+        if let Some(app) = weak.upgrade() {
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.lyrics_romanize = !s.config.lyrics_romanize;
+                app.set_lyrics_romanize(s.config.lyrics_romanize);
+                s.last_active_lyric_idx = None;
+                if s.config.lyrics_romanize {
+                    crate::ui::maybe_request_lyrics_romanization(&mut s, &c.cmd_tx);
+                } else {
+                    s.romanize_loading = false;
+                }
                 let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
             }
             c.sync(&app);

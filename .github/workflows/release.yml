@@ -258,6 +258,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt and latest.json (auto-updater manifest)
+        id: notes
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           VER="${{ steps.ver.outputs.version }}"
@@ -267,11 +268,18 @@ jobs:
           if [[ -f "artifacts/lyra-setup-x86_64.exe" ]]; then
             WIN_SHA="$(sha256sum artifacts/lyra-setup-x86_64.exe | awk '{print $1}')"
           fi
-          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
-          if [[ -n "${PREV_TAG}" ]]; then
-            RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD" | head -n 10)"
+          NOTES_FILE="docs/releases/${TAG}.md"
+          if [[ -f "${NOTES_FILE}" ]]; then
+            RAW_NOTES="$(cat "${NOTES_FILE}")"
+            echo "notes_file=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
           else
-            RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' -n 8)"
+            PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+            if [[ -n "${PREV_TAG}" ]]; then
+              RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD" | head -n 10)"
+            else
+              RAW_NOTES="$(git log --no-merges --pretty=format:'- %s' -n 8)"
+            fi
+            echo "notes_file=" >> "$GITHUB_OUTPUT"
           fi
           python3 - "${VER}" "${TAG}" "https://github.com/${{ github.repository }}/releases/tag/${TAG}" "${BASE}" "${WIN_SHA}" "${RAW_NOTES}" <<'PY'
           import json, os, sys
@@ -318,6 +326,7 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Lyra ${{ steps.ver.outputs.tag }}
           prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
+          body_path: ${{ steps.notes.outputs.notes_file }}
           generate_release_notes: true
           files: artifacts/*
 

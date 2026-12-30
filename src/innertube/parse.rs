@@ -324,8 +324,8 @@ pub fn parse_two_row_item(item: &Value) -> Option<ParsedShelfItem> {
         .and_then(Value::as_str)
     {
         let thumbnail_url = thumbs
-            .and_then(|t| pick_thumbnail_url(t, 96))
-            .map(|u| upgrade_google_thumb_url(&u, 96));
+            .and_then(|t| pick_thumbnail_url(t, 224))
+            .map(|u| upgrade_google_thumb_url(&u, 256));
         let (artists, album, duration_secs) = item
             .pointer("/subtitle/runs")
             .and_then(Value::as_array)

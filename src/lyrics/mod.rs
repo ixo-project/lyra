@@ -1,5 +1,6 @@
 pub mod lrc;
 pub mod normalize;
+pub mod romanize;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};

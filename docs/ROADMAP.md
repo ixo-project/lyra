@@ -37,6 +37,7 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] `src/core/session.rs`: playback session persistence (`session.json`, up to 30 queue tracks, elapsed timestamp, shuffle/repeat, resumes paused at saved second)
 - [x] Memory & CPU benchmark on Linux (`btop`, Arch Linux Hyprland 1920x1080 fullscreen): `49 MB / 0.0% CPU` idle open, `34 MB` idle tray, `66 MB / 0.2% CPU` playing fullscreen, `43 MB / 0.3% CPU` playing in tray (vs `ytm-rs` 200-300 MB)
 - [x] Memory & CPU benchmark on Windows (AtlasOS, `v0.1.0-nyanko.20261229`, Task Manager): `14.5 MB / 0% CPU` idle open, `18.4 MB / 0% CPU` idle tray, `19.6 MB / 1.0% CPU` playing open, `17.1 MB / 0.2% CPU` playing in tray (vs Aeri `25.6 MB` idle / `33.0 MB` playing)
+- [x] Memory & CPU benchmark on Windows (AtlasOS, `v0.1.0-nyanko.20261230`, Task Manager): **`16.2 MB / 0.2% CPU` playing open**, **`13.2 MB / 0.8% CPU` reopened from tray playing**, **`3.5 MB / 0.2% CPU` playing in tray**, **`2.5 MB / 0% CPU` idle in tray** (single-instance, custom transfer name, playlist cover photo, dynamic background, and lyrics layout verified working!)
 - [x] Cross-platform installers & multi-distro packaging (`packaging/windows/lyra.iss` with silent update support, `packaging/linux/install.sh`, `lyra.desktop`, Arch `PKGBUILD`, Debian `.deb`, Fedora `.rpm`, AppImage, macOS `.dmg`, and `.github/workflows/release.yml`)
 
 ## Phase 5: Next Milestones (Bug Fixes, Redesign, Auto-Updater, Package Managers & Exclusive Features)
@@ -45,7 +46,14 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] **Playlist Transfer custom name ignored:** Added `ShellState::maybe_autofill_transfer_name` so `TransferProgress`, `TransferReady`, and Spotify playlist selection never overwrite a user-typed custom playlist name
 - [x] **Playlist Transfer `Create playlist` button stays clickable after creation:** Guarded `on_commit_playlist_transfer` / `on_set_transfer_destination` when `committing`/`done` and replaced the bottom commit bar upon completion with a disabled `"Playlist created"` confirmation pill + `"Open & Play Playlist"` button
 
+### Known Bugs (Windows Tester Report — `v0.1.0-nyanko.20261230`)
+- [x] **Bottom player bar slightly clipped on Windows:** Added `min-height: 0px` layout constraints and wrapped expanded & compact `Sidebar` playlist lists in `Flickable` so 6+ playlists never push `BottomPlayerBar` off the bottom edge on compact Windows DPI/window heights
+- [x] **Playlist Transfer `Open & Play Playlist` stuck loading + delayed Library/Sidebar refresh:** Added inline animated spinner inside the `Create playlist` button, optimistic 0 ms Sidebar/Library insertion + automatic background Sidebar/Library refresh + `library_dirty` auto-refresh on navigating to Library, fixed `on_open_created_playlist` navigation, and added automatic redirect directly into the newly created playlist (with one transient YouTube Music indexing retry)
+- [x] **Rename playlist option missing:** Added `InnertubeClient::rename_playlist` (`browse/edit_playlist` `ACTION_SET_PLAYLIST_NAME`), `Rename playlist` in `PlaylistContextMenu` (Sidebar & Library cards), `Rename` button in `CollectionView` header, and a zero-idle-RAM inline Rename dialog
+
 ### Feature Requests (Tester Feedback)
+- [x] **Sharper / higher-res thumbnails option (optional toggle):** Added `Sharp Album & Playlist Covers (HD)` toggle in `Settings > Appearance` (`hq_thumbnails`, decodes square album/playlist cards at crisp `148–160 px` with `CatmullRom` while keeping compact 44px track rows `<= 96 px` and full tray eviction)
+- [x] **Optional Romaji / Romanization for non-alphabet lyrics:** Added `src/lyrics/romanize.rs` (zero extra crates, offline pure-Rust Hepburn Hiragana/Katakana & Hangul Revised Romanization + batched online `dt=rm` Kanji/Hanzi/Cyrillic/Thai transliteration with 4-song LRU cache evicted on tray hide) + 1-click `Romaji` pill in `SpicyLyricsStage` & `RightDrawer` + `Settings > Lyrics` toggle
 - [ ] **Mini Player:** Compact floating player window (cover art, track title, like/dislike, prev/play-pause/next)
 - [ ] **Selectable App Icon:** Settings -> Appearance option to pick window/taskbar/tray/Start menu icon (`IXO Kuro`, `IXO Ginger`, `Classic` packs already generated & archived)
 - [ ] **System Tray toggle in Settings:** Option to enable/disable minimize-to-tray behavior on close
@@ -73,5 +81,5 @@ Efficiency rule: Keep Windows Task Manager RAM **strictly under 24 MB even with 
   - [x] macOS: `.dmg` download & open flow
 - [x] "What's New" modal (`ui/whats_new_modal.slint`) shown automatically after updating to a new version and accessible from `Settings > About`
 - [x] Automated AUR (`lyra-bin`) publishing job in `.github/workflows/release.yml` + `packaging/linux/arch/PKGBUILD-bin` (Winget, Scoop, Homebrew cask, and optional Flathub still pending)
-- [ ] Verify green GitHub Actions CI & first stable tagged release (`v0.1.0`) across Linux, Windows, and macOS
+- [x] Verify green GitHub Actions CI & first stable tagged release (`v0.1.0`) across Linux & Windows + automated AUR (`lyra-bin`) publish (macOS DMG builds paused opt-in)
 - [x] Optional: evaluate adding `codegen-units = 1` to `[profile.release]` in `Cargo.toml` for slightly smaller release binary size

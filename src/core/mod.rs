@@ -67,6 +67,14 @@ pub enum AppCommand {
         playlist_id: String,
         title: String,
     },
+    RenamePlaylist {
+        playlist_id: String,
+        new_title: String,
+    },
+    RomanizeLyrics {
+        video_id: String,
+        lines: Vec<String>,
+    },
     SaveStartupHome(HomeFeed),
     SaveStartupPlaylists(Vec<crate::innertube::ShelfCard>),
     SetTrackDisliked { video_id: String, disliked: bool },
@@ -113,6 +121,14 @@ pub enum AppCommand {
 }
 
 #[derive(Debug, Clone)]
+pub struct TransferCommitOutcome {
+    pub message: String,
+    pub playlist_id: Option<String>,
+    pub playlist_title: String,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiEvent {
     HomeLoaded(Result<HomeFeed, String>),
     HomeMoreLoaded(Result<HomeFeed, String>),
@@ -147,7 +163,7 @@ pub enum UiEvent {
         row_index: usize,
         candidates: Vec<MatchedCandidate>,
     },
-    TransferCommitted(Result<(String, Option<String>), String>),
+    TransferCommitted(Result<TransferCommitOutcome, String>),
     ExportCompleted(Result<String, String>),
     ExternalLinkResolved {
         query: String,
@@ -184,6 +200,11 @@ pub enum UiEvent {
         playlist_id: String,
         notice: String,
     },
+    PlaylistRenamed {
+        playlist_id: String,
+        new_title: String,
+        notice: String,
+    },
     Notice(String),
     ThumbLoaded {
         url: String,
@@ -208,6 +229,10 @@ pub enum UiEvent {
     LyricsLoaded {
         video_id: String,
         state: LyricsState,
+    },
+    LyricsRomanized {
+        video_id: String,
+        lines: Vec<String>,
     },
     AutoplayLoaded {
         seed_video_id: String,
@@ -897,6 +922,7 @@ where
         ));
         let mut active_play_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut active_lyrics_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut active_romanize_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut active_radio_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut active_prefetch_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut hover_prefetch_task: Option<tokio::task::JoinHandle<()>> = None;
@@ -1128,10 +1154,25 @@ where
                     let client = Arc::clone(&client);
                     let emit = Arc::clone(&emit);
                     worker_handle.spawn(async move {
-                        let res = client
+                        let mut res = client
                             .browse_collection_detail(&browse_id)
                             .await
                             .map_err(|e| e.to_string());
+                        // Brand-new YouTube Music playlists can take ~400ms to finish indexing
+                        // right after `playlist/create`; retry once cleanly if empty or transient error.
+                        if browse_id.starts_with("VLPL")
+                            && (res.is_err()
+                                || res.as_ref().is_ok_and(|d| d.tracks.is_empty()))
+                        {
+                            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+                            let retry = client
+                                .browse_collection_detail(&browse_id)
+                                .await
+                                .map_err(|e| e.to_string());
+                            if retry.is_ok() {
+                                res = retry;
+                            }
+                        }
                         emit(UiEvent::CollectionLoaded(res));
                         crate::core::mem::trim_heap_now();
                     });
@@ -1282,6 +1323,42 @@ where
                         }
                         crate::core::mem::trim_heap_now();
                     });
+                }
+                AppCommand::RenamePlaylist {
+                    playlist_id,
+                    new_title,
+                } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let clean = new_title.trim().to_string();
+                        match client.rename_playlist(&playlist_id, &clean).await {
+                            Ok(()) => emit(UiEvent::PlaylistRenamed {
+                                playlist_id,
+                                new_title: clean.clone(),
+                                notice: format!("Renamed playlist to \"{clean}\"."),
+                            }),
+                            Err(err) => emit(UiEvent::Notice(format!(
+                                "Could not rename playlist: {err}"
+                            ))),
+                        }
+                        crate::core::mem::trim_heap();
+                    });
+                }
+                AppCommand::RomanizeLyrics { video_id, lines } => {
+                    if let Some(prev) = active_romanize_task.take() {
+                        prev.abort();
+                    }
+                    let http = shared_http.clone();
+                    let emit = Arc::clone(&emit);
+                    active_romanize_task = Some(worker_handle.spawn(async move {
+                        let rom = crate::lyrics::romanize::romanize_lines(&http, &lines).await;
+                        emit(UiEvent::LyricsRomanized {
+                            video_id,
+                            lines: rom,
+                        });
+                        crate::core::mem::trim_heap();
+                    }));
                 }
                 AppCommand::SaveStartupHome(feed) => {
                     worker_handle.spawn(async move {
@@ -1999,12 +2076,14 @@ where
                                 }
                                 tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                             }
-                            emit(UiEvent::TransferCommitted(Ok((
-                                format!(
+                            emit(UiEvent::TransferCommitted(Ok(TransferCommitOutcome {
+                                message: format!(
                                     "Added {liked_ok} songs to your YouTube Music Liked Music."
                                 ),
-                                None,
-                            ))));
+                                playlist_id: None,
+                                playlist_title: "Liked Music".to_string(),
+                                track_count: liked_ok,
+                            })));
                             let lib = client.browse_library().await.map_err(|e| e.to_string());
                             emit(UiEvent::LibraryLoaded(lib));
                         } else {
@@ -2014,14 +2093,22 @@ where
                                 .await
                             {
                                 Ok(pl_id) => {
-                                    emit(UiEvent::TransferCommitted(Ok((
-                                        format!(
-                                            "Created private YouTube Music playlist \"{}\" with {} songs.",
-                                            title.trim(),
+                                    let clean_title = title.trim().to_string();
+                                    emit(UiEvent::TransferCommitted(Ok(TransferCommitOutcome {
+                                        message: format!(
+                                            "Created private YouTube Music playlist \"{clean_title}\" with {} songs.",
                                             video_ids.len()
                                         ),
-                                        Some(pl_id),
-                                    ))));
+                                        playlist_id: Some(pl_id),
+                                        playlist_title: clean_title,
+                                        track_count: video_ids.len(),
+                                    })));
+                                    // Brief delay lets YouTube Music index the newly created playlist
+                                    // before refreshing Sidebar and Library in the background.
+                                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                    if let Ok(pls) = client.browse_library_playlists().await {
+                                        emit(UiEvent::SidebarPlaylistsLoaded(pls));
+                                    }
                                     let lib =
                                         client.browse_library().await.map_err(|e| e.to_string());
                                     emit(UiEvent::LibraryLoaded(lib));
@@ -2107,6 +2194,9 @@ where
                         prev.abort();
                     }
                     if let Some(prev) = active_lyrics_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = active_romanize_task.take() {
                         prev.abort();
                     }
                     audio.send(AudioCommand::Stop);

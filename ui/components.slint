@@ -65,6 +65,7 @@ export struct LyricLineItem {
     id: int,
     time-label: string,
     text: string,
+    romanized: string,
     active: bool,
     is-past: bool,
     distance: int,
@@ -603,6 +604,7 @@ export component SquareShelfCard inherits Rectangle {
     in property <bool> can-edit-cover: false;
     callback clicked(string);
     callback edit-cover-clicked(string);
+    callback context-menu-clicked(string, length, length);
 
     horizontal-stretch: root.fluid ? 1 : 0;
     min-width: root.fluid ? 132px : root.card-width;
@@ -631,6 +633,15 @@ export component SquareShelfCard inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.context-menu-clicked(
+                    root.item.id,
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y
+                );
+            }
+        }
         clicked => {
             fs.focus();
             root.clicked(root.item.id);
@@ -655,6 +666,7 @@ export component SquareShelfCard inherits Rectangle {
                 height: 100%;
                 source: root.item.cover;
                 image-fit: cover;
+                image-rendering: smooth;
             }
 
             if !root.item.has-cover : HorizontalLayout {
@@ -768,6 +780,7 @@ export component EditorialShelfCard inherits Rectangle {
     in property <ShelfCardItem> item;
     in property <length> card-width: 460px;
     callback clicked(string);
+    callback context-menu-clicked(string, length, length);
 
     width: root.card-width;
     height: 90px;
@@ -796,6 +809,15 @@ export component EditorialShelfCard inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.context-menu-clicked(
+                    root.item.id,
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y
+                );
+            }
+        }
         clicked => {
             fs.focus();
             root.clicked(root.item.id);
@@ -820,6 +842,7 @@ export component EditorialShelfCard inherits Rectangle {
                 height: 100%;
                 source: root.item.cover;
                 image-fit: cover;
+                image-rendering: smooth;
             }
             if !root.item.has-cover : HorizontalLayout {
                 alignment: center;

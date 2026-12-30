@@ -28,6 +28,7 @@ pub struct AppConfig {
     pub nav_layout: String,
     pub dynamic_color: bool,
     pub cat_icons: bool,
+    pub hq_thumbnails: bool,
     pub yt_dlp_path: String,
     pub cookies_from_browser: String,
     pub cookies_file: String,
@@ -37,6 +38,7 @@ pub struct AppConfig {
     pub autoplay_enabled: bool,
     pub lyrics_autoscroll: bool,
     pub lyrics_show_instrumental: bool,
+    pub lyrics_romanize: bool,
     pub close_to_tray: bool,
     pub discord_rpc_enabled: bool,
     pub discord_show_paused: bool,
@@ -67,6 +69,7 @@ impl Default for AppConfig {
             nav_layout: DEFAULT_NAV_LAYOUT.to_string(),
             dynamic_color: true,
             cat_icons: true,
+            hq_thumbnails: true,
             yt_dlp_path: "yt-dlp".to_string(),
             cookies_from_browser: String::new(),
             cookies_file: String::new(),
@@ -76,6 +79,7 @@ impl Default for AppConfig {
             autoplay_enabled: true,
             lyrics_autoscroll: true,
             lyrics_show_instrumental: true,
+            lyrics_romanize: false,
             close_to_tray: true,
             discord_rpc_enabled: true,
             discord_show_paused: false,
@@ -217,6 +221,7 @@ sidebar_collapsed = {}\n\
 nav_layout = \"{}\"\n\
 dynamic_color = {}\n\
 cat_icons = {}\n\
+hq_thumbnails = {}\n\
 yt_dlp_path = \"{}\"\n\
 cookies_from_browser = \"{}\"\n\
 cookies_file = \"{}\"\n\
@@ -226,6 +231,7 @@ prefer_hls = {}\n\
 autoplay_enabled = {}\n\
 lyrics_autoscroll = {}\n\
 lyrics_show_instrumental = {}\n\
+lyrics_romanize = {}\n\
 close_to_tray = {}\n\
 discord_rpc_enabled = {}\n\
 discord_show_paused = {}\n\
@@ -251,6 +257,7 @@ last_seen_version = \"{}\"\n",
             escaped_nav_layout,
             self.dynamic_color,
             self.cat_icons,
+            self.hq_thumbnails,
             escaped_path,
             escaped_browser,
             escaped_cookies_file,
@@ -260,6 +267,7 @@ last_seen_version = \"{}\"\n",
             self.autoplay_enabled,
             self.lyrics_autoscroll,
             self.lyrics_show_instrumental,
+            self.lyrics_romanize,
             self.close_to_tray,
             self.discord_rpc_enabled,
             self.discord_show_paused,
@@ -325,6 +333,11 @@ last_seen_version = \"{}\"\n",
                         cfg.cat_icons = b;
                     }
                 }
+                "hq_thumbnails" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.hq_thumbnails = b;
+                    }
+                }
                 "yt_dlp_path" => {
                     let unquoted = unescape_toml_str(val);
                     if !unquoted.trim().is_empty() {
@@ -363,6 +376,11 @@ last_seen_version = \"{}\"\n",
                 "lyrics_show_instrumental" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.lyrics_show_instrumental = b;
+                    }
+                }
+                "lyrics_romanize" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.lyrics_romanize = b;
                     }
                 }
                 "close_to_tray" => {
@@ -471,6 +489,7 @@ mod tests {
             nav_layout: "topbar".to_string(),
             dynamic_color: false,
             cat_icons: false,
+            hq_thumbnails: false,
             yt_dlp_path: "/usr/local/bin/yt-dlp".to_string(),
             cookies_from_browser: "firefox".to_string(),
             cookies_file: "/home/user/.config/lyra/cookies.txt".to_string(),
@@ -480,6 +499,7 @@ mod tests {
             autoplay_enabled: false,
             lyrics_autoscroll: false,
             lyrics_show_instrumental: false,
+            lyrics_romanize: true,
             close_to_tray: false,
             discord_rpc_enabled: false,
             discord_show_paused: false,
@@ -507,6 +527,7 @@ mod tests {
         assert_eq!(decoded.nav_layout, "topbar");
         assert!(!decoded.dynamic_color);
         assert!(!decoded.cat_icons);
+        assert!(!decoded.hq_thumbnails);
         assert_eq!(decoded.sidebar_collapsed, original.sidebar_collapsed);
         assert_eq!(decoded.yt_dlp_path, original.yt_dlp_path);
         assert_eq!(decoded.cookies_from_browser, original.cookies_from_browser);
@@ -520,6 +541,7 @@ mod tests {
             decoded.lyrics_show_instrumental,
             original.lyrics_show_instrumental
         );
+        assert!(decoded.lyrics_romanize);
         assert_eq!(decoded.close_to_tray, original.close_to_tray);
         assert_eq!(decoded.discord_rpc_enabled, original.discord_rpc_enabled);
         assert_eq!(decoded.discord_show_paused, original.discord_show_paused);

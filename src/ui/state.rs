@@ -414,6 +414,7 @@ pub struct ShellState {
     // Floating Track & Playlist Context Menu state
     pub track_menu_track: Option<Track>,
     pub playlist_menu_id: Option<String>,
+    pub rename_playlist_id: Option<String>,
 
     // Account Auth & Library state
     pub is_authenticated: bool,
@@ -422,6 +423,7 @@ pub struct ShellState {
     pub account_profile: Option<AccountProfile>,
     pub library_state: String,
     pub library_error: String,
+    pub library_dirty: bool,
     pub live_liked_tracks: Vec<Track>,
     pub live_library_playlists: Vec<ShelfCard>,
     pub live_history_tracks: Vec<Track>,
@@ -491,6 +493,10 @@ pub struct ShellState {
     pub queue_page: usize,
     pub now_track: Option<Track>,
     pub lyrics_state: LyricsState,
+    pub romanized_video_id: String,
+    pub romanized_lines: Vec<String>,
+    pub romanize_loading: bool,
+    pub romanize_cache: lru::LruCache<String, Vec<String>>,
     pub last_active_lyric_idx: Option<usize>,
     pub last_active_lyric_progress: f32,
     pub autoplay_inflight_seed: Option<String>,
@@ -567,12 +573,14 @@ impl ShellState {
             collection_page: 1,
             track_menu_track: None,
             playlist_menu_id: None,
+            rename_playlist_id: None,
             is_authenticated: false,
             google_login_busy: false,
             auth_status_note: String::new(),
             account_profile: None,
             library_state: "empty".to_string(),
             library_error: String::new(),
+            library_dirty: false,
             live_liked_tracks: Vec::new(),
             live_library_playlists: Vec::new(),
             live_history_tracks: Vec::new(),
@@ -631,6 +639,12 @@ impl ShellState {
             queue_page: 1,
             now_track: None,
             lyrics_state: LyricsState::Idle,
+            romanized_video_id: String::new(),
+            romanized_lines: Vec::new(),
+            romanize_loading: false,
+            romanize_cache: lru::LruCache::new(
+                std::num::NonZeroUsize::new(4).expect("non-zero cap"),
+            ),
             last_active_lyric_idx: None,
             last_active_lyric_progress: -1.0,
             autoplay_inflight_seed: None,
@@ -688,6 +702,9 @@ impl ShellState {
         self.stream_active = false;
         self.set_buffering(false);
         self.lyrics_state = LyricsState::Idle;
+        self.romanized_video_id.clear();
+        self.romanized_lines.clear();
+        self.romanize_loading = false;
         self.last_active_lyric_idx = None;
         self.last_active_lyric_progress = -1.0;
         self.last_ui_elapsed_secs = None;
@@ -1108,6 +1125,9 @@ impl ShellState {
         } else {
             self.lyrics_state = LyricsState::Loading;
         }
+        self.romanized_video_id.clear();
+        self.romanized_lines.clear();
+        self.romanize_loading = false;
         self.last_active_lyric_idx = None;
         self.last_active_lyric_progress = -1.0;
         self.live_duration_secs = track.duration_secs;

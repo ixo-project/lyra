@@ -7,6 +7,102 @@ import {
     TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem
 } from "components.slint";
 
+/// Compact inline spinner rendered ONLY while an action button is actively committing (0% idle CPU).
+component InlineButtonSpinner inherits Rectangle {
+    in property <color> tint: Theme.play-circle-fg;
+    property <int> phase: Math.mod(Math.floor(animation-tick() / 160ms), 4);
+
+    width: 14px;
+    height: 14px;
+    background: transparent;
+
+    Rectangle {
+        x: 5px; y: 0px; width: 4px; height: 4px; border-radius: 2px;
+        background: root.tint;
+        opacity: root.phase == 0 ? 1.0 : 0.28;
+    }
+    Rectangle {
+        x: 10px; y: 5px; width: 4px; height: 4px; border-radius: 2px;
+        background: root.tint;
+        opacity: root.phase == 1 ? 1.0 : 0.28;
+    }
+    Rectangle {
+        x: 5px; y: 10px; width: 4px; height: 4px; border-radius: 2px;
+        background: root.tint;
+        opacity: root.phase == 2 ? 1.0 : 0.28;
+    }
+    Rectangle {
+        x: 0px; y: 5px; width: 4px; height: 4px; border-radius: 2px;
+        background: root.tint;
+        opacity: root.phase == 3 ? 1.0 : 0.28;
+    }
+}
+
+/// Primary button with inline spinner while committing (zero extra RAM when idle).
+component CommitActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> loading: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-pill;
+    background: root.loading
+        ? Theme.accent
+        : (!root.enabled
+            ? Theme.bg-elevated
+            : (ca-ta.has-hover ? Theme.accent-warm : Theme.accent));
+    border-width: ca-fs.has-focus ? 2px : 1px;
+    border-color: ca-fs.has-focus
+        ? Theme.focus-ring
+        : (root.loading || root.enabled ? Theme.accent : Theme.border-control);
+    opacity: (root.enabled || root.loading) ? 1.0 : 0.5;
+
+    accessible-role: button;
+    accessible-label: root.text;
+
+    ca-fs := FocusScope {
+        enabled: root.enabled && !root.loading;
+        key-pressed(event) => {
+            if (root.enabled && !root.loading && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ca-ta := TouchArea {
+        enabled: root.enabled && !root.loading;
+        mouse-cursor: (root.enabled && !root.loading) ? pointer : default;
+        clicked => {
+            if (root.enabled && !root.loading) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        spacing: 8px;
+        alignment: center;
+
+        if root.loading : VerticalLayout {
+            alignment: center;
+            InlineButtonSpinner { tint: Theme.play-circle-fg; }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 700;
+            color: (root.enabled || root.loading) ? Theme.play-circle-fg : Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
 /// Clean Aeri-style segmented filter pill (solid contrast when active, soft surface inactive).
 component FilterTabPill inherits Rectangle {
     in property <string> text;
@@ -694,16 +790,19 @@ export component TransferView inherits VerticalLayout {
                     }
                 }
 
-                if root.transfer-status == "ready" && root.transfer-unreviewed-count == 0 : VerticalLayout {
+                if (root.transfer-status == "ready" || root.transfer-status == "committing") && root.transfer-unreviewed-count == 0 : VerticalLayout {
                     alignment: center;
-                    PillButton {
-                        text: root.transfer-destination == "queue"
-                            ? "Play " + root.transfer-included-count + " Songs"
-                            : (root.transfer-destination == "liked"
-                                ? "Add " + root.transfer-included-count + " to Liked Music"
-                                : "Create playlist (" + root.transfer-included-count + ")");
-                        primary: true;
-                        enabled: root.transfer-included-count > 0
+                    CommitActionButton {
+                        text: root.transfer-status == "committing"
+                            ? (root.transfer-destination == "liked" ? "Adding songs..." : "Creating playlist...")
+                            : (root.transfer-destination == "queue"
+                                ? "Play " + root.transfer-included-count + " Songs"
+                                : (root.transfer-destination == "liked"
+                                    ? "Add " + root.transfer-included-count + " to Liked Music"
+                                    : "Create playlist (" + root.transfer-included-count + ")"));
+                        loading: root.transfer-status == "committing";
+                        enabled: root.transfer-status == "ready"
+                            && root.transfer-included-count > 0
                             && (root.transfer-destination == "queue" || root.is-authenticated);
                         clicked => {
                             root.commit-playlist-transfer(root.transfer-playlist-name, root.transfer-destination);
@@ -1297,15 +1396,15 @@ export component TransferView inherits VerticalLayout {
                                 clicked => { root.open-account-settings(); }
                             }
 
-                            PillButton {
+                            CommitActionButton {
                                 text: root.transfer-status == "committing"
-                                    ? "Creating..."
+                                    ? (root.transfer-destination == "liked" ? "Adding songs..." : "Creating playlist...")
                                     : (root.transfer-destination == "queue"
                                         ? "Play " + root.transfer-included-count + " Songs"
                                         : (root.transfer-destination == "liked"
                                             ? "Add " + root.transfer-included-count + " to Liked Music"
                                             : "Create playlist (" + root.transfer-included-count + " songs)"));
-                                primary: true;
+                                loading: root.transfer-status == "committing";
                                 enabled: root.transfer-status == "ready"
                                     && root.transfer-included-count > 0
                                     && (root.transfer-destination == "queue" || root.is-authenticated);

@@ -146,6 +146,10 @@ export component AppWindow inherits Window {
     in-out property <bool> prefer-hls: false;
     in-out property <bool> lyrics-autoscroll: true;
     in-out property <bool> lyrics-show-instrumental: true;
+    in-out property <bool> lyrics-romanize: false;
+    in property <bool> lyrics-romanize-loading: false;
+    in property <bool> lyrics-has-non-latin: false;
+    in-out property <bool> hq-thumbnails: true;
     in-out property <bool> close-to-tray: true;
     in property <string> app-version: "0.1.0";
     in-out property <bool> auto-check-updates: true;
@@ -285,6 +289,8 @@ export component AppWindow inherits Window {
     in property <bool> playlist-menu-pinned: false;
     in property <bool> playlist-menu-hidden: false;
     in property <bool> playlist-menu-can-delete: false;
+    in-out property <bool> rename-playlist-open: false;
+    in-out property <string> rename-playlist-title: "";
     in-out property <length> menu-anchor-x: 0px;
     in-out property <length> menu-anchor-y: 0px;
 
@@ -335,10 +341,12 @@ export component AppWindow inherits Window {
     callback set-nav-layout(string);
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
+    callback toggle-hq-thumbnails();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
     callback toggle-lyrics-instrumental();
+    callback toggle-lyrics-romanize();
     callback toggle-close-to-tray();
     callback toggle-auto-check-updates();
     callback set-update-channel(string);
@@ -408,6 +416,7 @@ export component AppWindow inherits Window {
     callback play-collection();
     callback shuffle-collection();
     callback radio-collection();
+    callback rename-collection();
     callback delete-collection();
     callback collection-filter-edited(string);
     callback play-collection-track(string);
@@ -437,9 +446,12 @@ export component AppWindow inherits Window {
     callback playlist-menu-open-page();
     callback playlist-menu-toggle-pin();
     callback playlist-menu-toggle-hide();
+    callback playlist-menu-rename();
     callback playlist-menu-change-photo();
     callback playlist-menu-copy-link();
     callback playlist-menu-delete();
+    callback confirm-rename-playlist(string);
+    callback close-rename-playlist();
     callback play-all-liked();
     callback library-prev-page();
     callback library-next-page();
@@ -519,6 +531,10 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
+                if (root.rename-playlist-open) {
+                    root.close-rename-playlist();
+                    return accept;
+                }
                 if (root.whats-new-open && !root.update-installing) {
                     root.close-whats-new();
                     return accept;
@@ -593,6 +609,7 @@ export component AppWindow inherits Window {
 
         HorizontalLayout {
             vertical-stretch: 1;
+            min-height: 0px;
             spacing: 10px;
 
             if root.nav-layout != "topbar" : Sidebar {
@@ -619,6 +636,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
+                min-height: 0px;
                 background: Theme.bg-canvas;
                 animate background { duration: 550ms; easing: ease-out; }
                 border-radius: Theme.radius-lg;
@@ -675,6 +693,9 @@ export component AppWindow inherits Window {
                         has-ambient-backdrop: root.lyrics-has-backdrop;
                         active-lyric-index: root.active-lyric-index;
                         lyrics-autoscroll: root.lyrics-autoscroll;
+                        lyrics-romanize: root.lyrics-romanize;
+                        lyrics-romanize-loading: root.lyrics-romanize-loading;
+                        lyrics-has-non-latin: root.lyrics-has-non-latin;
                         right-drawer: root.right-drawer;
                         select-lyric-line(id) => {
                             root-fs.focus();
@@ -682,6 +703,7 @@ export component AppWindow inherits Window {
                         }
                         toggle-like-now => { root.toggle-like-now(); }
                         toggle-queue => { root.toggle-drawer("queue"); }
+                        toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
                         exit-stage => {
                             root-fs.focus();
                             root.toggle-lyrics-stage();
@@ -690,6 +712,7 @@ export component AppWindow inherits Window {
 
                     if root.active-view != "lyrics" : stage-viewport := Rectangle {
                         vertical-stretch: 1;
+                        min-height: 0px;
                         clip: true;
                         background: transparent;
 
@@ -793,46 +816,6 @@ export component AppWindow inherits Window {
                                         if !root.update-installing : PillButton {
                                             text: "Later";
                                             clicked => { root.dismiss-update-banner(); }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if root.status-notice != "" : Rectangle {
-                                border-radius: Theme.radius-md;
-                                background: Theme.bg-elevated;
-                                border-width: 1px;
-                                border-color: Theme.border-control;
-
-                                HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 10px;
-                                    padding-top: 8px;
-                                    padding-bottom: 8px;
-                                    spacing: 12px;
-                                    alignment: space-between;
-
-                                    Text {
-                                        text: root.status-notice;
-                                        font-size: 12px;
-                                        color: Theme.text-primary;
-                                        vertical-alignment: center;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-
-                                        if root.status-notice-show-settings : PillButton {
-                                            text: "Open Settings";
-                                            primary: true;
-                                            clicked => { root.open-settings-modal("account"); }
-                                        }
-
-                                        PillButton {
-                                            text: "Dismiss";
-                                            clicked => { root.dismiss-notice(); }
                                         }
                                     }
                                 }
@@ -977,6 +960,7 @@ export component AppWindow inherits Window {
                                     root.radio-collection();
                                 }
                                 pick-cover(id) => { root.pick-playlist-cover(id); }
+                                rename-collection => { root.rename-collection(); }
                                 delete-collection => { root.delete-collection(); }
                                 filter-edited(q) => { root.collection-filter-edited(q); }
                                 play-track-at(id) => {
@@ -1079,6 +1063,11 @@ export component AppWindow inherits Window {
                                 }
                                 hover-track(id) => { root.hover-track(id); }
                                 open-shelf-card(id) => { root.open-shelf-card(id); }
+                                open-playlist-menu(id, ax, ay) => {
+                                    root.menu-anchor-x = ax;
+                                    root.menu-anchor-y = ay;
+                                    root.open-playlist-menu(id);
+                                }
                                 pick-playlist-cover(id) => { root.pick-playlist-cover(id); }
                             }
 
@@ -1214,11 +1203,15 @@ export component AppWindow inherits Window {
                 lyrics-status: root.lyrics-status;
                 active-lyric-index: root.active-lyric-index;
                 lyrics-autoscroll: root.lyrics-autoscroll;
+                lyrics-romanize: root.lyrics-romanize;
+                lyrics-romanize-loading: root.lyrics-romanize-loading;
+                lyrics-has-non-latin: root.lyrics-has-non-latin;
                 close-drawer => { root.toggle-drawer(""); }
                 open-lyrics-stage => {
                     root.right-drawer = "";
                     root.navigate("lyrics");
                 }
+                toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
                 play-track(id) => {
                     root-fs.focus();
                     root.play-track(id);
@@ -1240,6 +1233,7 @@ export component AppWindow inherits Window {
         }
 
         BottomPlayerBar {
+            vertical-stretch: 0;
             now-id: root.now-id;
             now-title: root.now-title;
             now-subtitle: root.now-subtitle;
@@ -1279,6 +1273,56 @@ export component AppWindow inherits Window {
                 root.toggle-lyrics-stage();
             }
         }
+        }
+
+        // Floating Toast Notification (overlaps cleanly above the player bar; zero layout shift)
+        if root.status-notice != "" && !root.settings-open && !root.whats-new-open : Rectangle {
+            property <length> toast-w: min(560px, parent.width - 48px);
+            x: (parent.width - self.toast-w) / 2;
+            y: parent.height - 112px - toast-row.preferred-height;
+            width: self.toast-w;
+            height: toast-row.preferred-height;
+            border-radius: Theme.radius-pill;
+            background: Theme.dark-mode ? #221d26f5 : #fffbf5f5;
+            border-width: 1px;
+            border-color: Theme.border-control;
+            clip: true;
+
+            TouchArea {}
+
+            toast-row := HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                alignment: space-between;
+
+                Text {
+                    text: root.status-notice;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if root.status-notice-show-settings : PillButton {
+                        text: "Open Settings";
+                        primary: true;
+                        clicked => { root.open-settings-modal("account"); }
+                    }
+
+                    PillButton {
+                        text: "Dismiss";
+                        clicked => { root.dismiss-notice(); }
+                    }
+                }
+            }
         }
 
         // Floating Search Suggestions Dropdown (0 widget RAM while closed)
@@ -1346,9 +1390,122 @@ export component AppWindow inherits Window {
             open-page => { root.playlist-menu-open-page(); }
             toggle-pin => { root.playlist-menu-toggle-pin(); }
             toggle-hide => { root.playlist-menu-toggle-hide(); }
+            rename-playlist => { root.playlist-menu-rename(); }
             change-photo => { root.playlist-menu-change-photo(); }
             copy-link => { root.playlist-menu-copy-link(); }
             delete-playlist => { root.playlist-menu-delete(); }
+        }
+
+        // Lightweight centered Rename Playlist dialog (0 widget RAM while closed)
+        if root.rename-playlist-open && !root.settings-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            background: Theme.bg-scrim;
+
+            TouchArea {
+                clicked => { root.close-rename-playlist(); }
+            }
+
+            Rectangle {
+                width: min(380px, parent.width - 32px);
+                height: rename-dlg-col.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius-lg;
+                background: Theme.dark-mode ? #221d26fc : #fffbf5fc;
+                border-width: 1px;
+                border-color: Theme.border-control;
+                clip: true;
+
+                TouchArea {}
+
+                rename-dlg-col := VerticalLayout {
+                    padding: 20px;
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Rename playlist";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "Enter a new name for this YouTube Music playlist.";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: rename-in.has-focus ? 2px : 1px;
+                        border-color: rename-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                clip: true;
+
+                                if root.rename-playlist-title == "" : Text {
+                                    x: 0px; y: 0px; width: 100%; height: 100%;
+                                    text: "Playlist name...";
+                                    font-size: 13px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                rename-in := TextInput {
+                                    x: 0px; y: 0px; width: 100%; height: 100%;
+                                    text <=> root.rename-playlist-title;
+                                    font-size: 13px;
+                                    color: Theme.text-primary;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accepted => {
+                                        if (self.text != "") {
+                                            root-fs.focus();
+                                            root.confirm-rename-playlist(self.text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+
+                        PillButton {
+                            text: "Cancel";
+                            clicked => {
+                                root-fs.focus();
+                                root.close-rename-playlist();
+                            }
+                        }
+
+                        PillButton {
+                            text: "Save";
+                            primary: true;
+                            enabled: root.rename-playlist-title != "";
+                            clicked => {
+                                root-fs.focus();
+                                root.confirm-rename-playlist(root.rename-playlist-title);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Centered Aeri-style Settings popup modal overlay (0 widget RAM while closed)
@@ -1385,6 +1542,8 @@ export component AppWindow inherits Window {
             prefer-hls: root.prefer-hls;
             lyrics-autoscroll: root.lyrics-autoscroll;
             lyrics-show-instrumental: root.lyrics-show-instrumental;
+            lyrics-romanize: root.lyrics-romanize;
+            hq-thumbnails: root.hq-thumbnails;
             close-to-tray: root.close-to-tray;
             app-version: root.app-version;
             auto-check-updates: root.auto-check-updates;
@@ -1426,10 +1585,12 @@ export component AppWindow inherits Window {
             set-nav-layout(m) => { root.set-nav-layout(m); }
             toggle-dynamic-color => { root.toggle-dynamic-color(); }
             toggle-cat-icons => { root.toggle-cat-icons(); }
+            toggle-hq-thumbnails => { root.toggle-hq-thumbnails(); }
             toggle-autoplay => { root.toggle-autoplay(); }
             toggle-prefer-hls => { root.toggle-prefer-hls(); }
             toggle-lyrics-autoscroll => { root.toggle-lyrics-autoscroll(); }
             toggle-lyrics-instrumental => { root.toggle-lyrics-instrumental(); }
+            toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
             toggle-close-to-tray => { root.toggle-close-to-tray(); }
             save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
             start-google-login => { root.start-google-login(); }

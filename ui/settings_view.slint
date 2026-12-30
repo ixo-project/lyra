@@ -83,6 +83,8 @@ export component SettingsModal inherits Rectangle {
     in property <bool> prefer-hls: false;
     in property <bool> lyrics-autoscroll: true;
     in property <bool> lyrics-show-instrumental: true;
+    in property <bool> lyrics-romanize: false;
+    in property <bool> hq-thumbnails: true;
     in property <bool> close-to-tray: true;
     in property <string> app-version: "0.1.0";
     in property <bool> auto-check-updates: true;
@@ -126,10 +128,12 @@ export component SettingsModal inherits Rectangle {
     callback set-nav-layout(string);
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
+    callback toggle-hq-thumbnails();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
     callback toggle-lyrics-instrumental();
+    callback toggle-lyrics-romanize();
     callback toggle-close-to-tray();
     callback save-yt-dlp-path(string);
     callback start-google-login();
@@ -574,6 +578,15 @@ export component SettingsModal inherits Rectangle {
                                     checked: root.lyrics-show-instrumental;
                                     toggled => { root.toggle-lyrics-instrumental(); }
                                 }
+
+                                ModalDivider {}
+
+                                SettingSwitchRow {
+                                    title: "Romanize non-Latin lyrics (Romaji / Pinyin)";
+                                    description: "Show Latin pronunciation guides underneath Japanese, Chinese, Korean, and other non-Latin lyrics.";
+                                    checked: root.lyrics-romanize;
+                                    toggled => { root.toggle-lyrics-romanize(); }
+                                }
                             }
                         }
 
@@ -817,6 +830,15 @@ export component SettingsModal inherits Rectangle {
                                         description: "Use sculpted cat-head Play/Pause and paw Prev/Next vector buttons (0 KB extra RAM).";
                                         checked: Theme.cat-icons;
                                         toggled => { root.toggle-cat-icons(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Sharp Album & Playlist Covers (HD)";
+                                        description: "Decode square album and playlist cards at crisp 196px (1:1 sharp) instead of 96px (~1.5-2.5 MB extra RAM while open; 0 MB in tray).";
+                                        checked: root.hq-thumbnails;
+                                        toggled => { root.toggle-hq-thumbnails(); }
                                     }
 
                                     ModalDivider {}

@@ -693,7 +693,16 @@ pub(super) fn wire_transfer(app: &AppWindow, ctx: &UiCtx) {
             };
             {
                 let mut s = c.state.borrow_mut();
-                s.status_notice = "Opening created playlist...".to_string();
+                s.status_notice.clear();
+                s.collection_browse_id = browse_id.clone();
+                s.collection_state = "loading".to_string();
+                s.collection_error.clear();
+                s.collection_filter.clear();
+                s.collection_page = 1;
+                s.live_collection = None;
+                s.live_collection_suggestions.clear();
+                s.collection_suggestions_loading = false;
+                s.history.navigate("collection");
             }
             let _ = c.cmd_tx.send(AppCommand::OpenCollection { browse_id });
             c.sync(&app);

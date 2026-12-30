@@ -24,11 +24,12 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/ryhndastra/lyra/releases
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "IXO Kuro (Black Cat) mascot & complete multi-platform icon pack (with IXO Ginger & Classic preserved for the upcoming Icon Picker).",
-    "Dynamic playlist Suggested songs: fresh random picks matched to each playlist's vibe with one-click + Add.",
-    "Silent cross-platform Auto-Update & in-app What's New release notes.",
-    "Cursor-anchored right-click menus for tracks & playlists (Like, Dislike, Hide song/artist, Add/Remove playlist, Delete playlist, Pin/Hide sidebar).",
-    "Instant startup cache, smooth page & scroll animations, debounced Search suggestions, and leaner ~21 MB release binary.",
+    "Ultra-low RAM & CPU footprint (~13–16 MB playing open and ~2.5–3.5 MB in tray on Windows, 0% idle CPU).",
+    "Sharp HD Album & Playlist Covers (196 px 1:1 toggle in Settings > Appearance; 0 MB in tray).",
+    "Optional Romaji / Pinyin / Romanization for Japanese, Chinese, Korean & other non-Latin lyrics.",
+    "Playlist Rename (right-click Sidebar/Library or collection header) + dynamic Suggested songs with + Add.",
+    "Improved Playlist Transfer with button spinner, auto-refreshing Sidebar/Library, and instant redirect.",
+    "IXO Kuro (Black Cat) mascot & icon pack, floating non-shifting toast notices, and silent Auto-Update.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,12 +131,15 @@ pub fn parse_release_notes(raw: &str) -> Vec<String> {
             || trimmed.starts_with("<!--")
             || trimmed.starts_with("**Full Changelog**")
             || trimmed.starts_with("Full Changelog:")
+            || trimmed.starts_with('|')
+            || trimmed.starts_with("```")
         {
             continue;
         }
+        if trimmed.starts_with('#') {
+            continue;
+        }
         let cleaned = trimmed
-            .trim_start_matches('#')
-            .trim()
             .trim_start_matches("- ")
             .trim_start_matches("* ")
             .trim_start_matches("• ")

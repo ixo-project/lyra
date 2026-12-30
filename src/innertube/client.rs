@@ -775,6 +775,39 @@ impl InnertubeClient {
         Ok(())
     }
 
+    pub async fn rename_playlist(
+        &self,
+        playlist_id: &str,
+        new_title: &str,
+    ) -> Result<(), InnertubeError> {
+        let bare_id = playlist_id
+            .trim()
+            .strip_prefix("VL")
+            .unwrap_or(playlist_id.trim());
+        let clean_title = new_title.trim();
+        if bare_id.is_empty() || bare_id == "LM" {
+            return Err(InnertubeError::Http(
+                "This playlist cannot be renamed.".to_string(),
+            ));
+        }
+        if clean_title.is_empty() {
+            return Err(InnertubeError::Http(
+                "Playlist name cannot be empty.".to_string(),
+            ));
+        }
+        let mut body = Map::new();
+        body.insert("playlistId".to_string(), Value::String(bare_id.to_string()));
+        body.insert(
+            "actions".to_string(),
+            json!([{
+                "action": "ACTION_SET_PLAYLIST_NAME",
+                "playlistName": clean_title
+            }]),
+        );
+        let _ = self.post_endpoint("browse/edit_playlist", body).await?;
+        Ok(())
+    }
+
     pub async fn set_track_liked(&self, video_id: &str, liked: bool) -> Result<(), InnertubeError> {
         let endpoint = if liked {
             "like/like"

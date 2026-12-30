@@ -9,8 +9,12 @@ component DrawerLyricsPane inherits Flickable {
     in property <string> lyrics-status: "empty";
     in property <int> active-lyric-index: -1;
     in property <bool> lyrics-autoscroll: true;
+    in property <bool> lyrics-romanize: false;
+    in property <bool> lyrics-romanize-loading: false;
+    in property <bool> lyrics-has-non-latin: false;
 
     callback open-lyrics-stage();
+    callback toggle-lyrics-romanize();
     callback select-lyric-line(int);
 
     content-width: self.width;
@@ -52,6 +56,7 @@ component DrawerLyricsPane inherits Flickable {
 
         if root.lyric-lines.length > 0 : HorizontalLayout {
             alignment: space-between;
+            spacing: 6px;
             Text {
                 text: root.lyrics-status == "synced"
                     ? "Synced lyrics"
@@ -60,10 +65,22 @@ component DrawerLyricsPane inherits Flickable {
                 font-weight: 600;
                 color: Theme.text-muted;
                 vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
             }
-            PillButton {
-                text: "Full view";
-                clicked => { root.open-lyrics-stage(); }
+            HorizontalLayout {
+                spacing: 6px;
+                if root.lyrics-has-non-latin : PillButton {
+                    text: root.lyrics-romanize-loading
+                        ? "..."
+                        : (root.lyrics-romanize ? "Romaji" : "Aa");
+                    primary: root.lyrics-romanize;
+                    clicked => { root.toggle-lyrics-romanize(); }
+                }
+                PillButton {
+                    text: "Full view";
+                    clicked => { root.open-lyrics-stage(); }
+                }
             }
         }
 
@@ -127,16 +144,31 @@ component DrawerLyricsPane inherits Flickable {
                         vertical-alignment: center;
                     }
 
-                    Text {
-                        text: line.text;
-                        font-size: line.active ? 14px : 13px;
-                        font-weight: line.active ? 700 : 500;
-                        color: line.active ? Theme.text-primary : Theme.text-muted;
-                        opacity: line.active
-                            ? 1.0
-                            : (l-ta.has-hover ? 0.9 : (line.distance <= 1 ? 0.72 : 0.45));
-                        wrap: word-wrap;
+                    VerticalLayout {
                         horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: line.text;
+                            font-size: line.active ? 14px : 13px;
+                            font-weight: line.active ? 700 : 500;
+                            color: line.active ? Theme.text-primary : Theme.text-muted;
+                            opacity: line.active
+                                ? 1.0
+                                : (l-ta.has-hover ? 0.9 : (line.distance <= 1 ? 0.72 : 0.45));
+                            wrap: word-wrap;
+                        }
+
+                        if line.romanized != "" : Text {
+                            text: line.romanized;
+                            font-size: 11px;
+                            font-weight: line.active ? 600 : 400;
+                            color: line.active ? Theme.accent : Theme.text-muted;
+                            opacity: line.active
+                                ? 0.92
+                                : (l-ta.has-hover ? 0.75 : (line.distance <= 1 ? 0.56 : 0.34));
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
@@ -149,13 +181,26 @@ component DrawerLyricsPane inherits Flickable {
                     padding-top: 2px;
                     padding-bottom: 2px;
 
-                    Text {
-                        text: line.text;
-                        font-size: 13px;
-                        font-weight: 400;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
+                    VerticalLayout {
                         horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: line.text;
+                            font-size: 13px;
+                            font-weight: 400;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+
+                        if line.romanized != "" : Text {
+                            text: line.romanized;
+                            font-size: 11px;
+                            font-weight: 400;
+                            color: Theme.text-muted;
+                            opacity: 0.82;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
@@ -174,9 +219,13 @@ export component RightDrawer inherits Rectangle {
     in property <string> lyrics-status: "empty";
     in property <int> active-lyric-index: -1;
     in property <bool> lyrics-autoscroll: true;
+    in property <bool> lyrics-romanize: false;
+    in property <bool> lyrics-romanize-loading: false;
+    in property <bool> lyrics-has-non-latin: false;
 
     callback close-drawer();
     callback open-lyrics-stage();
+    callback toggle-lyrics-romanize();
     callback play-track(string);
     callback toggle-like-track(string);
     callback download-track(string);
@@ -189,6 +238,7 @@ export component RightDrawer inherits Rectangle {
     callback select-lyric-line(int);
 
     width: 328px;
+    min-height: 0px;
     background: Theme.bg-sidebar;
     border-radius: Theme.radius-lg;
     border-width: 1px;
@@ -324,11 +374,16 @@ export component RightDrawer inherits Rectangle {
         // Lyrics list
         if root.active-drawer == "lyrics" : DrawerLyricsPane {
             vertical-stretch: 1;
+            min-height: 0px;
             lyric-lines: root.lyric-lines;
             lyrics-status: root.lyrics-status;
             active-lyric-index: root.active-lyric-index;
             lyrics-autoscroll: root.lyrics-autoscroll;
+            lyrics-romanize: root.lyrics-romanize;
+            lyrics-romanize-loading: root.lyrics-romanize-loading;
+            lyrics-has-non-latin: root.lyrics-has-non-latin;
             open-lyrics-stage => { root.open-lyrics-stage(); }
+            toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
             select-lyric-line(id) => { root.select-lyric-line(id); }
         }
     }

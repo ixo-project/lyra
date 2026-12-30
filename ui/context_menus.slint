@@ -503,6 +503,7 @@ export component PlaylistContextMenu inherits Rectangle {
     callback open-page();
     callback toggle-pin();
     callback toggle-hide();
+    callback rename-playlist();
     callback change-photo();
     callback copy-link();
     callback delete-playlist();
@@ -593,6 +594,12 @@ export component PlaylistContextMenu inherits Rectangle {
                 label: root.hidden ? "Show in sidebar" : "Hide from sidebar";
                 clicked => { root.toggle-hide(); }
                 HideIcon { tint: Theme.text-primary; icon-size: 14px; }
+            }
+
+            if root.can-delete : ContextMenuRow {
+                label: "Rename playlist";
+                clicked => { root.rename-playlist(); }
+                CatPawIcon { tint: Theme.text-primary; icon-size: 13px; }
             }
 
             ContextMenuRow {

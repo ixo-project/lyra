@@ -82,10 +82,13 @@ fn wire_navigation(app: &AppWindow, ctx: &UiCtx) {
                 } else if !s.preview_enabled
                     && view == "library"
                     && s.is_authenticated
-                    && s.library_state != "ready"
-                    && s.library_state != "loading"
+                    && ((s.library_state != "ready" && s.library_state != "loading")
+                        || s.library_dirty)
                 {
-                    s.library_state = "loading".to_string();
+                    if s.library_state != "ready" {
+                        s.library_state = "loading".to_string();
+                    }
+                    s.library_dirty = false;
                     s.library_error.clear();
                     let _ = c.cmd_tx.send(AppCommand::LoadLibrary);
                 }
@@ -1189,6 +1192,31 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_rename_collection(move || {
+        if let Some(app) = weak.upgrade() {
+            let title_opt = {
+                let mut s = c.state.borrow_mut();
+                if let Some(col) = s.live_collection.as_ref()
+                    && crate::ui::state::ShellState::is_deletable_playlist(&col.browse_id)
+                    && s.is_authenticated
+                    && !s.preview_enabled
+                {
+                    let title = col.title.clone();
+                    s.rename_playlist_id = Some(col.browse_id.clone());
+                    Some(title)
+                } else {
+                    None
+                }
+            };
+            if let Some(title) = title_opt {
+                app.set_rename_playlist_title(SharedString::from(title));
+                c.sync(&app);
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_delete_collection(move || {
         if let Some(app) = weak.upgrade() {
             {
@@ -1732,6 +1760,69 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
                         .send(AppCommand::OpenCollection { browse_id: pid });
                 }
             }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_playlist_menu_rename(move || {
+        if let Some(app) = weak.upgrade() {
+            let title_opt = {
+                let mut s = c.state.borrow_mut();
+                if let Some(pid) = s.playlist_menu_id.take()
+                    && crate::ui::state::ShellState::is_deletable_playlist(&pid)
+                    && s.is_authenticated
+                    && !s.preview_enabled
+                {
+                    let bare = crate::ui::state::ShellState::strip_vl(&pid);
+                    let title = s
+                        .live_library_playlists
+                        .iter()
+                        .find(|p| crate::ui::state::ShellState::strip_vl(&p.id) == bare)
+                        .map(|p| p.title.clone())
+                        .unwrap_or_default();
+                    s.rename_playlist_id = Some(pid);
+                    Some(title)
+                } else {
+                    None
+                }
+            };
+            if let Some(title) = title_opt {
+                app.set_rename_playlist_title(SharedString::from(title));
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_confirm_rename_playlist(move |new_name| {
+        if let Some(app) = weak.upgrade() {
+            let trimmed = new_name.trim().to_string();
+            {
+                let mut s = c.state.borrow_mut();
+                if let Some(pid) = s.rename_playlist_id.take()
+                    && !trimmed.is_empty()
+                    && s.is_authenticated
+                    && !s.preview_enabled
+                {
+                    s.status_notice = format!("Renaming playlist to \"{trimmed}\"...");
+                    let _ = c.cmd_tx.send(AppCommand::RenamePlaylist {
+                        playlist_id: pid,
+                        new_title: trimmed,
+                    });
+                }
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_close_rename_playlist(move || {
+        if let Some(app) = weak.upgrade() {
+            c.state.borrow_mut().rename_playlist_id = None;
             c.sync(&app);
         }
     });

@@ -4,9 +4,11 @@ use std::sync::Mutex;
 use image::imageops::FilterType;
 
 pub const LIST_THUMB_MAX_PX: u32 = 96;
-/// Shelf cards strictly honor the <= 96x96 px thumbnail budget (~36 KB/card vs 65 KB at 128px,
-/// cutting decoded card RGBA RAM by 44%), reserving 256px exclusively for Spicy Lyrics cover art.
+/// Standard compact shelf card decode dimension (96x96 px, ~36 KB/card).
 pub const CARD_THUMB_MAX_PX: u32 = 96;
+/// Optional HD shelf card decode dimension (200x200 px, 1:1 sharp for square album/playlist cards;
+/// ~160 KB/card, fully evicted on view switch and tray hide).
+pub const CARD_THUMB_HQ_MAX_PX: u32 = 200;
 pub const COVER_THUMB_MAX_PX: u32 = 256;
 pub const THUMB_CACHE_CAP: usize = 32;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -28,10 +30,22 @@ impl ThumbSize {
         Self::List(px)
     }
 
-    /// Exact physical pixel size for square album card slots (strictly <= 96 px).
+    /// Exact physical pixel size for square album card slots (strictly <= 96 px in standard mode).
     pub fn card_for_scale(scale: f32) -> Self {
         let px = (96.0 * scale.max(1.0)).round().clamp(96.0, CARD_THUMB_MAX_PX as f32) as u32;
         Self::Cover(px)
+    }
+
+    /// Physical pixel size for square album/playlist cards respecting the Sharp HD Covers toggle.
+    pub fn card_for_scale_hq(scale: f32, hq: bool) -> Self {
+        if hq {
+            let px = (196.0 * scale.max(1.0))
+                .round()
+                .clamp(196.0, CARD_THUMB_HQ_MAX_PX as f32) as u32;
+            Self::Cover(px)
+        } else {
+            Self::card_for_scale(scale)
+        }
     }
 
     pub fn target_px(self) -> u32 {
@@ -425,7 +439,7 @@ pub fn decode_and_downscale(encoded: &[u8], kind: ThumbSize) -> Result<DecodedTh
     };
     let px = kind.target_px();
     let resized = if img.width() != px || img.height() != px {
-        let filter = if px >= COVER_THUMB_MAX_PX {
+        let filter = if px >= 148 {
             FilterType::CatmullRom
         } else {
             FilterType::Triangle
@@ -574,6 +588,12 @@ mod tests {
         assert_eq!(THUMB_CACHE_CAP, 32);
         assert_eq!(ThumbSize::list_for_scale(2.5).target_px(), LIST_THUMB_MAX_PX);
         assert_eq!(ThumbSize::card_for_scale(2.5).target_px(), CARD_THUMB_MAX_PX);
+        assert_eq!(ThumbSize::card_for_scale_hq(1.0, false).target_px(), CARD_THUMB_MAX_PX);
+        assert_eq!(ThumbSize::card_for_scale_hq(1.0, true).target_px(), 196);
+        assert_eq!(
+            ThumbSize::card_for_scale_hq(1.5, true).target_px(),
+            CARD_THUMB_HQ_MAX_PX
+        );
     }
 
     #[test]

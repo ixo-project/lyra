@@ -323,9 +323,9 @@ impl UiImageCache {
         evicted
     }
 
-    /// Evicts 128x128 card shelf cover buffers (`~65 KB` each) when switching views so
-    /// off-screen Home/Explore/Library album cards never linger in RAM while searching.
-    fn evict_card_thumbs(&mut self) -> bool {
+    /// Evicts card shelf cover buffers when switching views or toggling HD thumbnails so
+    /// off-screen Home/Explore/Library album cards never linger in RAM.
+    pub(super) fn evict_card_thumbs(&mut self) -> bool {
         let card_keys: Vec<(String, ThumbSize)> = self
             .images
             .iter()
@@ -613,6 +613,7 @@ pub fn run(
     app.set_nav_layout(SharedString::from(&initial_config.nav_layout));
     app.set_dynamic_color(initial_config.dynamic_color);
     app.set_cat_icons(initial_config.cat_icons);
+    app.set_hq_thumbnails(initial_config.hq_thumbnails);
     app.set_yt_dlp_path(SharedString::from(&initial_config.yt_dlp_path));
     app.set_cookies_from_browser(SharedString::from(&initial_config.cookies_from_browser));
     app.set_cookies_file(SharedString::from(&initial_config.cookies_file));
@@ -620,6 +621,7 @@ pub fn run(
     app.set_prefer_hls(initial_config.prefer_hls);
     app.set_lyrics_autoscroll(initial_config.lyrics_autoscroll);
     app.set_lyrics_show_instrumental(initial_config.lyrics_show_instrumental);
+    app.set_lyrics_romanize(initial_config.lyrics_romanize);
     app.set_close_to_tray(initial_config.close_to_tray);
     app.set_app_version(SharedString::from(crate::core::updater::CURRENT_VERSION));
     app.set_auto_check_updates(initial_config.auto_check_updates);
@@ -1396,11 +1398,60 @@ fn apply_ui_event(
         }
         UiEvent::TransferCommitted(res) => {
             match res {
-                Ok((msg, pl_id)) => {
+                Ok(outcome) => {
                     s.transfer_status = "done".to_string();
-                    s.transfer_message = msg.clone();
-                    s.status_notice = msg;
-                    s.created_playlist_id = pl_id.unwrap_or_default();
+                    s.transfer_message = outcome.message.clone();
+                    s.library_dirty = true;
+                    if let Some(pl_id) = outcome.playlist_id {
+                        let browse_id = if pl_id.starts_with("VL") {
+                            pl_id.clone()
+                        } else {
+                            format!("VL{pl_id}")
+                        };
+                        let bare = ShellState::strip_vl(&browse_id).to_string();
+                        s.created_playlist_id = pl_id;
+
+                        // Optimistically insert into Sidebar & Library playlists immediately (0 ms)
+                        // so the new playlist appears without waiting for a manual refresh.
+                        s.live_library_playlists
+                            .retain(|p| ShellState::strip_vl(&p.id) != bare);
+                        let insert_pos = usize::from(
+                            s.live_library_playlists.first().is_some_and(|p| {
+                                p.id.eq_ignore_ascii_case("VLLM")
+                                    || p.id.eq_ignore_ascii_case("LM")
+                                    || p.title.eq_ignore_ascii_case("Liked Music")
+                            }),
+                        );
+                        s.live_library_playlists.insert(
+                            insert_pos,
+                            ShelfCard {
+                                id: browse_id.clone(),
+                                is_video: false,
+                                title: outcome.playlist_title,
+                                subtitle: format!("{} tracks", outcome.track_count),
+                                thumbnail_url: None,
+                            },
+                        );
+                        let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
+                            s.live_library_playlists.clone(),
+                        ));
+
+                        // Automatically redirect straight into the freshly created playlist.
+                        s.status_notice.clear();
+                        s.collection_browse_id = browse_id.clone();
+                        s.collection_state = "loading".to_string();
+                        s.collection_error.clear();
+                        s.collection_filter.clear();
+                        s.collection_page = 1;
+                        s.live_collection = None;
+                        s.live_collection_suggestions.clear();
+                        s.collection_suggestions_loading = false;
+                        s.history.navigate("collection");
+                        let _ = cmd_tx.send(AppCommand::OpenCollection { browse_id });
+                    } else {
+                        s.created_playlist_id.clear();
+                        s.status_notice = outcome.message;
+                    }
                 }
                 Err(err) => {
                     s.transfer_status = "error".to_string();
@@ -1442,6 +1493,7 @@ fn apply_ui_event(
                     s.library_pl_page = 1;
                     s.history_page = 1;
                     s.library_error.clear();
+                    s.library_dirty = false;
                     s.library_state = if s.live_liked_tracks.is_empty()
                         && s.live_library_playlists.is_empty()
                         && s.live_history_tracks.is_empty()
@@ -1618,6 +1670,7 @@ fn apply_ui_event(
                 }),
             );
             s.live_library_playlists.insert(insert_pos, card);
+            s.library_dirty = true;
             let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
                 s.live_library_playlists.clone(),
             ));
@@ -1632,6 +1685,7 @@ fn apply_ui_event(
             let bare = ShellState::strip_vl(&playlist_id).to_string();
             s.live_library_playlists
                 .retain(|p| ShellState::strip_vl(&p.id) != bare);
+            s.library_dirty = true;
             img_cache.invalidate_custom_playlist_cover(&playlist_id);
             let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
                 s.live_library_playlists.clone(),
@@ -1645,6 +1699,30 @@ fn apply_ui_event(
             }
             s.status_notice = notice;
             crate::core::mem::trim_heap_now();
+            UiSyncKind::Full
+        }
+        UiEvent::PlaylistRenamed {
+            playlist_id,
+            new_title,
+            notice,
+        } => {
+            let bare = ShellState::strip_vl(&playlist_id).to_string();
+            for pl in &mut s.live_library_playlists {
+                if ShellState::strip_vl(&pl.id) == bare {
+                    pl.title = new_title.clone();
+                }
+            }
+            if let Some(col) = s.live_collection.as_mut()
+                && ShellState::strip_vl(&col.browse_id) == bare
+            {
+                col.title = new_title;
+            }
+            s.library_dirty = true;
+            let _ = cmd_tx.send(AppCommand::SaveStartupPlaylists(
+                s.live_library_playlists.clone(),
+            ));
+            s.status_notice = notice;
+            crate::core::mem::trim_heap();
             UiSyncKind::Full
         }
         UiEvent::CollectionPlayNowLoaded { tracks, shuffle } => {
@@ -1771,6 +1849,29 @@ fn apply_ui_event(
                     .is_some_and(|t| t.video_id == video_id)
             {
                 s.lyrics_state = state;
+                s.romanized_video_id.clear();
+                s.romanized_lines.clear();
+                s.romanize_loading = false;
+                s.last_active_lyric_idx = None;
+                if s.config.lyrics_romanize {
+                    maybe_request_lyrics_romanization(s, cmd_tx);
+                }
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
+        }
+        UiEvent::LyricsRomanized { video_id, lines } => {
+            if !lines.is_empty() {
+                s.romanize_cache.put(video_id.clone(), lines.clone());
+            }
+            if !s.preview_enabled
+                && s.now_track
+                    .as_ref()
+                    .is_some_and(|t| t.video_id == video_id)
+            {
+                s.romanized_video_id = video_id;
+                s.romanized_lines = lines;
+                s.romanize_loading = false;
                 s.last_active_lyric_idx = None;
                 return UiSyncKind::Full;
             }
@@ -2037,8 +2138,10 @@ fn hide_window_to_tray(
     s.suggestions_open = false;
     s.live_suggestions = Default::default();
     s.suggestions_cache.clear();
+    s.romanize_cache.clear();
     s.track_menu_track = None;
     s.playlist_menu_id = None;
+    s.rename_playlist_id = None;
     s.whats_new_open = false;
     sync_audio_tick_interval(s, app, cmd_tx);
     app.set_settings_open(false);
@@ -2046,6 +2149,7 @@ fn hide_window_to_tray(
     app.set_suggestions_open(false);
     app.set_track_menu_open(false);
     app.set_playlist_menu_open(false);
+    app.set_rename_playlist_open(false);
     app.set_collection_has_cover(false);
     app.set_collection_cover(Image::default());
     models.clear_all_for_tray();
@@ -2140,11 +2244,52 @@ fn sync_media_controls(
     }
 }
 
+/// Triggers on-demand romanization for the currently playing track's lyrics if enabled and
+/// non-Latin script lines are present (instant hit from 4-song LRU cache when available).
+pub(super) fn maybe_request_lyrics_romanization(
+    s: &mut ShellState,
+    cmd_tx: &UnboundedSender<AppCommand>,
+) {
+    if !s.config.lyrics_romanize || s.preview_enabled {
+        return;
+    }
+    let Some(vid) = s.now_track.as_ref().map(|t| t.video_id.clone()) else {
+        return;
+    };
+    if !crate::lyrics::romanize::lyrics_have_non_latin(&s.lyrics_state) {
+        s.romanize_loading = false;
+        return;
+    }
+    if s.romanized_video_id == vid && !s.romanized_lines.is_empty() {
+        s.romanize_loading = false;
+        return;
+    }
+    if let Some(cached) = s.romanize_cache.get(&vid).cloned() {
+        s.romanized_video_id = vid;
+        s.romanized_lines = cached;
+        s.romanize_loading = false;
+        return;
+    }
+    if s.romanize_loading {
+        return;
+    }
+    let raw_lines = crate::lyrics::romanize::extract_raw_lines(&s.lyrics_state);
+    if raw_lines.is_empty() {
+        return;
+    }
+    s.romanize_loading = true;
+    let _ = cmd_tx.send(AppCommand::RomanizeLyrics {
+        video_id: vid,
+        lines: raw_lines,
+    });
+}
+
 /// Builds visible synced lyric items and returns `(visible_active_idx, items)`.
 /// Each item keeps its original index in `id` so click-to-seek maps back accurately even
 /// when instrumental markers are hidden in Settings.
 fn build_synced_lyric_items(
     lines: &[LyricLine],
+    romanized: Option<&[String]>,
     active_idx: Option<usize>,
     active_progress: f32,
     show_instrumental: bool,
@@ -2164,10 +2309,19 @@ fn build_synced_lyric_items(
             Some(act) => (orig_idx < act, orig_idx.abs_diff(act).min(4) as i32),
             None => (false, (orig_idx + 1).min(4) as i32),
         };
+        let rom_text = if line.is_instrumental {
+            ""
+        } else {
+            romanized
+                .and_then(|r| r.get(orig_idx))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
         out.push(LyricLineItem {
             id: orig_idx as i32,
             time_label: SharedString::from(format_secs(ts_secs)),
             text: SharedString::from(&line.text),
+            romanized: SharedString::from(rom_text),
             active: is_active,
             is_past,
             distance,
@@ -2244,8 +2398,14 @@ fn sync_playback_tick(
             if active_idx != s.last_active_lyric_idx {
                 s.last_active_lyric_idx = active_idx;
                 s.last_active_lyric_progress = line_prog;
+                let rom_slice = if s.config.lyrics_romanize && s.romanized_video_id == track.video_id {
+                    Some(s.romanized_lines.as_slice())
+                } else {
+                    None
+                };
                 let (visible_idx, lyric_items) = build_synced_lyric_items(
                     lines,
+                    rom_slice,
                     active_idx,
                     line_prog,
                     s.config.lyrics_show_instrumental,
@@ -2319,14 +2479,24 @@ fn to_card_item(
     img_cache: &mut UiImageCache,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) -> ShelfCardItem {
+    // Ensure even older cached `=w96` Google CDN URLs (e.g. from StartupCache) fetch crisp
+    // 256px source art when HD Covers are enabled.
+    let upgraded_url = if !is_placeholder && card_size.target_px() >= 148 {
+        c.thumbnail_url
+            .as_deref()
+            .map(|u| crate::innertube::parse::upgrade_google_thumb_url(u, 256))
+    } else {
+        None
+    };
+    let thumb_url = upgraded_url.as_deref().or(c.thumbnail_url.as_deref());
     let cover = if is_placeholder {
         None
-    } else if budget.allow(c.thumbnail_url.as_deref(), card_size, fetch_missing) {
-        img_cache.lookup_or_request(c.thumbnail_url.as_deref(), card_size, cmd_tx)
+    } else if budget.allow(thumb_url, card_size, fetch_missing) {
+        img_cache.lookup_or_request(thumb_url, card_size, cmd_tx)
     } else if release_when_offscreen {
         None
     } else {
-        img_cache.lookup_cached_only(c.thumbnail_url.as_deref(), card_size)
+        img_cache.lookup_cached_only(thumb_url, card_size)
     };
     let has_cover = cover.is_some();
     ShelfCardItem {
@@ -2523,6 +2693,7 @@ fn sync_ui_inner(
         ));
         app.set_update_status_note(SharedString::from(&s.update_status_note));
         app.set_whats_new_open(s.whats_new_open);
+        app.set_rename_playlist_open(s.rename_playlist_id.is_some());
         if s.whats_new_open {
             if s.whats_new_for_update
                 && let Some(upd) = &s.pending_update
@@ -2573,7 +2744,7 @@ fn sync_ui_inner(
     // Match exact physical widget pixels so Slint software renderer blits 1:1 without aliasing.
     let scale = app.window().scale_factor().max(1.0);
     let list_size = ThumbSize::list_for_scale(scale);
-    let card_size = ThumbSize::card_for_scale(scale);
+    let card_size = ThumbSize::card_for_scale_hq(scale, s.config.hq_thumbnails);
 
     // Sync ONLY the currently visible view and clear off-screen models so evicted
     // `slint::Image` RGBA buffers are immediately released from RAM.
@@ -4112,6 +4283,15 @@ fn sync_ui_inner(
             } else {
                 s.elapsed_ms
             };
+            let has_non_latin = crate::lyrics::romanize::lyrics_have_non_latin(&s.lyrics_state);
+            app.set_lyrics_romanize(s.config.lyrics_romanize);
+            app.set_lyrics_romanize_loading(s.romanize_loading);
+            app.set_lyrics_has_non_latin(has_non_latin);
+            let rom_slice = if s.config.lyrics_romanize && s.romanized_video_id == track.video_id {
+                Some(s.romanized_lines.as_slice())
+            } else {
+                None
+            };
             let (lyrics_status, lyrics_source, active_lyric_idx, lyric_models) =
                 match &s.lyrics_state {
                     LyricsState::Idle => ("idle", "", -1, Vec::new()),
@@ -4127,6 +4307,7 @@ fn sync_ui_inner(
                         s.last_active_lyric_progress = line_prog;
                         let (visible_idx, items) = build_synced_lyric_items(
                             lines,
+                            rom_slice,
                             active_idx,
                             line_prog,
                             s.config.lyrics_show_instrumental,
@@ -4137,16 +4318,23 @@ fn sync_ui_inner(
                         let items = lines
                             .iter()
                             .enumerate()
-                            .map(|(i, text)| LyricLineItem {
-                                id: i as i32,
-                                time_label: SharedString::from(""),
-                                text: SharedString::from(text),
-                                active: false,
-                                is_past: false,
-                                distance: 0,
-                                is_instrumental: false,
-                                seekable: false,
-                                line_progress: 0.0,
+                            .map(|(i, text)| {
+                                let rom_text = rom_slice
+                                    .and_then(|r| r.get(i))
+                                    .map(String::as_str)
+                                    .unwrap_or("");
+                                LyricLineItem {
+                                    id: i as i32,
+                                    time_label: SharedString::from(""),
+                                    text: SharedString::from(text),
+                                    romanized: SharedString::from(rom_text),
+                                    active: false,
+                                    is_past: false,
+                                    distance: 0,
+                                    is_instrumental: false,
+                                    seekable: false,
+                                    line_progress: 0.0,
+                                }
                             })
                             .collect();
                         ("plain", *source, -1, items)
@@ -4179,6 +4367,8 @@ fn sync_ui_inner(
         app.set_duration_label(SharedString::from("0:00"));
         app.set_lyrics_status(SharedString::from("idle"));
         app.set_lyrics_source(SharedString::from(""));
+        app.set_lyrics_has_non_latin(false);
+        app.set_lyrics_romanize_loading(false);
         app.set_has_dynamic_cover(false);
         app.set_lyrics_ambient_color(Color::from_argb_u8(0, 0, 0, 0));
         app.set_lyrics_has_backdrop(false);

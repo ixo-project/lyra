@@ -38,6 +38,7 @@ export component CollectionView inherits VerticalLayout {
     callback shuffle-collection();
     callback radio-collection();
     callback pick-cover(string);
+    callback rename-collection();
     callback delete-collection();
     callback filter-edited(string);
     callback play-track-at(string);
@@ -286,6 +287,11 @@ export component CollectionView inherits VerticalLayout {
                                     vertical-alignment: center;
                                 }
                             }
+                        }
+
+                        if root.collection-can-delete : PillButton {
+                            text: "Rename";
+                            clicked => { root.rename-collection(); }
                         }
 
                         if root.collection-can-edit-cover : PillButton {

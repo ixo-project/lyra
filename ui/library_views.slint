@@ -44,6 +44,7 @@ export component LibraryView inherits VerticalLayout {
     callback open-track-menu(string, length, length);
     callback hover-track(string);
     callback open-shelf-card(string);
+    callback open-playlist-menu(string, length, length);
     callback pick-playlist-cover(string);
 
     spacing: 22px;
@@ -280,6 +281,7 @@ export component LibraryView inherits VerticalLayout {
                         can-edit-cover: true;
                         clicked(id) => { root.open-shelf-card(id); }
                         edit-cover-clicked(id) => { root.pick-playlist-cover(id); }
+                        context-menu-clicked(id, ax, ay) => { root.open-playlist-menu(id, ax, ay); }
                     }
                 }
             }
