@@ -1964,12 +1964,14 @@ fn apply_ui_event(
                 Ok(crate::core::updater::UpdateCheckResult::Available(info)) => {
                     let ver = info.version.clone();
                     s.update_status_note = format!("Lyra {ver} is ready to install.");
-                    s.update_banner_dismissed = false;
                     s.pending_update = Some(*info);
-                    if manual {
-                        s.whats_new_for_update = true;
+                    s.whats_new_for_update = true;
+                    // Open What's New immediately on update discovery (manual or background check).
+                    // Clicking "Later" dismisses the modal and leaves the Sidebar/TopBar sparkle button.
+                    if !s.window_hidden {
                         s.whats_new_open = true;
                     }
+                    let _ = manual;
                 }
                 Err(err) => {
                     s.update_status_note = format!("Update check failed: {err}");
@@ -2732,7 +2734,6 @@ fn sync_ui_inner(
         app.set_update_installing(s.update_installing);
         app.set_update_download_progress(s.update_download_progress);
         app.set_update_available(s.pending_update.is_some());
-        app.set_update_banner_dismissed(s.update_banner_dismissed);
         app.set_update_latest_version(SharedString::from(
             s.pending_update
                 .as_ref()

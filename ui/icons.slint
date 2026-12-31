@@ -552,3 +552,20 @@ export component HideIcon inherits Path {
     stroke-width: 1.8px;
     commands: "M 4 7 L 15 7 M 4 12 L 11 12 M 4 17 L 15 17 M 15.5 10.5 L 20.5 15.5 M 20.5 10.5 L 15.5 15.5";
 }
+
+/// Sparkle icon for the Sidebar/TopBar "Update available" indicator.
+export component SparkleIcon inherits Path {
+    in property <color> tint: #ffffff;
+    in property <length> icon-size: 16px;
+    width: root.icon-size;
+    height: root.icon-size;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.tint;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 11 4 L 12.8 9.2 L 18 11 L 12.8 12.8 L 11 18 L 9.2 12.8 L 4 11 L 9.2 9.2 Z M 18.5 3.5 L 18.5 6.5 M 17 5 L 20 5 M 5.5 17 L 5.5 19.5 M 4.25 18.25 L 6.75 18.25";
+}

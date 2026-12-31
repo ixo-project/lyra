@@ -105,29 +105,39 @@ export component WhatsNewModal inherits Rectangle {
                 background: Theme.border-subtle;
             }
 
-            // Highlights list
-            VerticalLayout {
-                spacing: 10px;
+            // Scrollable highlights list so long changelogs never clip action buttons
+            Flickable {
+                vertical-stretch: 1;
+                min-height: 80px;
+                preferred-height: min(420px, notes-col.preferred-height);
+                content-width: self.width;
+                content-height: notes-col.preferred-height;
 
-                for line in root.notes : HorizontalLayout {
+                notes-col := VerticalLayout {
+                    width: parent.width;
                     spacing: 10px;
-                    alignment: start;
+                    padding-right: 4px;
 
-                    VerticalLayout {
+                    for line in root.notes : HorizontalLayout {
+                        spacing: 10px;
                         alignment: start;
-                        padding-top: 3px;
-                        CatPawIcon {
-                            tint: Theme.accent;
-                            icon-size: 12px;
-                        }
-                    }
 
-                    Text {
-                        horizontal-stretch: 1;
-                        text: line;
-                        font-size: 13px;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 3px;
+                            CatPawIcon {
+                                tint: Theme.accent;
+                                icon-size: 12px;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: line;
+                            font-size: 13px;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }

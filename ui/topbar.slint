@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import {
     ChevronLeftIcon, ChevronRightIcon, RefreshIcon, SearchIcon, CatSearchIcon, CloseIcon, UserIcon,
-    HomeIcon, CompassIcon, LibraryIcon, DownloadIcon, SettingsIcon
+    HomeIcon, CompassIcon, LibraryIcon, DownloadIcon, SettingsIcon, SparkleIcon
 } from "icons.slint";
 import { CatHeadphoneLogo } from "cat_art.slint";
 import { IconButton } from "components.slint";
@@ -64,6 +64,8 @@ export component TopBar inherits Rectangle {
     in property <string> active-view: "home";
     in property <string> nav-layout: "sidebar";
     in property <string> transfer-badge: "";
+    in property <bool> update-available: false;
+    in property <string> update-version: "";
     in property <bool> settings-open: false;
     in property <bool> is-authenticated: false;
     in property <image> account-avatar;
@@ -82,6 +84,7 @@ export component TopBar inherits Rectangle {
     callback clear-search();
     callback open-settings();
     callback open-general-settings();
+    callback open-update();
 
     height: 60px;
     horizontal-stretch: 1;
@@ -331,6 +334,50 @@ export component TopBar inherits Rectangle {
                             font-size: 11px;
                             font-weight: 700;
                             color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if root.nav-layout == "topbar" && root.update-available : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-pill;
+                    background: tb-upd-ta.has-hover
+                        ? Theme.accent.with-alpha(Theme.dark-mode ? 0.28 : 0.20)
+                        : Theme.accent.with-alpha(Theme.dark-mode ? 0.18 : 0.13);
+                    border-width: 1px;
+                    border-color: Theme.accent.with-alpha(tb-upd-ta.has-hover ? 0.55 : 0.30);
+
+                    accessible-role: button;
+                    accessible-label: "Update available: Lyra " + root.update-version;
+
+                    tb-upd-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-update(); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            SparkleIcon {
+                                tint: Theme.accent;
+                                icon-size: 14px;
+                            }
+                        }
+
+                        Text {
+                            text: "Update " + root.update-version;
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
                             vertical-alignment: center;
                         }
                     }

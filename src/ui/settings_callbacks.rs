@@ -696,15 +696,6 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
-    app.on_dismiss_update_banner(move || {
-        if let Some(app) = weak.upgrade() {
-            c.state.borrow_mut().update_banner_dismissed = true;
-            c.sync(&app);
-        }
-    });
-
-    let weak = app.as_weak();
-    let c = ctx.clone();
     app.on_open_whats_new(move || {
         if let Some(app) = weak.upgrade() {
             {

@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import {
     MenuIcon, HomeIcon, CompassIcon, LibraryIcon, DownloadIcon, SettingsIcon, MusicNoteIcon,
-    CatPawIcon, PinIcon
+    CatPawIcon, PinIcon, SparkleIcon
 } from "icons.slint";
 import { CatHeadphoneLogo, CatStateIllustration } from "cat_art.slint";
 import { PlaylistNavItem, IconButton, SidebarNavItem } from "components.slint";
@@ -13,10 +13,15 @@ export component Sidebar inherits Rectangle {
     in property <[PlaylistNavItem]> playlists: [];
     in property <string> transfer-badge: "";
     in property <float> transfer-progress-ratio: 0.0;
+    in property <bool> update-available: false;
+    in property <string> update-version: "";
+    in property <bool> update-installing: false;
+    in property <float> update-download-progress: 0.0;
 
     callback toggle-collapse();
     callback navigate(string);
     callback open-settings();
+    callback open-update();
     callback open-transfer();
     callback open-playlist(string);
     callback open-playlist-menu(string, length, length);
@@ -436,6 +441,83 @@ export component Sidebar inherits Rectangle {
                         background: Theme.accent;
                     }
                 }
+            }
+        }
+
+        if root.update-available : Rectangle {
+            height: root.collapsed ? 42px : 48px;
+            border-radius: Theme.radius-md;
+            background: upd-ta.has-hover
+                ? Theme.accent.with-alpha(Theme.dark-mode ? 0.28 : 0.20)
+                : Theme.accent.with-alpha(Theme.dark-mode ? 0.18 : 0.13);
+            border-width: upd-fs.has-focus ? 2px : 1px;
+            border-color: upd-fs.has-focus
+                ? Theme.focus-ring
+                : Theme.accent.with-alpha(upd-ta.has-hover ? 0.55 : 0.30);
+            clip: true;
+
+            accessible-role: button;
+            accessible-label: "Update available: Lyra " + root.update-version;
+
+            upd-fs := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.open-update();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            upd-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-update(); }
+            }
+
+            HorizontalLayout {
+                padding-left: root.collapsed ? 0px : 12px;
+                padding-right: root.collapsed ? 0px : 12px;
+                spacing: 10px;
+                alignment: root.collapsed ? center : start;
+
+                VerticalLayout {
+                    alignment: center;
+                    SparkleIcon {
+                        tint: Theme.accent;
+                        icon-size: 18px;
+                    }
+                }
+
+                if !root.collapsed : VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+
+                    Text {
+                        text: root.update-installing
+                            ? ("Updating... " + Math.round(root.update-download-progress * 100) + "%")
+                            : "Update available";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Lyra " + root.update-version;
+                        font-size: 11px;
+                        color: Theme.accent;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if root.update-installing : Rectangle {
+                x: 0px;
+                y: parent.height - 3px;
+                height: 3px;
+                width: parent.width * clamp(root.update-download-progress, 0.05, 1.0);
+                background: Theme.accent;
             }
         }
 

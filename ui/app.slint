@@ -158,7 +158,6 @@ export component AppWindow inherits Window {
     in-out property <string> update-channel: "stable";
     in property <bool> update-checking: false;
     in property <bool> update-available: false;
-    in property <bool> update-banner-dismissed: false;
     in property <string> update-latest-version: "";
     in property <string> update-status-note: "";
     in property <bool> update-installing: false;
@@ -355,7 +354,6 @@ export component AppWindow inherits Window {
     callback set-update-channel(string);
     callback check-for-updates();
     callback install-update();
-    callback dismiss-update-banner();
     callback open-whats-new();
     callback close-whats-new();
     callback open-releases-page();
@@ -622,9 +620,14 @@ export component AppWindow inherits Window {
                 playlists: root.sidebar-playlists;
                 transfer-badge: root.transfer-badge;
                 transfer-progress-ratio: root.transfer-progress-ratio;
+                update-available: root.update-available;
+                update-version: root.update-latest-version;
+                update-installing: root.update-installing;
+                update-download-progress: root.update-download-progress;
                 toggle-collapse => { root.toggle-sidebar(); }
                 navigate(v) => { root.navigate(v); }
                 open-settings => { root.open-settings-modal(""); }
+                open-update => { root.open-whats-new(); }
                 open-transfer => { root.navigate("transfer"); }
                 open-playlist(id) => { root.open-playlist(id); }
                 open-playlist-menu(id, ax, ay) => {
@@ -658,6 +661,8 @@ export component AppWindow inherits Window {
                         active-view: root.active-view;
                         nav-layout: root.nav-layout;
                         transfer-badge: root.transfer-badge;
+                        update-available: root.update-available;
+                        update-version: root.update-latest-version;
                         settings-open: root.settings-open;
                         is-authenticated: root.is-authenticated;
                         account-avatar: root.account-avatar;
@@ -678,6 +683,7 @@ export component AppWindow inherits Window {
                         clear-search => { root.clear-search(); }
                         open-settings => { root.open-settings-modal("account"); }
                         open-general-settings => { root.open-settings-modal(""); }
+                        open-update => { root.open-whats-new(); }
                     }
 
                     if root.active-view == "lyrics" : SpicyLyricsStage {
@@ -780,55 +786,6 @@ export component AppWindow inherits Window {
                                     duration: root.smooth-scrolling ? 145ms : 0ms;
                                     easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                                 }
-
-                            if root.update-available && !root.update-banner-dismissed && !root.whats-new-open : Rectangle {
-                                border-radius: Theme.radius-md;
-                                background: Theme.bg-active;
-                                border-width: 1px;
-                                border-color: Theme.accent;
-
-                                HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 10px;
-                                    padding-top: 8px;
-                                    padding-bottom: 8px;
-                                    spacing: 12px;
-                                    alignment: space-between;
-
-                                    Text {
-                                        text: root.update-installing
-                                            ? ("Downloading Lyra " + root.update-latest-version + "... " + Math.round(root.update-download-progress * 100) + "%")
-                                            : ("Lyra " + root.update-latest-version + " is available!");
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        color: Theme.text-primary;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-
-                                        PillButton {
-                                            text: "What's New";
-                                            clicked => { root.open-whats-new(); }
-                                        }
-
-                                        PillButton {
-                                            text: root.update-installing ? "Updating..." : "Update Now";
-                                            primary: true;
-                                            enabled: !root.update-installing;
-                                            clicked => { root.install-update(); }
-                                        }
-
-                                        if !root.update-installing : PillButton {
-                                            text: "Later";
-                                            clicked => { root.dismiss-update-banner(); }
-                                        }
-                                    }
-                                }
-                            }
 
                             if root.preview-placeholders : Rectangle {
                                 border-radius: Theme.radius-md;
