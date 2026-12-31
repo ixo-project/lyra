@@ -41,9 +41,7 @@ use crate::ui::state::{
     filter_placeholder_by_query, format_secs, paginate_flat, paginate_shelf_3x_rows,
     paginate_shelf_3x4, paginate_shelf_4x_rows, paginate_shelf_4x3,
 };
-use crate::ui::thumbnails::{
-    COVER_THUMB_MAX_PX, THUMB_CACHE_CAP, ThumbSize, derive_dynamic_palette,
-};
+use crate::ui::thumbnails::{THUMB_CACHE_CAP, ThumbSize, derive_dynamic_palette};
 
 slint::include_modules!();
 
@@ -293,6 +291,12 @@ impl UiImageCache {
             .insert(key, Instant::now() + THUMB_RETRY_COOLDOWN);
     }
 
+    fn clear_inflight(&mut self, url: String, kind: ThumbSize) {
+        let key = (url, kind);
+        self.requested.remove(&key);
+        self.sidebar_requested.remove(&key);
+    }
+
     pub(super) fn clear_failures(&mut self) {
         self.failed_until.clear();
     }
@@ -307,13 +311,13 @@ impl UiImageCache {
         self.sidebar_requested.clear();
     }
 
-    /// Evicts large 256x256 Spicy Lyrics cover buffers (`~262 KB` each) when leaving Lyrics
+    /// Evicts Spicy Lyrics cover buffers when leaving Lyrics or toggling HD covers
     /// so past song covers never accumulate inside the 32-entry LRU.
-    fn evict_large_covers(&mut self) -> bool {
+    pub(super) fn evict_large_covers(&mut self) -> bool {
         let large_keys: Vec<(String, ThumbSize)> = self
             .images
             .iter()
-            .filter(|((_, kind), _)| *kind == ThumbSize::Cover(COVER_THUMB_MAX_PX))
+            .filter(|((_, kind), _)| kind.is_lyrics_cover())
             .map(|(k, _)| k.clone())
             .collect();
         let evicted = !large_keys.is_empty();
@@ -330,7 +334,7 @@ impl UiImageCache {
             .images
             .iter()
             .filter(|((_, kind), _)| {
-                matches!(kind, ThumbSize::Cover(px) if *px != COVER_THUMB_MAX_PX)
+                matches!(kind, ThumbSize::Cover(_)) && !kind.is_lyrics_cover()
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -537,6 +541,7 @@ impl UiModels {
         clear_vec_model_if_nonempty(&self.download_items);
         clear_vec_model_if_nonempty(&self.collection_tracks);
         clear_vec_model_if_nonempty(&self.collection_suggestions);
+        clear_vec_model_if_nonempty(&self.sidebar_playlists);
         clear_vec_model_if_nonempty(&self.menu_playlists);
         clear_vec_model_if_nonempty(&self.search_top_songs);
         clear_vec_model_if_nonempty(&self.search_more_col_1);
@@ -614,6 +619,10 @@ pub fn run(
     app.set_dynamic_color(initial_config.dynamic_color);
     app.set_cat_icons(initial_config.cat_icons);
     app.set_hq_thumbnails(initial_config.hq_thumbnails);
+    app.set_smooth_scrolling(initial_config.smooth_scrolling);
+    app.set_device_profile_note(SharedString::from(
+        crate::core::config::device_profile_summary(),
+    ));
     app.set_yt_dlp_path(SharedString::from(&initial_config.yt_dlp_path));
     app.set_cookies_from_browser(SharedString::from(&initial_config.cookies_from_browser));
     app.set_cookies_file(SharedString::from(&initial_config.cookies_file));
@@ -1765,6 +1774,13 @@ fn apply_ui_event(
             UiSyncKind::Full
         }
         UiEvent::ThumbLoaded { url, kind, thumb } => {
+            // Never decode or retain late in-flight thumbnails while hidden in the system tray.
+            if s.window_hidden {
+                drop(thumb);
+                img_cache.clear_inflight(url, kind);
+                crate::core::mem::trim_heap_now();
+                return UiSyncKind::None;
+            }
             let img = thumb.to_slint_image();
             let backdrop = thumb.to_backdrop_image();
             let ambient_rgb = thumb.ambient_rgb;
@@ -1848,12 +1864,15 @@ fn apply_ui_event(
                     .as_ref()
                     .is_some_and(|t| t.video_id == video_id)
             {
+                s.lyrics_loaded_video_id = video_id;
                 s.lyrics_state = state;
                 s.romanized_video_id.clear();
                 s.romanized_lines.clear();
                 s.romanize_loading = false;
                 s.last_active_lyric_idx = None;
-                if s.config.lyrics_romanize {
+                let lyrics_visible = !s.window_hidden
+                    && (s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics");
+                if lyrics_visible && s.config.lyrics_romanize {
                     maybe_request_lyrics_romanization(s, cmd_tx);
                 }
                 return UiSyncKind::Full;
@@ -1861,7 +1880,8 @@ fn apply_ui_event(
             UiSyncKind::None
         }
         UiEvent::LyricsRomanized { video_id, lines } => {
-            if !lines.is_empty() {
+            let has_any = lines.iter().any(|l| !l.is_empty());
+            if has_any && !s.window_hidden {
                 s.romanize_cache.put(video_id.clone(), lines.clone());
             }
             if !s.preview_enabled
@@ -1869,10 +1889,22 @@ fn apply_ui_event(
                     .as_ref()
                     .is_some_and(|t| t.video_id == video_id)
             {
-                s.romanized_video_id = video_id;
-                s.romanized_lines = lines;
                 s.romanize_loading = false;
-                s.last_active_lyric_idx = None;
+                let lyrics_visible = !s.window_hidden
+                    && (s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics");
+                if has_any && !s.window_hidden {
+                    s.romanized_video_id = video_id;
+                    s.romanized_lines = lines;
+                    s.last_active_lyric_idx = None;
+                } else {
+                    s.romanized_video_id.clear();
+                    s.romanized_lines.clear();
+                    if !has_any && lyrics_visible && s.config.lyrics_romanize {
+                        s.status_notice =
+                            "Could not load romanization right now. Toggle Romaji to retry."
+                                .to_string();
+                    }
+                }
                 return UiSyncKind::Full;
             }
             UiSyncKind::None
@@ -2139,6 +2171,15 @@ fn hide_window_to_tray(
     s.live_suggestions = Default::default();
     s.suggestions_cache.clear();
     s.romanize_cache.clear();
+    s.romanized_video_id.clear();
+    s.romanized_lines.clear();
+    s.romanize_loading = false;
+    if s.lyrics_state == LyricsState::Loading {
+        s.lyrics_state = LyricsState::Idle;
+        s.lyrics_loaded_video_id.clear();
+    }
+    let _ = cmd_tx.send(AppCommand::CancelLyrics);
+    s.last_active_lyric_idx = None;
     s.track_menu_track = None;
     s.playlist_menu_id = None;
     s.rename_playlist_id = None;
@@ -2250,7 +2291,7 @@ pub(super) fn maybe_request_lyrics_romanization(
     s: &mut ShellState,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) {
-    if !s.config.lyrics_romanize || s.preview_enabled {
+    if !s.config.lyrics_romanize || s.preview_enabled || s.window_hidden {
         return;
     }
     let Some(vid) = s.now_track.as_ref().map(|t| t.video_id.clone()) else {
@@ -2260,11 +2301,13 @@ pub(super) fn maybe_request_lyrics_romanization(
         s.romanize_loading = false;
         return;
     }
-    if s.romanized_video_id == vid && !s.romanized_lines.is_empty() {
+    if s.romanized_video_id == vid && s.romanized_lines.iter().any(|l| !l.is_empty()) {
         s.romanize_loading = false;
         return;
     }
-    if let Some(cached) = s.romanize_cache.get(&vid).cloned() {
+    if let Some(cached) = s.romanize_cache.get(&vid).cloned()
+        && cached.iter().any(|l| !l.is_empty())
+    {
         s.romanized_video_id = vid;
         s.romanized_lines = cached;
         s.romanize_loading = false;
@@ -2420,10 +2463,15 @@ fn sync_playback_tick(
                 let vis = app.get_active_lyric_index();
                 if let Ok(vis_idx) = usize::try_from(vis)
                     && let Some(mut row) = models.lyric_lines.row_data(vis_idx)
+                    && row.is_instrumental
                 {
-                    row.line_progress = line_prog;
-                    models.lyric_lines.set_row_data(vis_idx, row);
-                    s.last_active_lyric_progress = line_prog;
+                    let prev_dots = (s.last_active_lyric_progress / 0.30).floor() as i32;
+                    let next_dots = (line_prog / 0.30).floor() as i32;
+                    if prev_dots != next_dots {
+                        row.line_progress = line_prog;
+                        models.lyric_lines.set_row_data(vis_idx, row);
+                        s.last_active_lyric_progress = line_prog;
+                    }
                 }
             }
         }
@@ -4179,7 +4227,8 @@ fn sync_ui_inner(
         app.set_playlist_menu_can_delete(false);
     }
 
-    if let Some(track) = &s.now_track {
+    let now_track_opt = s.now_track.clone();
+    if let Some(track) = &now_track_opt {
         let total_secs = s.live_duration_secs.or(track.duration_secs).unwrap_or(0);
         let elapsed_secs = if s.preview_enabled {
             ((s.progress_ratio.clamp(0.0, 1.0)) * total_secs as f32).round() as u32
@@ -4191,20 +4240,29 @@ fn sync_ui_inner(
         } else {
             img_cache.lookup_or_request(track.thumbnail_url.as_deref(), list_size, cmd_tx)
         };
-        let large_cover_size = ThumbSize::Cover(COVER_THUMB_MAX_PX);
+        let large_cover_size = ThumbSize::lyrics_cover_hq(s.config.hq_thumbnails);
+        let large_cover_url = if is_placeholder {
+            None
+        } else {
+            let req_px = if s.config.hq_thumbnails { 320 } else { 128 };
+            track
+                .thumbnail_url
+                .as_deref()
+                .map(|u| crate::innertube::parse::upgrade_google_thumb_url(u, req_px))
+        };
         let now_cover_large = if is_placeholder || active_view != "lyrics" {
             freed_offscreen |= img_cache.evict_large_covers();
             None
         } else {
-            img_cache.lookup_or_request(track.thumbnail_url.as_deref(), large_cover_size, cmd_tx)
+            img_cache.lookup_or_request(large_cover_url.as_deref(), large_cover_size, cmd_tx)
         };
         let lyrics_backdrop = if is_placeholder || active_view != "lyrics" {
             None
         } else {
-            img_cache.lookup_backdrop(track.thumbnail_url.as_deref(), large_cover_size)
+            img_cache.lookup_backdrop(large_cover_url.as_deref(), large_cover_size)
         };
         let ambient_rgb = img_cache
-            .lookup_ambient_rgb(track.thumbnail_url.as_deref(), large_cover_size)
+            .lookup_ambient_rgb(large_cover_url.as_deref(), large_cover_size)
             .or_else(|| img_cache.lookup_ambient_rgb(track.thumbnail_url.as_deref(), list_size));
         let ambient_color = match ambient_rgb {
             Some([r, g, b]) => {
@@ -4278,6 +4336,22 @@ fn sync_ui_inner(
 
         let lyrics_visible = active_view == "lyrics" || app.get_right_drawer() == "lyrics";
         if lyrics_visible {
+            if !s.window_hidden && !s.preview_enabled {
+                if s.lyrics_loaded_video_id != track.video_id {
+                    s.lyrics_loaded_video_id = track.video_id.clone();
+                    s.lyrics_state = LyricsState::Loading;
+                    let _ = cmd_tx.send(AppCommand::LoadLyrics {
+                        track: track.clone(),
+                    });
+                } else if s.config.lyrics_romanize
+                    && matches!(
+                        s.lyrics_state,
+                        LyricsState::Synced { .. } | LyricsState::Plain { .. }
+                    )
+                {
+                    maybe_request_lyrics_romanization(s, cmd_tx);
+                }
+            }
             let elapsed_ms = if s.preview_enabled {
                 u64::from(elapsed_secs) * 1000
             } else {
@@ -4345,6 +4419,19 @@ fn sync_ui_inner(
             app.set_active_lyric_index(active_lyric_idx);
             sync_vec_model(&models.lyric_lines, &lyric_models);
         } else {
+            let mut cancel_lyrics = false;
+            if s.lyrics_state == LyricsState::Loading {
+                s.lyrics_state = LyricsState::Idle;
+                s.lyrics_loaded_video_id.clear();
+                cancel_lyrics = true;
+            }
+            if s.romanize_loading {
+                s.romanize_loading = false;
+                cancel_lyrics = true;
+            }
+            if cancel_lyrics {
+                let _ = cmd_tx.send(AppCommand::CancelLyrics);
+            }
             s.last_active_lyric_idx = None;
             app.set_active_lyric_index(-1);
             freed_offscreen |= clear_vec_model_if_nonempty(&models.lyric_lines);
@@ -4578,7 +4665,7 @@ mod tests {
         let now_url = "https://img.example/now.jpg".to_string();
         let _ = cache.lookup_or_request(Some(&now_url), list, &tx);
         cache.insert(now_url.clone(), list, Image::default(), [90, 70, 60], None);
-        let large = ThumbSize::Cover(COVER_THUMB_MAX_PX);
+        let large = ThumbSize::lyrics_cover_hq(true);
         let _ = cache.lookup_or_request(Some(&now_url), large, &tx);
         cache.insert(now_url, large, Image::default(), [90, 70, 60], None);
         while rx.try_recv().is_ok() {}

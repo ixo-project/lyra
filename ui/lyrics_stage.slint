@@ -2,6 +2,197 @@ import { Theme } from "theme.slint";
 import { HeartIcon, MusicNoteIcon, QueueIcon } from "icons.slint";
 import { LyricLineItem, IconButton, PillButton, StateBanner } from "components.slint";
 
+component SpicyLyricRow inherits Rectangle {
+    in property <LyricLineItem> line;
+    callback select-line(int);
+    callback report-active-bounds(length, length);
+
+    property <bool> is-active: root.line.active;
+    background: transparent;
+
+    init => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed is-active => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed y => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed height => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    VerticalLayout {
+        // Sequential 3-dot instrumental marker (lights up dot 1 -> 2 -> 3 across gap)
+    if root.line.is-instrumental : Rectangle {
+        height: 40px;
+        border-radius: Theme.radius-md;
+        background: transparent;
+
+        HorizontalLayout {
+            padding-left: 20px;
+            spacing: 10px;
+            alignment: start;
+
+            for dot-idx in [0, 1, 2] : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    property <bool> lit: root.line.active
+                        && root.line.line-progress >= (dot-idx * 0.30);
+                    width: self.lit ? 11px : 7px;
+                    height: self.lit ? 11px : 7px;
+                    border-radius: Theme.radius-pill;
+                    background: self.lit ? Theme.accent : Theme.text-muted;
+                    opacity: self.lit ? 1.0 : (root.line.active ? 0.38 : 0.22);
+
+                    animate opacity { duration: 220ms; easing: ease-out; }
+                    animate width { duration: 220ms; easing: ease-out; }
+                    animate height { duration: 220ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+
+    if !root.line.is-instrumental && root.line.seekable : Rectangle {
+        border-radius: Theme.radius-md;
+        background: root.line.active
+            ? (Theme.dark-mode ? #ffffff18 : #ffffff98)
+            : (sl-ta.has-hover
+                ? (Theme.dark-mode ? #ffffff0e : #ffffff52)
+                : transparent);
+        border-width: sl-fs.has-focus ? 2px : (root.line.active ? 1px : 0px);
+        border-color: sl-fs.has-focus
+            ? Theme.focus-ring
+            : (root.line.active ? Theme.accent : transparent);
+
+        accessible-role: button;
+        accessible-label: "Seek to lyric line " + root.line.text;
+
+        sl-fs := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") {
+                    root.select-line(root.line.id);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        sl-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.select-line(root.line.id);
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: root.line.active ? 13px : 9px;
+            padding-bottom: root.line.active ? 13px : 9px;
+            spacing: 14px;
+            alignment: start;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                Text {
+                    text: root.line.text;
+                    font-size: root.line.active
+                        ? 27px
+                        : (root.line.distance == 1 && !root.line.is-past ? 21px : 18px);
+                    font-weight: root.line.active
+                        ? 800
+                        : (root.line.distance == 1 ? 600 : 500);
+                    color: (root.line.active
+                        ? Theme.text-primary
+                        : (root.line.is-past ? Theme.text-muted : Theme.text-primary))
+                        .with-alpha(root.line.active
+                            ? 1.0
+                            : (sl-ta.has-hover
+                                ? 0.92
+                                : (root.line.is-past
+                                    ? (root.line.distance == 1 ? 0.42 : 0.24)
+                                    : (root.line.distance == 1
+                                        ? 0.66
+                                        : (root.line.distance == 2 ? 0.40 : 0.22)))));
+                    wrap: word-wrap;
+                }
+
+                if root.line.romanized != "" : Text {
+                    text: root.line.romanized;
+                    font-size: root.line.active ? 15px : 13px;
+                    font-weight: root.line.active ? 600 : 400;
+                    color: (root.line.active ? Theme.accent : Theme.text-muted)
+                        .with-alpha(root.line.active
+                            ? 0.95
+                            : (sl-ta.has-hover
+                                ? 0.80
+                                : (root.line.is-past
+                                    ? (root.line.distance == 1 ? 0.34 : 0.20)
+                                    : (root.line.distance == 1
+                                        ? 0.54
+                                        : (root.line.distance == 2 ? 0.32 : 0.18)))));
+                    wrap: word-wrap;
+                }
+            }
+
+            if sl-ta.has-hover || root.line.active : Text {
+                text: root.line.time-label;
+                font-size: 11px;
+                font-weight: 600;
+                color: root.line.active ? Theme.accent : Theme.text-muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if !root.line.is-instrumental && !root.line.seekable : Rectangle {
+        background: transparent;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+
+                Text {
+                    text: root.line.text;
+                    font-size: 18px;
+                    font-weight: 500;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.line.romanized != "" : Text {
+                    text: root.line.romanized;
+                    font-size: 13px;
+                    font-weight: 400;
+                    color: Theme.text-muted.with-alpha(0.85);
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    }
+}
+
 /// Full-stage immersive synced lyrics view inspired by Spicy Lyrics and Apple Music,
 /// powered by a pre-blurred 64x36 album-art mesh backdrop (~9 KB RAM, 0.0% idle CPU)
 /// and progressive active-line sing-along tracking on Slint's software renderer.
@@ -23,6 +214,7 @@ export component SpicyLyricsStage inherits Rectangle {
     in property <bool> lyrics-romanize: false;
     in property <bool> lyrics-romanize-loading: false;
     in property <bool> lyrics-has-non-latin: false;
+    in property <bool> smooth-scrolling: true;
     in property <string> right-drawer: "";
 
     callback select-lyric-line(int);
@@ -32,16 +224,23 @@ export component SpicyLyricsStage inherits Rectangle {
     callback exit-stage();
 
     property <bool> follow-active: true;
+    property <length> active-row-y: 0px;
+    property <length> active-row-h: 56px;
+    property <bool> has-active-bounds: false;
+    property <length> target-scroll-y: 0px;
     clip: true;
 
     function scroll-to-active() {
         if (root.follow-active && root.lyrics-autoscroll && root.active-lyric-index >= 0 && root.lyrics-status == "synced") {
-            if (lyrics-scroll.content-height > lyrics-scroll.height) {
-                lyrics-scroll.content-y = -max(
+            if (lyrics-viewport.max-scroll > 0px) {
+                root.target-scroll-y = -max(
                     0px,
                     min(
-                        lyrics-scroll.content-height - lyrics-scroll.height,
-                        (root.active-lyric-index * 68px) + 104px - (lyrics-scroll.height * 0.36)
+                        lyrics-viewport.max-scroll,
+                        (root.has-active-bounds
+                            ? (root.active-row-y + (root.active-row-h * 0.5))
+                            : ((root.active-lyric-index * 56px) + 104px + 28px))
+                        - (lyrics-viewport.height * 0.5)
                     )
                 );
             }
@@ -49,40 +248,28 @@ export component SpicyLyricsStage inherits Rectangle {
     }
 
     changed active-lyric-index => {
+        if (root.active-lyric-index < 0) {
+            root.has-active-bounds = false;
+        }
         root.scroll-to-active();
     }
 
     changed now-id => {
         root.follow-active = true;
-        lyrics-scroll.content-y = 0px;
+        root.has-active-bounds = false;
+        root.active-row-y = 0px;
+        root.active-row-h = 56px;
+        root.target-scroll-y = 0px;
     }
 
-    // Fallback static tint while the 256px cover & 64x36 blurred mesh are loading
-    background: @linear-gradient(145deg, root.ambient-color 0%, transparent 76%);
-    animate background { duration: 350ms; easing: ease-out; }
-
-    // Pre-blurred multi-color album art mesh backdrop (~9 KB RAM, 0.0% idle CPU)
-    if root.has-ambient-backdrop : Image {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        source: root.ambient-backdrop;
-        image-fit: cover;
-        image-rendering: smooth;
-        opacity: Theme.dark-mode ? 0.56 : 0.34;
-    }
-
-    // Theme-aware contrast veil keeping lyrics >= WCAG AA across bright or dark album covers
-    if root.has-ambient-backdrop : Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        background: Theme.dark-mode
-            ? @linear-gradient(160deg, #1610149c 0%, #140f13cc 58%, #120d11e0 100%)
-            : @linear-gradient(160deg, #fbf4eeb8 0%, #faf2ebcf 58%, #f8efe6e0 100%);
-    }
+    // Pure 180deg vertical gradient (scanline-fast on Slint's CPU software renderer:
+    // 1 color per row instead of per-pixel bilinear image upscaling + rotated gradient veils
+    // behind the scrolling lyrics list, keeping lyrics scrolling at full 60 FPS like Home).
+    background: @linear-gradient(
+        180deg,
+        root.ambient-color.with-alpha(Theme.dark-mode ? 0.24 : 0.16) 0%,
+        transparent 68%
+    );
 
     HorizontalLayout {
         padding-left: 36px;
@@ -97,20 +284,30 @@ export component SpicyLyricsStage inherits Rectangle {
             alignment: center;
             spacing: 18px;
 
-            // Cover art frame with soft ambient glow halo behind it
+            // Cover art frame with soft ambient blurred halo behind it (static outside scroll rect -> 0 ms scroll cost)
             Rectangle {
                 width: 280px;
                 height: 280px;
                 background: transparent;
 
                 Rectangle {
-                    x: -10px;
-                    y: 6px;
-                    width: 300px;
-                    height: 286px;
-                    border-radius: 26px;
+                    x: -14px;
+                    y: -6px;
+                    width: 308px;
+                    height: 302px;
+                    border-radius: 30px;
                     background: root.ambient-color;
-                    opacity: Theme.dark-mode ? 0.42 : 0.28;
+                    opacity: Theme.dark-mode ? 0.44 : 0.28;
+                    clip: true;
+
+                    if root.has-ambient-backdrop : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.ambient-backdrop;
+                        image-fit: cover;
+                        image-rendering: smooth;
+                        opacity: Theme.dark-mode ? 0.72 : 0.45;
+                    }
                 }
 
                 Rectangle {
@@ -267,218 +464,109 @@ export component SpicyLyricsStage inherits Rectangle {
                 }
             }
 
-            lyrics-scroll := Flickable {
+            // Target-based smooth scroll viewport: wheel ticks accumulate on `target-scroll-y`
+            // without fighting an in-flight Flickable animation (0 KB extra RAM, 0% idle CPU).
+            lyrics-viewport := Rectangle {
                 vertical-stretch: 1;
-                content-width: self.width;
-                content-height: root.lyric-lines.length == 0
-                    ? self.height
-                    : stage-list.preferred-height;
+                min-height: 0px;
+                clip: true;
+                background: transparent;
 
-                // Smooth spring-out settle on line switch (runs only 360 ms per line, 0% idle CPU)
-                animate content-y {
-                    duration: 360ms;
-                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
-                }
+                property <length> max-scroll: root.lyric-lines.length == 0
+                    ? 0px
+                    : max(0px, stage-list.preferred-height - self.height);
 
-                flicked => {
-                    if (root.lyrics-status == "synced" && root.active-lyric-index >= 0) {
-                        root.follow-active = false;
-                    }
-                }
-
-                if root.lyric-lines.length == 0 : VerticalLayout {
-                    width: parent.width;
-                    height: lyrics-scroll.height;
-                    alignment: center;
-
-                    StateBanner {
-                        state: root.lyrics-status == "loading" ? "loading" : "empty";
-                        cat-kind: "lyrics";
-                        title: root.lyrics-status == "not-found"
-                            ? "No lyrics found"
-                            : (root.lyrics-status == "loading" ? "Finding lyrics..." : "No track playing");
-                        message: root.lyrics-status == "loading"
-                            ? "Checking LRCLIB and YouTube Music timed lyrics..."
-                            : (root.lyrics-status == "not-found"
-                                ? "No synced or plain lyrics matched this track on LRCLIB or YouTube Music."
-                                : "Play a song from Home or Search to open immersive synced lyrics.");
-                    }
-                }
-
-                stage-list := VerticalLayout {
-                    visible: root.lyric-lines.length > 0;
-                    padding-top: 104px;
-                    padding-bottom: 240px;
-                    padding-right: 16px;
-                    spacing: 14px;
-                    alignment: start;
-
-                    for line in root.lyric-lines : VerticalLayout {
-                        // Sequential 3-dot instrumental marker (lights up dot 1 -> 2 -> 3 across gap)
-                        if line.is-instrumental : Rectangle {
-                            height: 40px;
-                            border-radius: Theme.radius-md;
-                            background: transparent;
-
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                spacing: 10px;
-                                alignment: start;
-
-                                for dot-idx in [0, 1, 2] : VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        property <bool> lit: line.active
-                                            && line.line-progress >= (dot-idx * 0.30);
-                                        width: self.lit ? 11px : 7px;
-                                        height: self.lit ? 11px : 7px;
-                                        border-radius: Theme.radius-pill;
-                                        background: self.lit ? Theme.accent : Theme.text-muted;
-                                        opacity: self.lit ? 1.0 : (line.active ? 0.38 : 0.22);
-
-                                        animate opacity { duration: 220ms; easing: ease-out; }
-                                        animate width { duration: 220ms; easing: ease-out; }
-                                        animate height { duration: 220ms; easing: ease-out; }
-                                    }
-                                }
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    scroll-event(event) => {
+                        if (event.delta-y != 0px && lyrics-viewport.max-scroll > 0px) {
+                            if (root.lyrics-status == "synced" && root.active-lyric-index >= 0) {
+                                root.follow-active = false;
                             }
+                            root.target-scroll-y = clamp(
+                                root.target-scroll-y + event.delta-y * 2.2,
+                                -lyrics-viewport.max-scroll,
+                                0px
+                            );
+                            return accept;
+                        }
+                        return reject;
+                    }
+
+                    if root.lyric-lines.length == 0 : VerticalLayout {
+                        width: parent.width;
+                        height: lyrics-viewport.height;
+                        alignment: center;
+
+                        StateBanner {
+                            state: root.lyrics-status == "loading" ? "loading" : "empty";
+                            cat-kind: "lyrics";
+                            title: root.lyrics-status == "not-found"
+                                ? "No lyrics found"
+                                : (root.lyrics-status == "loading" ? "Finding lyrics..." : "No track playing");
+                            message: root.lyrics-status == "loading"
+                                ? "Checking LRCLIB and YouTube Music timed lyrics..."
+                                : (root.lyrics-status == "not-found"
+                                    ? "No synced or plain lyrics matched this track on LRCLIB or YouTube Music."
+                                    : "Play a song from Home or Search to open immersive synced lyrics.");
+                        }
+                    }
+
+                    stage-content := Rectangle {
+                        visible: root.lyric-lines.length > 0;
+                        x: 0px;
+                        y: clamp(root.target-scroll-y, -lyrics-viewport.max-scroll, 0px);
+                        width: lyrics-viewport.width;
+                        height: stage-list.preferred-height;
+                        background: transparent;
+
+                        animate y {
+                            duration: !root.smooth-scrolling ? 0ms : (root.follow-active ? 280ms : 135ms);
+                            easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                         }
 
-                        if !line.is-instrumental && line.seekable : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: line.active
-                                ? (Theme.dark-mode ? #ffffff18 : #ffffff98)
-                                : (sl-ta.has-hover
-                                    ? (Theme.dark-mode ? #ffffff0e : #ffffff52)
-                                    : transparent);
-                            border-width: sl-fs.has-focus ? 2px : (line.active ? 1px : 0px);
-                            border-color: sl-fs.has-focus
-                                ? Theme.focus-ring
-                                : (line.active ? Theme.accent : transparent);
-                            clip: true;
+                        stage-list := VerticalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            padding-top: 104px;
+                            padding-bottom: 240px;
+                            padding-right: 16px;
+                            spacing: 14px;
+                            alignment: start;
 
-                            animate background { duration: 180ms; easing: ease-out; }
-
-                            accessible-role: button;
-                            accessible-label: "Seek to lyric line " + line.text;
-
-                            sl-fs := FocusScope {
-                                key-pressed(event) => {
-                                    if (event.text == Key.Return || event.text == " ") {
-                                        root.follow-active = true;
-                                        root.select-lyric-line(line.id);
-                                        return accept;
-                                    }
-                                    return reject;
-                                }
-                            }
-
-                            sl-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
+                            for line in root.lyric-lines : SpicyLyricRow {
+                                line: line;
+                                select-line(id) => {
                                     root.follow-active = true;
-                                    root.select-lyric-line(line.id);
+                                    root.select-lyric-line(id);
                                 }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 18px;
-                                padding-right: 18px;
-                                padding-top: line.active ? 13px : 9px;
-                                padding-bottom: line.active ? 13px : 9px;
-                                spacing: 14px;
-                                alignment: start;
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-
-                                    Text {
-                                        text: line.text;
-                                        font-size: line.active
-                                            ? 27px
-                                            : (line.distance == 1 && !line.is-past ? 21px : 18px);
-                                        font-weight: line.active
-                                            ? 800
-                                            : (line.distance == 1 ? 600 : 500);
-                                        color: line.active
-                                            ? Theme.text-primary
-                                            : (line.is-past ? Theme.text-muted : Theme.text-primary);
-                                        opacity: line.active
-                                            ? 1.0
-                                            : (sl-ta.has-hover
-                                                ? 0.92
-                                                : (line.is-past
-                                                    ? (line.distance == 1 ? 0.42 : 0.24)
-                                                    : (line.distance == 1
-                                                        ? 0.66
-                                                        : (line.distance == 2 ? 0.40 : 0.22))));
-                                        wrap: word-wrap;
-
-                                        animate opacity { duration: 220ms; easing: ease-out; }
-                                    }
-
-                                    if line.romanized != "" : Text {
-                                        text: line.romanized;
-                                        font-size: line.active ? 15px : 13px;
-                                        font-weight: line.active ? 600 : 400;
-                                        color: line.active ? Theme.accent : Theme.text-muted;
-                                        opacity: line.active
-                                            ? 0.95
-                                            : (sl-ta.has-hover
-                                                ? 0.80
-                                                : (line.is-past
-                                                    ? (line.distance == 1 ? 0.34 : 0.20)
-                                                    : (line.distance == 1
-                                                        ? 0.54
-                                                        : (line.distance == 2 ? 0.32 : 0.18))));
-                                        wrap: word-wrap;
-
-                                        animate opacity { duration: 220ms; easing: ease-out; }
-                                    }
-                                }
-
-                                if sl-ta.has-hover || line.active : Text {
-                                    text: line.time-label;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: line.active ? Theme.accent : Theme.text-muted;
-                                    vertical-alignment: center;
+                                report-active-bounds(ry, rh) => {
+                                    root.active-row-y = ry;
+                                    root.active-row-h = rh;
+                                    root.has-active-bounds = true;
+                                    root.scroll-to-active();
                                 }
                             }
                         }
+                    }
+                }
 
-                        if !line.is-instrumental && !line.seekable : Rectangle {
-                            background: transparent;
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 5px;
-                                padding-bottom: 5px;
+                // Slim scrollbar indicator on the right edge (0% CPU when idle)
+                if lyrics-viewport.max-scroll > 2px : Rectangle {
+                    x: parent.width - 5px;
+                    y: 6px + (-clamp(root.target-scroll-y, -lyrics-viewport.max-scroll, 0px) / lyrics-viewport.max-scroll)
+                        * max(0px, parent.height - 12px - self.height);
+                    width: 4px;
+                    height: max(36px, parent.height * (parent.height / max(parent.height, stage-list.preferred-height)));
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    opacity: 0.42;
 
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 3px;
-
-                                    Text {
-                                        text: line.text;
-                                        font-size: 18px;
-                                        font-weight: 500;
-                                        color: Theme.text-primary;
-                                        wrap: word-wrap;
-                                    }
-
-                                    if line.romanized != "" : Text {
-                                        text: line.romanized;
-                                        font-size: 13px;
-                                        font-weight: 400;
-                                        color: Theme.text-muted;
-                                        opacity: 0.85;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
+                    animate y {
+                        duration: !root.smooth-scrolling ? 0ms : (root.follow-active ? 280ms : 135ms);
+                        easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                     }
                 }
             }

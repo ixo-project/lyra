@@ -4,6 +4,161 @@ import {
     TrackItem, LyricLineItem, IconButton, PillButton, MoodChip, TrackGridRow, StateBanner
 } from "components.slint";
 
+component DrawerLyricRow inherits Rectangle {
+    in property <LyricLineItem> line;
+    callback select-line(int);
+    callback report-active-bounds(length, length);
+
+    property <bool> is-active: root.line.active;
+    background: transparent;
+
+    init => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed is-active => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed y => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    changed height => {
+        if (root.is-active && root.height > 0px) {
+            root.report-active-bounds(root.y, root.height);
+        }
+    }
+
+    VerticalLayout {
+        if root.line.is-instrumental : HorizontalLayout {
+        padding-left: 10px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 6px;
+        alignment: start;
+
+        for d in [0, 1, 2] : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: Theme.radius-pill;
+            background: root.line.active ? Theme.accent : Theme.text-muted;
+            opacity: root.line.active ? 1.0 : 0.3;
+        }
+    }
+
+    if !root.line.is-instrumental && root.line.seekable : Rectangle {
+        border-radius: Theme.radius-sm;
+        background: root.line.active
+            ? Theme.bg-active
+            : (l-ta.has-hover ? Theme.bg-hover : transparent);
+        border-width: l-fs.has-focus ? 2px : (root.line.active ? 1px : 0px);
+        border-color: l-fs.has-focus
+            ? Theme.focus-ring
+            : (root.line.active ? Theme.accent : transparent);
+
+        accessible-role: button;
+        accessible-label: "Seek to lyric line " + root.line.text;
+
+        l-fs := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") {
+                    root.select-line(root.line.id);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        l-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.select-line(root.line.id);
+            }
+        }
+
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 10px;
+            alignment: start;
+
+            Text {
+                text: root.line.time-label;
+                font-size: 11px;
+                color: root.line.active ? Theme.accent : Theme.text-muted;
+                opacity: root.line.active ? 1.0 : (l-ta.has-hover ? 0.85 : 0.55);
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: root.line.text;
+                    font-size: root.line.active ? 14px : 13px;
+                    font-weight: root.line.active ? 700 : 500;
+                    color: root.line.active ? Theme.text-primary : Theme.text-muted;
+                    opacity: root.line.active
+                        ? 1.0
+                        : (l-ta.has-hover ? 0.9 : (root.line.distance <= 1 ? 0.72 : 0.45));
+                    wrap: word-wrap;
+                }
+
+                if root.line.romanized != "" : Text {
+                    text: root.line.romanized;
+                    font-size: 11px;
+                    font-weight: root.line.active ? 600 : 400;
+                    color: root.line.active ? Theme.accent : Theme.text-muted;
+                    opacity: root.line.active
+                        ? 0.92
+                        : (l-ta.has-hover ? 0.75 : (root.line.distance <= 1 ? 0.56 : 0.34));
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    if !root.line.is-instrumental && !root.line.seekable : Rectangle {
+        background: transparent;
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: root.line.text;
+                    font-size: 13px;
+                    font-weight: 400;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.line.romanized != "" : Text {
+                    text: root.line.romanized;
+                    font-size: 11px;
+                    font-weight: 400;
+                    color: Theme.text-muted;
+                    opacity: 0.82;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    }
+}
+
 component DrawerLyricsPane inherits Flickable {
     in property <[LyricLineItem]> lyric-lines: [];
     in property <string> lyrics-status: "empty";
@@ -12,31 +167,46 @@ component DrawerLyricsPane inherits Flickable {
     in property <bool> lyrics-romanize: false;
     in property <bool> lyrics-romanize-loading: false;
     in property <bool> lyrics-has-non-latin: false;
+    in property <bool> smooth-scrolling: true;
 
     callback open-lyrics-stage();
     callback toggle-lyrics-romanize();
     callback select-lyric-line(int);
 
+    property <length> active-row-y: 0px;
+    property <length> active-row-h: 36px;
+    property <bool> has-active-bounds: false;
+
     content-width: self.width;
     content-height: lyrics-list.preferred-height;
 
     animate content-y {
-        duration: 260ms;
+        duration: root.smooth-scrolling ? 220ms : 0ms;
         easing: ease-out;
     }
 
-    changed active-lyric-index => {
+    function scroll-to-active() {
         if (root.lyrics-autoscroll && root.active-lyric-index >= 0 && root.lyrics-status == "synced") {
             if (self.content-height > self.height) {
                 self.content-y = -max(
                     0px,
                     min(
                         self.content-height - self.height,
-                        (root.active-lyric-index * 44px) - (self.height * 0.35)
+                        (root.has-active-bounds
+                            ? (root.active-row-y + (root.active-row-h * 0.5))
+                            : ((root.active-lyric-index * 44px) + 22px))
+                        - (self.height * 0.5)
                     )
                 );
             }
         }
+    }
+
+    changed active-lyric-index => {
+        if (root.active-lyric-index < 0) {
+            root.has-active-bounds = false;
+        }
+        root.scroll-to-active();
     }
 
     lyrics-list := VerticalLayout {
@@ -84,125 +254,16 @@ component DrawerLyricsPane inherits Flickable {
             }
         }
 
-        for line in root.lyric-lines : VerticalLayout {
-            if line.is-instrumental : HorizontalLayout {
-                padding-left: 10px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 6px;
-                alignment: start;
-
-                for d in [0, 1, 2] : Rectangle {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: Theme.radius-pill;
-                    background: line.active ? Theme.accent : Theme.text-muted;
-                    opacity: line.active ? 1.0 : 0.3;
-                }
+        for line in root.lyric-lines : DrawerLyricRow {
+            line: line;
+            select-line(id) => {
+                root.select-lyric-line(id);
             }
-
-            if !line.is-instrumental && line.seekable : Rectangle {
-                border-radius: Theme.radius-sm;
-                background: line.active
-                    ? Theme.bg-active
-                    : (l-ta.has-hover ? Theme.bg-hover : transparent);
-                border-width: l-fs.has-focus ? 2px : (line.active ? 1px : 0px);
-                border-color: l-fs.has-focus
-                    ? Theme.focus-ring
-                    : (line.active ? Theme.accent : transparent);
-
-                accessible-role: button;
-                accessible-label: "Seek to lyric line " + line.text;
-
-                l-fs := FocusScope {
-                    key-pressed(event) => {
-                        if (event.text == Key.Return || event.text == " ") {
-                            root.select-lyric-line(line.id);
-                            return accept;
-                        }
-                        return reject;
-                    }
-                }
-
-                l-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.select-lyric-line(line.id);
-                    }
-                }
-
-                HorizontalLayout {
-                    padding: 8px;
-                    spacing: 10px;
-                    alignment: start;
-
-                    Text {
-                        text: line.time-label;
-                        font-size: 11px;
-                        color: line.active ? Theme.accent : Theme.text-muted;
-                        opacity: line.active ? 1.0 : (l-ta.has-hover ? 0.85 : 0.55);
-                        vertical-alignment: center;
-                    }
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 2px;
-
-                        Text {
-                            text: line.text;
-                            font-size: line.active ? 14px : 13px;
-                            font-weight: line.active ? 700 : 500;
-                            color: line.active ? Theme.text-primary : Theme.text-muted;
-                            opacity: line.active
-                                ? 1.0
-                                : (l-ta.has-hover ? 0.9 : (line.distance <= 1 ? 0.72 : 0.45));
-                            wrap: word-wrap;
-                        }
-
-                        if line.romanized != "" : Text {
-                            text: line.romanized;
-                            font-size: 11px;
-                            font-weight: line.active ? 600 : 400;
-                            color: line.active ? Theme.accent : Theme.text-muted;
-                            opacity: line.active
-                                ? 0.92
-                                : (l-ta.has-hover ? 0.75 : (line.distance <= 1 ? 0.56 : 0.34));
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-            }
-
-            if !line.is-instrumental && !line.seekable : Rectangle {
-                background: transparent;
-                HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 2px;
-
-                        Text {
-                            text: line.text;
-                            font-size: 13px;
-                            font-weight: 400;
-                            color: Theme.text-primary;
-                            wrap: word-wrap;
-                        }
-
-                        if line.romanized != "" : Text {
-                            text: line.romanized;
-                            font-size: 11px;
-                            font-weight: 400;
-                            color: Theme.text-muted;
-                            opacity: 0.82;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+            report-active-bounds(ry, rh) => {
+                root.active-row-y = ry;
+                root.active-row-h = rh;
+                root.has-active-bounds = true;
+                root.scroll-to-active();
             }
         }
     }
@@ -222,8 +283,10 @@ export component RightDrawer inherits Rectangle {
     in property <bool> lyrics-romanize: false;
     in property <bool> lyrics-romanize-loading: false;
     in property <bool> lyrics-has-non-latin: false;
+    in property <bool> smooth-scrolling: true;
 
     callback close-drawer();
+    callback switch-drawer(string);
     callback open-lyrics-stage();
     callback toggle-lyrics-romanize();
     callback play-track(string);
@@ -258,12 +321,12 @@ export component RightDrawer inherits Rectangle {
                 MoodChip {
                     text: "Queue";
                     active: root.active-drawer == "queue";
-                    clicked => { root.active-drawer = "queue"; }
+                    clicked => { root.switch-drawer("queue"); }
                 }
                 MoodChip {
                     text: "Lyrics";
                     active: root.active-drawer == "lyrics";
-                    clicked => { root.active-drawer = "lyrics"; }
+                    clicked => { root.switch-drawer("lyrics"); }
                 }
             }
 
@@ -382,6 +445,7 @@ export component RightDrawer inherits Rectangle {
             lyrics-romanize: root.lyrics-romanize;
             lyrics-romanize-loading: root.lyrics-romanize-loading;
             lyrics-has-non-latin: root.lyrics-has-non-latin;
+            smooth-scrolling: root.smooth-scrolling;
             open-lyrics-stage => { root.open-lyrics-stage(); }
             toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
             select-lyric-line(id) => { root.select-lyric-line(id); }

@@ -13,7 +13,7 @@ const SETTINGS_TABS: [(&str, &str); 11] = [
     ("playback", "playback autoplay radio hls stream audio"),
     ("lyrics", "lyrics autoscroll synced instrumental dots romaji pinyin romanize"),
     ("themes", "themes dark light sumi night washi cream espresso mocha oat latte color"),
-    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons sharp hd thumbnails"),
+    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons sharp hd thumbnails smooth scroll scrolling low end device"),
     ("account", "account google login sign in channel youtube cookies browser"),
     ("connections", "connections spotify apple music playlist transfer import export csv m3u"),
     ("discord", "discord rpc rich presence paused hide details logo status app name client id"),
@@ -173,10 +173,25 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 app.set_hq_thumbnails(s.config.hq_thumbnails);
                 let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
             }
-            c.img_cache.borrow_mut().evict_card_thumbs();
-            c.img_cache.borrow_mut().clear_failures();
+            {
+                let mut cache = c.img_cache.borrow_mut();
+                cache.evict_card_thumbs();
+                cache.evict_large_covers();
+                cache.clear_failures();
+            }
             crate::core::mem::trim_heap_now();
             c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_smooth_scrolling(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.smooth_scrolling = !s.config.smooth_scrolling;
+            app.set_smooth_scrolling(s.config.smooth_scrolling);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
 
@@ -245,7 +260,11 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                 app.set_lyrics_romanize(s.config.lyrics_romanize);
                 s.last_active_lyric_idx = None;
                 if s.config.lyrics_romanize {
-                    crate::ui::maybe_request_lyrics_romanization(&mut s, &c.cmd_tx);
+                    let lyrics_visible =
+                        s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics";
+                    if lyrics_visible {
+                        crate::ui::maybe_request_lyrics_romanization(&mut s, &c.cmd_tx);
+                    }
                 } else {
                     s.romanize_loading = false;
                 }
@@ -582,6 +601,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
                     s.queue.clear_all();
                     s.now_track = None;
                     s.lyrics_state = LyricsState::Idle;
+                    s.lyrics_loaded_video_id.clear();
                     s.last_active_lyric_idx = None;
                     s.autoplay_inflight_seed = None;
                     s.is_playing = false;

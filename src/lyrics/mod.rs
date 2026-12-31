@@ -19,7 +19,7 @@ use normalize::{
 };
 
 const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";
-const LRCLIB_USER_AGENT: &str = "lyra/0.1.0 (https://github.com/ryhndastra/lyra)";
+const LRCLIB_USER_AGENT: &str = "lyra/0.1.1 (https://github.com/ryhndastra/lyra)";
 const LYRICS_CACHE_CAP: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

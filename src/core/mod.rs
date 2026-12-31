@@ -71,6 +71,10 @@ pub enum AppCommand {
         playlist_id: String,
         new_title: String,
     },
+    LoadLyrics {
+        track: Track,
+    },
+    CancelLyrics,
     RomanizeLyrics {
         video_id: String,
         lines: Vec<String>,
@@ -1345,6 +1349,31 @@ where
                         crate::core::mem::trim_heap();
                     });
                 }
+                AppCommand::LoadLyrics { track } => {
+                    if let Some(prev) = active_lyrics_task.take() {
+                        prev.abort();
+                    }
+                    let lyrics = Arc::clone(&lyrics_fetcher);
+                    let emit_lyrics = Arc::clone(&emit);
+                    active_lyrics_task = Some(worker_handle.spawn(async move {
+                        // Brief debounce skips lyrics network/JSON churn when user spams Next.
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        let state = lyrics.fetch(&track).await;
+                        emit_lyrics(UiEvent::LyricsLoaded {
+                            video_id: track.video_id,
+                            state,
+                        });
+                        crate::core::mem::trim_heap_now();
+                    }));
+                }
+                AppCommand::CancelLyrics => {
+                    if let Some(prev) = active_lyrics_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = active_romanize_task.take() {
+                        prev.abort();
+                    }
+                }
                 AppCommand::RomanizeLyrics { video_id, lines } => {
                     if let Some(prev) = active_romanize_task.take() {
                         prev.abort();
@@ -1433,6 +1462,9 @@ where
                     if let Some(prev) = active_lyrics_task.take() {
                         prev.abort();
                     }
+                    if let Some(prev) = active_romanize_task.take() {
+                        prev.abort();
+                    }
                     if let Some(prev) = active_prefetch_task.take() {
                         prev.abort();
                     }
@@ -1441,20 +1473,6 @@ where
                     }
                     // Immediately silence & abort the previous track while resolving the new one.
                     audio.send(AudioCommand::Stop);
-
-                    let lyrics = Arc::clone(&lyrics_fetcher);
-                    let emit_lyrics = Arc::clone(&emit);
-                    let track_for_lyrics = track.clone();
-                    active_lyrics_task = Some(worker_handle.spawn(async move {
-                        // Brief debounce skips lyrics network/JSON churn when user spams Next.
-                        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
-                        let state = lyrics.fetch(&track_for_lyrics).await;
-                        emit_lyrics(UiEvent::LyricsLoaded {
-                            video_id: track_for_lyrics.video_id,
-                            state,
-                        });
-                        crate::core::mem::trim_heap_now();
-                    }));
 
                     // Play immediately from local offline file when available (0 network I/O).
                     if let Some(local_path) = downloader.local_file_for(&track.video_id) {
@@ -1526,6 +1544,9 @@ where
                     if let Some(prev) = active_lyrics_task.take() {
                         prev.abort();
                     }
+                    if let Some(prev) = active_romanize_task.take() {
+                        prev.abort();
+                    }
                     if let Some(prev) = active_prefetch_task.take() {
                         prev.abort();
                     }
@@ -1533,19 +1554,6 @@ where
                         prev.abort();
                     }
                     audio.send(AudioCommand::Stop);
-
-                    let lyrics = Arc::clone(&lyrics_fetcher);
-                    let emit_lyrics = Arc::clone(&emit);
-                    let track_for_lyrics = track.clone();
-                    active_lyrics_task = Some(worker_handle.spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
-                        let state = lyrics.fetch(&track_for_lyrics).await;
-                        emit_lyrics(UiEvent::LyricsLoaded {
-                            video_id: track_for_lyrics.video_id,
-                            state,
-                        });
-                        crate::core::mem::trim_heap_now();
-                    }));
 
                     if let Some(local_path) = downloader.local_file_for(&track.video_id) {
                         audio.send(AudioCommand::PlayFile {

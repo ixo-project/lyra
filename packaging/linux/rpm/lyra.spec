@@ -1,5 +1,5 @@
 Name:           lyra
-Version:        %{?_version}%{!?_version:0.1.0}
+Version:        %{?_version}%{!?_version:0.1.1}
 Release:        1%{?dist}
 Summary:        Ultra-lightweight desktop YouTube Music client
 License:        MIT

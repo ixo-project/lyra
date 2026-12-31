@@ -24,12 +24,12 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/ryhndastra/lyra/releases
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "Ultra-low RAM & CPU footprint (~13–16 MB playing open and ~2.5–3.5 MB in tray on Windows, 0% idle CPU).",
-    "Sharp HD Album & Playlist Covers (196 px 1:1 toggle in Settings > Appearance; 0 MB in tray).",
-    "Optional Romaji / Pinyin / Romanization for Japanese, Chinese, Korean & other non-Latin lyrics.",
-    "Playlist Rename (right-click Sidebar/Library or collection header) + dynamic Suggested songs with + Add.",
-    "Improved Playlist Transfer with button spinner, auto-refreshing Sidebar/Library, and instant redirect.",
-    "IXO Kuro (Black Cat) mascot & icon pack, floating non-shifting toast notices, and silent Auto-Update.",
+    "Smooth Scrolling on Home & Lyrics (60 FPS scanline-fast backdrop, 0 KB extra RAM) with Settings toggle + low-end device auto-detection.",
+    "Exact active-line centering in Lyrics & Follow active line button (no more overshoot across wrapped or romanized lines).",
+    "Fixed Chinese (Hanzi/Pinyin) & mixed-script Romanization reliability, line deduplication, batch bisection, and empty-cache retry.",
+    "Lazy On-Demand (LOD) Lyrics & Romanization — zero background requests or toasts until Lyrics is opened, plus HD 256 px Lyrics cover art.",
+    "Fixed Discord/Vesktop RPC late-launch auto-reconnect (no toggle needed) and upgraded RPC badge to the enlarged full-bleed IXO Kuro icon.",
+    "Lower tray RAM footprint: clears Sidebar playlist covers, drops late in-flight HD thumbs, and cancels lyrics while hidden.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

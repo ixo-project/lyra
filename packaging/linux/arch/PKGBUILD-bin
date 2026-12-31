@@ -1,6 +1,6 @@
 # Maintainer: ixo-project <https://github.com/ryhndastra/lyra>
 pkgname=lyra-bin
-pkgver=0.1.0
+pkgver=0.1.1
 _tag="v${pkgver}"
 pkgrel=1
 pkgdesc="Ultra-lightweight desktop YouTube Music client built with Rust and Slint (prebuilt binary)"

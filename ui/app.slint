@@ -150,8 +150,10 @@ export component AppWindow inherits Window {
     in property <bool> lyrics-romanize-loading: false;
     in property <bool> lyrics-has-non-latin: false;
     in-out property <bool> hq-thumbnails: true;
+    in-out property <bool> smooth-scrolling: true;
+    in property <string> device-profile-note: "";
     in-out property <bool> close-to-tray: true;
-    in property <string> app-version: "0.1.0";
+    in property <string> app-version: "0.1.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-channel: "stable";
     in property <bool> update-checking: false;
@@ -162,7 +164,7 @@ export component AppWindow inherits Window {
     in property <bool> update-installing: false;
     in property <float> update-download-progress: 0.0;
     in-out property <bool> whats-new-open: false;
-    in property <string> whats-new-version: "0.1.0";
+    in property <string> whats-new-version: "0.1.1";
     in property <bool> whats-new-for-update: false;
     in property <[string]> whats-new-notes: [];
     in-out property <bool> discord-rpc-enabled: true;
@@ -342,6 +344,7 @@ export component AppWindow inherits Window {
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
     callback toggle-hq-thumbnails();
+    callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
@@ -696,6 +699,7 @@ export component AppWindow inherits Window {
                         lyrics-romanize: root.lyrics-romanize;
                         lyrics-romanize-loading: root.lyrics-romanize-loading;
                         lyrics-has-non-latin: root.lyrics-has-non-latin;
+                        smooth-scrolling: root.smooth-scrolling;
                         right-drawer: root.right-drawer;
                         select-lyric-line(id) => {
                             root-fs.focus();
@@ -771,6 +775,11 @@ export component AppWindow inherits Window {
                                 padding-bottom: 44px;
                                 spacing: 22px;
                                 alignment: start;
+
+                                animate y {
+                                    duration: root.smooth-scrolling ? 145ms : 0ms;
+                                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                                }
 
                             if root.update-available && !root.update-banner-dismissed && !root.whats-new-open : Rectangle {
                                 border-radius: Theme.radius-md;
@@ -1187,6 +1196,11 @@ export component AppWindow inherits Window {
                             border-radius: 2px;
                             background: Theme.accent;
                             opacity: 0.45;
+
+                            animate y {
+                                duration: root.smooth-scrolling ? 145ms : 0ms;
+                                easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                            }
                         }
                     }
                 }
@@ -1206,7 +1220,13 @@ export component AppWindow inherits Window {
                 lyrics-romanize: root.lyrics-romanize;
                 lyrics-romanize-loading: root.lyrics-romanize-loading;
                 lyrics-has-non-latin: root.lyrics-has-non-latin;
+                smooth-scrolling: root.smooth-scrolling;
                 close-drawer => { root.toggle-drawer(""); }
+                switch-drawer(tab) => {
+                    if (root.right-drawer != tab) {
+                        root.toggle-drawer(tab);
+                    }
+                }
                 open-lyrics-stage => {
                     root.right-drawer = "";
                     root.navigate("lyrics");
@@ -1544,6 +1564,8 @@ export component AppWindow inherits Window {
             lyrics-show-instrumental: root.lyrics-show-instrumental;
             lyrics-romanize: root.lyrics-romanize;
             hq-thumbnails: root.hq-thumbnails;
+            smooth-scrolling: root.smooth-scrolling;
+            device-profile-note: root.device-profile-note;
             close-to-tray: root.close-to-tray;
             app-version: root.app-version;
             auto-check-updates: root.auto-check-updates;
@@ -1586,6 +1608,7 @@ export component AppWindow inherits Window {
             toggle-dynamic-color => { root.toggle-dynamic-color(); }
             toggle-cat-icons => { root.toggle-cat-icons(); }
             toggle-hq-thumbnails => { root.toggle-hq-thumbnails(); }
+            toggle-smooth-scrolling => { root.toggle-smooth-scrolling(); }
             toggle-autoplay => { root.toggle-autoplay(); }
             toggle-prefer-hls => { root.toggle-prefer-hls(); }
             toggle-lyrics-autoscroll => { root.toggle-lyrics-autoscroll(); }

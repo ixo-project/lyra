@@ -85,8 +85,10 @@ export component SettingsModal inherits Rectangle {
     in property <bool> lyrics-show-instrumental: true;
     in property <bool> lyrics-romanize: false;
     in property <bool> hq-thumbnails: true;
+    in property <bool> smooth-scrolling: true;
+    in property <string> device-profile-note: "";
     in property <bool> close-to-tray: true;
-    in property <string> app-version: "0.1.0";
+    in property <string> app-version: "0.1.1";
     in property <bool> auto-check-updates: true;
     in property <string> update-channel: "stable";
     in property <bool> update-checking: false;
@@ -129,6 +131,7 @@ export component SettingsModal inherits Rectangle {
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
     callback toggle-hq-thumbnails();
+    callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
     callback toggle-lyrics-autoscroll();
@@ -836,9 +839,20 @@ export component SettingsModal inherits Rectangle {
 
                                     SettingSwitchRow {
                                         title: "Sharp Album & Playlist Covers (HD)";
-                                        description: "Decode square album and playlist cards at crisp 196px (1:1 sharp) instead of 96px (~1.5-2.5 MB extra RAM while open; 0 MB in tray).";
+                                        description: "Decode album/playlist cards at 196px and Lyrics cover art at full 256px HD instead of compact sizes (~1.5-2.5 MB extra RAM while open; 0 MB in tray).";
                                         checked: root.hq-thumbnails;
                                         toggled => { root.toggle-hq-thumbnails(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Smooth Scrolling";
+                                        description: root.device-profile-note != ""
+                                            ? "Smooth wheel & Lyrics scroll easing (0 KB extra RAM, 0% idle CPU). " + root.device-profile-note
+                                            : "Smooth wheel & Lyrics scroll easing (0 KB extra RAM, 0% idle CPU; defaults off on low-end devices).";
+                                        checked: root.smooth-scrolling;
+                                        toggled => { root.toggle-smooth-scrolling(); }
                                     }
 
                                     ModalDivider {}

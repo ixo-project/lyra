@@ -1,8 +1,105 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use directories::ProjectDirs;
+
+/// Low-end device threshold: <= 4 logical CPU threads or <= 4 GB total RAM.
+const LOW_END_MAX_THREADS: usize = 4;
+const LOW_END_MAX_RAM_MB: u64 = 4096;
+
+#[cfg(target_os = "linux")]
+fn total_system_ram_mb() -> Option<u64> {
+    let raw = fs::read_to_string("/proc/meminfo").ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn total_system_ram_mb() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut mem = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    // SAFETY: `mem` has `dw_length` initialized to `size_of::<MemoryStatusEx>()` as required by
+    // Win32 `GlobalMemoryStatusEx`.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
+    (ok != 0 && mem.ull_total_phys > 0).then_some(mem.ull_total_phys / (1024 * 1024))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn total_system_ram_mb() -> Option<u64> {
+    None
+}
+
+fn detected_hardware() -> (usize, Option<u64>) {
+    static HW: OnceLock<(usize, Option<u64>)> = OnceLock::new();
+    *HW.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let ram_mb = total_system_ram_mb();
+        (threads, ram_mb)
+    })
+}
+
+pub fn is_low_end_hardware(cpu_threads: usize, ram_mb: Option<u64>) -> bool {
+    cpu_threads <= LOW_END_MAX_THREADS || ram_mb.is_some_and(|mb| mb <= LOW_END_MAX_RAM_MB)
+}
+
+/// Returns `true` when running on a modest/low-end device (<= 4 CPU threads or <= 4 GB RAM),
+/// used once to pick lighter default visual settings (instant scroll & compact covers).
+pub fn is_low_end_device() -> bool {
+    let (threads, ram_mb) = detected_hardware();
+    is_low_end_hardware(threads, ram_mb)
+}
+
+/// Short human-readable summary of auto-detected hardware tier for Settings > Appearance.
+pub fn device_profile_summary() -> String {
+    let (threads, ram_mb) = detected_hardware();
+    let low_end = is_low_end_hardware(threads, ram_mb);
+    let tier = if low_end {
+        "Low-end mode (smooth scroll & HD covers default OFF)"
+    } else {
+        "Standard mode (smooth scroll & HD covers default ON)"
+    };
+    match ram_mb {
+        Some(mb) if mb >= 1024 => {
+            let gb = ((mb as f64) / 1024.0).round() as u64;
+            format!("Auto-detected: {threads} threads, {gb} GB RAM — {tier}")
+        }
+        Some(mb) => format!("Auto-detected: {threads} threads, {mb} MB RAM — {tier}"),
+        None => format!("Auto-detected: {threads} threads — {tier}"),
+    }
+}
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_DISCORD_CLIENT_ID: &str = "463151177836658699";
@@ -10,7 +107,19 @@ pub const DEFAULT_DISCORD_APP_NAME_MODE: &str = "lyra";
 pub const DEFAULT_DISCORD_CUSTOM_APP_NAME: &str = "Lyra";
 pub const DEFAULT_DISCORD_STATUS_TEXT: &str = "title_artist";
 pub const DEFAULT_DISCORD_LOGO_URL: &str =
-    "https://raw.githubusercontent.com/ryhndastra/lyra/main/ui/assets/cat_mascot.png";
+    "https://raw.githubusercontent.com/ryhndastra/lyra/main/ui/assets/cat_mascot.png?v=kuro2";
+
+/// Recognizes previous built-in default Discord logo URLs (pre-Kuro ginger mascot / legacy repo)
+/// so existing `config.toml` files automatically upgrade to the fresh IXO Kuro icon and bypass
+/// Discord's external-asset CDN cache, while preserving custom user URLs untouched.
+fn is_legacy_default_discord_logo_url(url: &str) -> bool {
+    let base = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    matches!(
+        base,
+        "https://raw.githubusercontent.com/ixo-project/lyra/main/ui/assets/cat_mascot.png"
+            | "https://raw.githubusercontent.com/ryhndastra/lyra/main/ui/assets/cat_mascot.png"
+    )
+}
 pub const DEFAULT_NAV_LAYOUT: &str = "sidebar";
 
 pub fn normalize_nav_layout(raw: &str) -> String {
@@ -29,6 +138,7 @@ pub struct AppConfig {
     pub dynamic_color: bool,
     pub cat_icons: bool,
     pub hq_thumbnails: bool,
+    pub smooth_scrolling: bool,
     pub yt_dlp_path: String,
     pub cookies_from_browser: String,
     pub cookies_file: String,
@@ -62,6 +172,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let low_end = is_low_end_device();
         Self {
             dark_mode: true,
             glass_mode: true,
@@ -69,7 +180,8 @@ impl Default for AppConfig {
             nav_layout: DEFAULT_NAV_LAYOUT.to_string(),
             dynamic_color: true,
             cat_icons: true,
-            hq_thumbnails: true,
+            hq_thumbnails: !low_end,
+            smooth_scrolling: !low_end,
             yt_dlp_path: "yt-dlp".to_string(),
             cookies_from_browser: String::new(),
             cookies_file: String::new(),
@@ -222,6 +334,7 @@ nav_layout = \"{}\"\n\
 dynamic_color = {}\n\
 cat_icons = {}\n\
 hq_thumbnails = {}\n\
+smooth_scrolling = {}\n\
 yt_dlp_path = \"{}\"\n\
 cookies_from_browser = \"{}\"\n\
 cookies_file = \"{}\"\n\
@@ -258,6 +371,7 @@ last_seen_version = \"{}\"\n",
             self.dynamic_color,
             self.cat_icons,
             self.hq_thumbnails,
+            self.smooth_scrolling,
             escaped_path,
             escaped_browser,
             escaped_cookies_file,
@@ -338,6 +452,11 @@ last_seen_version = \"{}\"\n",
                         cfg.hq_thumbnails = b;
                     }
                 }
+                "smooth_scrolling" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.smooth_scrolling = b;
+                    }
+                }
                 "yt_dlp_path" => {
                     let unquoted = unescape_toml_str(val);
                     if !unquoted.trim().is_empty() {
@@ -411,7 +530,11 @@ last_seen_version = \"{}\"\n",
                 "discord_logo_url" => {
                     let unquoted = unescape_toml_str(val).trim().to_string();
                     if !unquoted.is_empty() {
-                        cfg.discord_logo_url = unquoted;
+                        if is_legacy_default_discord_logo_url(&unquoted) {
+                            cfg.discord_logo_url = DEFAULT_DISCORD_LOGO_URL.to_string();
+                        } else {
+                            cfg.discord_logo_url = unquoted;
+                        }
                     }
                 }
                 "discord_show_button" => {
@@ -490,6 +613,7 @@ mod tests {
             dynamic_color: false,
             cat_icons: false,
             hq_thumbnails: false,
+            smooth_scrolling: false,
             yt_dlp_path: "/usr/local/bin/yt-dlp".to_string(),
             cookies_from_browser: "firefox".to_string(),
             cookies_file: "/home/user/.config/lyra/cookies.txt".to_string(),
@@ -528,6 +652,7 @@ mod tests {
         assert!(!decoded.dynamic_color);
         assert!(!decoded.cat_icons);
         assert!(!decoded.hq_thumbnails);
+        assert!(!decoded.smooth_scrolling);
         assert_eq!(decoded.sidebar_collapsed, original.sidebar_collapsed);
         assert_eq!(decoded.yt_dlp_path, original.yt_dlp_path);
         assert_eq!(decoded.cookies_from_browser, original.cookies_from_browser);
@@ -568,6 +693,12 @@ mod tests {
         assert_eq!(decoded.nav_layout, "sidebar");
         assert!(decoded.dynamic_color);
         assert!(decoded.cat_icons);
+        assert_eq!(decoded.hq_thumbnails, !super::is_low_end_device());
+        assert_eq!(decoded.smooth_scrolling, !super::is_low_end_device());
+        assert!(super::is_low_end_hardware(2, Some(8192)));
+        assert!(super::is_low_end_hardware(4, Some(16384)));
+        assert!(super::is_low_end_hardware(8, Some(4096)));
+        assert!(!super::is_low_end_hardware(8, Some(16384)));
         assert!(decoded.autoplay_enabled);
         assert!(decoded.lyrics_autoscroll);
         assert!(decoded.lyrics_show_instrumental);
@@ -583,5 +714,26 @@ mod tests {
         assert_eq!(decoded.discord_status_text, "title_artist");
         assert_eq!(decoded.discord_client_id, DEFAULT_DISCORD_CLIENT_ID);
         assert!((decoded.volume - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn migrates_legacy_default_discord_logo_urls_to_kuro_while_preserving_custom_urls() {
+        let legacy_repo = AppConfig::from_toml_str(
+            r#"discord_logo_url = "https://raw.githubusercontent.com/ixo-project/lyra/main/ui/assets/cat_mascot.png""#,
+        );
+        assert_eq!(legacy_repo.discord_logo_url, DEFAULT_DISCORD_LOGO_URL);
+
+        let legacy_unversioned = AppConfig::from_toml_str(
+            r#"discord_logo_url = "https://raw.githubusercontent.com/ryhndastra/lyra/main/ui/assets/cat_mascot.png""#,
+        );
+        assert_eq!(legacy_unversioned.discord_logo_url, DEFAULT_DISCORD_LOGO_URL);
+
+        let custom = AppConfig::from_toml_str(
+            r#"discord_logo_url = "https://cdn.example.com/my-custom-badge.png""#,
+        );
+        assert_eq!(
+            custom.discord_logo_url,
+            "https://cdn.example.com/my-custom-badge.png"
+        );
     }
 }

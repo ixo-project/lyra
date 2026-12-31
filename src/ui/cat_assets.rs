@@ -30,7 +30,7 @@ fn decode_cat_png(bytes: &[u8], target_px: u32) -> Option<slint::Image> {
 /// renderer blits them 1:1 with zero nearest-neighbor distortion.
 pub fn load_cat_assets(app: &AppWindow, scale_factor: f32) {
     let scale = scale_factor.max(1.0);
-    let mascot_px = (32.0 * scale).round().clamp(32.0, 96.0) as u32;
+    let mascot_px = (64.0 * scale).round().clamp(64.0, 128.0) as u32;
     let companion_px = (40.0 * scale).round().clamp(40.0, 120.0) as u32;
     let banner_px = (68.0 * scale).round().clamp(68.0, 144.0) as u32;
 

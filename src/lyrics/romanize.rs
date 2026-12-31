@@ -13,7 +13,8 @@ use super::LyricsState;
 
 const TRANSLITERATE_URL: &str = "https://translate.googleapis.com/translate_a/single";
 const BATCH_MAX_LINES: usize = 16;
-const BATCH_MAX_CHARS: usize = 1200;
+/// Keep UTF-8 query payloads compact so URL-encoded CJK GET URLs stay well under 2 KB proxy limits.
+const BATCH_MAX_CHARS: usize = 560;
 /// Pilcrow delimiter survives Google `dt=rm` intact across Japanese, Chinese, Korean, and other
 /// scripts (whereas raw `\n` is collapsed into spaces, causing line misalignment).
 const BATCH_DELIMITER: &str = " ¶ ";
@@ -359,78 +360,165 @@ pub fn parse_google_rm_response(json: &Value) -> Option<String> {
     }
 }
 
-fn detect_batch_source_lang(batch: &[&str]) -> &'static str {
-    let mut has_kana = false;
-    let mut has_hangul = false;
-    let mut has_cjk = false;
-    for line in batch {
+fn is_kana_letter(ch: char) -> bool {
+    // Exclude Katakana middle dot (U+30FB `・`) and prolonged sound mark (U+30FC `ー`) which
+    // frequently appear inside Chinese titles/lyrics and would otherwise misclassify Chinese as `ja`.
+    matches!(
+        ch as u32,
+        0x3041..=0x3096 // Hiragana letters
+            | 0x30A1..=0x30FA // Katakana letters
+            | 0xFF66..=0xFF9D // Halfwidth Katakana letters
+    )
+}
+
+fn detect_song_source_lang(lines: &[&str]) -> &'static str {
+    let mut kana_count = 0usize;
+    let mut hangul_count = 0usize;
+    let mut cjk_count = 0usize;
+    for line in lines {
         for ch in line.chars() {
             let code = ch as u32;
-            if (0x3040..=0x30FF).contains(&code) || (0xFF66..=0xFF9F).contains(&code) {
-                has_kana = true;
+            if is_kana_letter(ch) {
+                kana_count += 1;
             } else if (0xAC00..=0xD7AF).contains(&code) || (0x1100..=0x11FF).contains(&code) {
-                has_hangul = true;
+                hangul_count += 1;
             } else if (0x3400..=0x9FFF).contains(&code) {
-                has_cjk = true;
+                cjk_count += 1;
             }
         }
     }
-    if has_kana {
+    // Require real Japanese kana presence (not a single stray katakana char inside a Chinese song,
+    // which causes Google `sl=ja` to return `null` for the whole Chinese batch).
+    if kana_count >= 2 && kana_count * 10 >= cjk_count {
         "ja"
-    } else if has_hangul {
+    } else if hangul_count >= 2 && hangul_count >= cjk_count {
         "ko"
-    } else if has_cjk {
+    } else if cjk_count > 0 {
         "zh-CN"
     } else {
         "auto"
     }
 }
 
-async fn fetch_batch_romanization(http: &reqwest::Client, batch: &[&str]) -> Option<Vec<String>> {
-    let joined = batch
-        .iter()
-        .map(|s| s.replace(BATCH_DELIMITER_CHAR, " "))
-        .collect::<Vec<_>>()
-        .join(BATCH_DELIMITER);
-    let sl = detect_batch_source_lang(batch);
-    let resp = http
+enum BatchOutcome {
+    Ok(Vec<String>),
+    /// HTTP 200 arrived, but the response was null or delimiter count mismatched; safe to bisect.
+    Mismatch,
+    /// Transport error, timeout, or non-2xx HTTP status (e.g. offline / 429); stop retrying.
+    NetworkError,
+}
+
+async fn request_rm_with_lang(
+    http: &reqwest::Client,
+    joined: &str,
+    sl: &str,
+    expected_len: usize,
+) -> BatchOutcome {
+    let Ok(resp) = http
         .get(TRANSLITERATE_URL)
         .query(&[
             ("client", "gtx"),
             ("sl", sl),
             ("tl", "en"),
             ("dt", "rm"),
-            ("q", joined.as_str()),
+            ("q", joined),
         ])
         .header(
             reqwest::header::USER_AGENT,
-            "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0",
         )
         .timeout(std::time::Duration::from_secs(7))
         .send()
         .await
-        .ok()?;
+    else {
+        return BatchOutcome::NetworkError;
+    };
     if !resp.status().is_success() {
-        return None;
+        return BatchOutcome::NetworkError;
     }
-    let json = resp.json::<Value>().await.ok()?;
-    let raw_rm = parse_google_rm_response(&json)?;
+    let Ok(json) = resp.json::<Value>().await else {
+        return BatchOutcome::Mismatch;
+    };
+    let Some(raw_rm) = parse_google_rm_response(&json) else {
+        return BatchOutcome::Mismatch;
+    };
     let split: Vec<String> = raw_rm
         .split(BATCH_DELIMITER_CHAR)
         .map(|s| s.trim().to_string())
         .collect();
-    if split.len() == batch.len() {
-        Some(split)
+    if split.len() == expected_len {
+        BatchOutcome::Ok(split)
     } else {
-        None
+        BatchOutcome::Mismatch
     }
+}
+
+async fn fetch_batch_romanization(
+    http: &reqwest::Client,
+    batch: &[&str],
+    sl: &str,
+) -> BatchOutcome {
+    let joined = batch
+        .iter()
+        .map(|s| {
+            s.replace(BATCH_DELIMITER_CHAR, " ")
+                .replace(['\r', '\n'], " ")
+        })
+        .collect::<Vec<_>>()
+        .join(BATCH_DELIMITER);
+
+    match request_rm_with_lang(http, &joined, sl, batch.len()).await {
+        BatchOutcome::Ok(lines) => BatchOutcome::Ok(lines),
+        BatchOutcome::NetworkError => BatchOutcome::NetworkError,
+        BatchOutcome::Mismatch if sl != "auto" => {
+            // Retry with `sl=auto` (recovers mixed-script batches where explicit `ja`/`zh-CN` returns null).
+            request_rm_with_lang(http, &joined, "auto", batch.len()).await
+        }
+        BatchOutcome::Mismatch => BatchOutcome::Mismatch,
+    }
+}
+
+/// Resolves a batch of unique lines, bisecting on parse/delimiter mismatch so a single unusual
+/// line can never discard the remaining lines in the batch.
+async fn resolve_unique_batch(
+    http: &reqwest::Client,
+    batch: &[&str],
+    sl: &str,
+) -> Result<Vec<Option<String>>, ()> {
+    let mut results: Vec<Option<String>> = vec![None; batch.len()];
+    let mut stack: Vec<(usize, usize)> = vec![(0, batch.len())];
+
+    while let Some((start, end)) = stack.pop() {
+        let slice = &batch[start..end];
+        match fetch_batch_romanization(http, slice, sl).await {
+            BatchOutcome::Ok(rm_lines) => {
+                for (offset, rm) in rm_lines.into_iter().enumerate() {
+                    if !rm.is_empty() && rm != slice[offset] {
+                        results[start + offset] = Some(rm);
+                    }
+                }
+            }
+            BatchOutcome::Mismatch if slice.len() > 1 => {
+                let mid = start + slice.len() / 2;
+                stack.push((mid, end));
+                stack.push((start, mid));
+            }
+            BatchOutcome::Mismatch => {}
+            BatchOutcome::NetworkError => return Err(()),
+        }
+    }
+
+    Ok(results)
 }
 
 /// Romanizes every non-Latin lyric line in `lines`, returning a `Vec<String>` aligned 1:1 with
 /// `lines` (empty string for Latin/instrumental lines so UI only shows sub-lines where helpful).
 pub async fn romanize_lines(http: &reqwest::Client, lines: &[String]) -> Vec<String> {
     let mut out = vec![String::new(); lines.len()];
-    let mut remote_indices = Vec::new();
+    let mut unique_texts: Vec<&str> = Vec::new();
+    let mut unique_positions: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut remote_groups: Vec<Vec<usize>> = Vec::new();
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -438,49 +526,68 @@ pub async fn romanize_lines(http: &reqwest::Client, lines: &[String]) -> Vec<Str
             continue;
         }
         if trimmed.chars().any(needs_contextual_reading) {
-            remote_indices.push(idx);
+            if let Some(&u_idx) = unique_positions.get(trimmed) {
+                remote_groups[u_idx].push(idx);
+            } else {
+                let u_idx = unique_texts.len();
+                unique_positions.insert(trimmed, u_idx);
+                unique_texts.push(trimmed);
+                remote_groups.push(vec![idx]);
+            }
         } else if let Some(local) = romanize_local_line(trimmed) {
             out[idx] = local;
         }
     }
 
-    if remote_indices.is_empty() {
+    if unique_texts.is_empty() {
         return out;
     }
 
-    // Group contextual CJK/other lines into compact batches to minimize round-trips.
+    let song_sl = detect_song_source_lang(&unique_texts);
+    let mut network_failed = false;
+
+    // Group deduplicated contextual lines into compact batches to minimize round-trips.
     let mut pos = 0;
-    while pos < remote_indices.len() {
-        let mut batch_idxs = Vec::new();
-        let mut batch_texts = Vec::new();
+    while pos < unique_texts.len() {
+        let batch_start = pos;
         let mut char_sum = 0usize;
 
-        while pos < remote_indices.len() && batch_idxs.len() < BATCH_MAX_LINES {
-            let idx = remote_indices[pos];
-            let text = lines[idx].trim();
-            let add_len = text.len() + 1;
-            if !batch_idxs.is_empty() && char_sum + add_len > BATCH_MAX_CHARS {
+        while pos < unique_texts.len() && (pos - batch_start) < BATCH_MAX_LINES {
+            let add_len = unique_texts[pos].len() + BATCH_DELIMITER.len();
+            if pos > batch_start && char_sum + add_len > BATCH_MAX_CHARS {
                 break;
             }
-            batch_idxs.push(idx);
-            batch_texts.push(text);
             char_sum += add_len;
             pos += 1;
         }
 
-        if let Some(rm_lines) = fetch_batch_romanization(http, &batch_texts).await {
-            for (&idx, rm) in batch_idxs.iter().zip(rm_lines) {
-                if !rm.is_empty() && rm != lines[idx].trim() {
-                    out[idx] = rm;
-                } else if let Some(local) = romanize_local_line(&lines[idx]) {
-                    out[idx] = local;
+        let batch_slice = &unique_texts[batch_start..pos];
+        if !network_failed {
+            match resolve_unique_batch(http, batch_slice, song_sl).await {
+                Ok(rm_opts) => {
+                    for (offset, rm_opt) in rm_opts.into_iter().enumerate() {
+                        let u_idx = batch_start + offset;
+                        let resolved =
+                            rm_opt.or_else(|| romanize_local_line(unique_texts[u_idx]));
+                        if let Some(rom) = resolved {
+                            for &orig_idx in &remote_groups[u_idx] {
+                                out[orig_idx] = rom.clone();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Err(()) => {
+                    network_failed = true;
                 }
             }
-        } else {
-            // Offline or mismatched line count: gracefully fall back to local kana/Hangul reading.
-            for &idx in &batch_idxs {
-                if let Some(local) = romanize_local_line(&lines[idx]) {
-                    out[idx] = local;
+        }
+
+        // Offline / rate-limited: gracefully fall back to local kana/Hangul reading.
+        for u_idx in batch_start..pos {
+            if let Some(local) = romanize_local_line(unique_texts[u_idx]) {
+                for &orig_idx in &remote_groups[u_idx] {
+                    out[orig_idx] = local.clone();
                 }
             }
         }
@@ -542,7 +649,12 @@ mod tests {
         let jp_lines: Vec<&str> = jp_raw.split(BATCH_DELIMITER_CHAR).map(str::trim).collect();
         assert_eq!(jp_lines, vec!["Heiki yo daijōbudayo", "negai ni kawatte"]);
         assert_eq!(
-            detect_batch_source_lang(&["平気よ大丈夫だよ", "願いに変わって"]),
+            detect_song_source_lang(&["平気よ大丈夫だよ", "願いに変わって"]),
+            "ja"
+        );
+        // Kanji-only chorus lines inside a Japanese song stay classified as Japanese.
+        assert_eq!(
+            detect_song_source_lang(&["平気よ大丈夫だよ", "桜", "涙"]),
             "ja"
         );
 
@@ -557,7 +669,18 @@ mod tests {
             zh_lines,
             vec!["Jiùsuàn yǔhòu méiyǒu cǎihóng", "nǐ yīrán shì zuìměi"]
         );
-        assert_eq!(detect_batch_source_lang(&["就算 雨後沒有彩虹"]), "zh-CN");
-        assert_eq!(detect_batch_source_lang(&["사랑해 너를 기억해"]), "ko");
+        assert_eq!(detect_song_source_lang(&["就算 雨後沒有彩虹"]), "zh-CN");
+        // Chinese lyrics with Katakana middle dot (`・`), prolonged mark (`ー`), or a stray kana
+        // must remain `zh-CN` so Google `sl=ja` never returns `null` for the whole batch.
+        assert_eq!(
+            detect_song_source_lang(&[
+                "四葉草・好想你",
+                "好想你ー 好想你 好想你",
+                "是 カ カ好想你",
+                "真的西北西北好想你",
+            ]),
+            "zh-CN"
+        );
+        assert_eq!(detect_song_source_lang(&["사랑해 너를 기억해"]), "ko");
     }
 }

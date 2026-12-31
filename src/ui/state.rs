@@ -493,6 +493,8 @@ pub struct ShellState {
     pub queue_page: usize,
     pub now_track: Option<Track>,
     pub lyrics_state: LyricsState,
+    /// Video ID whose lyrics were requested or loaded (lazy on-demand when Lyrics view/drawer opens).
+    pub lyrics_loaded_video_id: String,
     pub romanized_video_id: String,
     pub romanized_lines: Vec<String>,
     pub romanize_loading: bool,
@@ -639,6 +641,7 @@ impl ShellState {
             queue_page: 1,
             now_track: None,
             lyrics_state: LyricsState::Idle,
+            lyrics_loaded_video_id: String::new(),
             romanized_video_id: String::new(),
             romanized_lines: Vec::new(),
             romanize_loading: false,
@@ -702,6 +705,7 @@ impl ShellState {
         self.stream_active = false;
         self.set_buffering(false);
         self.lyrics_state = LyricsState::Idle;
+        self.lyrics_loaded_video_id.clear();
         self.romanized_video_id.clear();
         self.romanized_lines.clear();
         self.romanize_loading = false;
@@ -1122,8 +1126,10 @@ impl ShellState {
                 lines: build_placeholder_lyrics(&track.title),
                 source: "Placeholder",
             };
+            self.lyrics_loaded_video_id = track.video_id.clone();
         } else {
-            self.lyrics_state = LyricsState::Loading;
+            self.lyrics_state = LyricsState::Idle;
+            self.lyrics_loaded_video_id.clear();
         }
         self.romanized_video_id.clear();
         self.romanized_lines.clear();

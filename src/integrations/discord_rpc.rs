@@ -15,8 +15,8 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
-const CLIENT_PROBE_INTERVAL: Duration = Duration::from_secs(10);
-const CLIENT_LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
+const CLIENT_PROBE_INTERVAL: Duration = Duration::from_secs(4);
+const CLIENT_LIVENESS_INTERVAL: Duration = Duration::from_secs(5);
 const SEEK_DRIFT_SECS: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,7 +358,8 @@ impl IpcSocket {
         false
     }
 
-    fn connect() -> Option<Self> {
+    fn connect_candidates() -> Vec<Self> {
+        let mut out = Vec::new();
         for dir in Self::candidate_dirs() {
             for idx in 0..10 {
                 let candidate = dir.join(format!("discord-ipc-{idx}"));
@@ -368,18 +369,55 @@ impl IpcSocket {
                 if let Ok(stream) = std::os::unix::net::UnixStream::connect(&candidate) {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
-                    return Some(Self {
+                    out.push(Self {
                         stream,
                         path: candidate,
                     });
                 }
             }
         }
-        None
+        out
     }
 
-    fn is_endpoint_alive(&self) -> bool {
-        self.path.exists()
+    fn probe_alive(&mut self) -> bool {
+        if !self.path.exists() {
+            return false;
+        }
+        if self.stream.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut header = [0u8; 8];
+        let alive = match self.stream.read(&mut header) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => true,
+            Ok(0) | Err(_) => false,
+            Ok(mut read_n) => {
+                let _ = self.stream.set_nonblocking(false);
+                let mut ok = true;
+                while read_n < 8 {
+                    match self.stream.read(&mut header[read_n..]) {
+                        Ok(0) | Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                        Ok(k) => read_n += k,
+                    }
+                }
+                if ok {
+                    let op = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                    let len =
+                        u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+                    if op == OP_CLOSE || len > MAX_IPC_FRAME_BYTES {
+                        ok = false;
+                    } else if len > 0 {
+                        let mut sink = vec![0u8; len];
+                        ok = self.stream.read_exact(&mut sink).is_ok();
+                    }
+                }
+                return ok;
+            }
+        };
+        let _ = self.stream.set_nonblocking(false);
+        alive
     }
 
     fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
@@ -409,7 +447,8 @@ impl IpcSocket {
         false
     }
 
-    fn connect() -> Option<Self> {
+    fn connect_candidates() -> Vec<Self> {
+        let mut out = Vec::new();
         for idx in 0..10u8 {
             let path = format!(r"\\.\pipe\discord-ipc-{idx}");
             if let Ok(file) = std::fs::OpenOptions::new()
@@ -417,16 +456,16 @@ impl IpcSocket {
                 .write(true)
                 .open(&path)
             {
-                return Some(Self {
+                out.push(Self {
                     file,
                     pipe_idx: idx,
                 });
             }
         }
-        None
+        out
     }
 
-    fn is_endpoint_alive(&self) -> bool {
+    fn probe_alive(&mut self) -> bool {
         let path = format!(r"\\.\pipe\discord-ipc-{}", self.pipe_idx);
         std::fs::metadata(&path).is_ok()
     }
@@ -448,10 +487,10 @@ impl IpcSocket {
     fn any_endpoint_exists() -> bool {
         false
     }
-    fn connect() -> Option<Self> {
-        None
+    fn connect_candidates() -> Vec<Self> {
+        Vec::new()
     }
-    fn is_endpoint_alive(&self) -> bool {
+    fn probe_alive(&mut self) -> bool {
         false
     }
     fn write_all(&mut self, _data: &[u8]) -> std::io::Result<()> {
@@ -477,31 +516,45 @@ struct RpcConn {
 
 impl RpcConn {
     fn connect(client_id: &str) -> Result<Self, ConnectErr> {
-        let mut socket = IpcSocket::connect().ok_or(ConnectErr::NotRunning)?;
+        let sockets = IpcSocket::connect_candidates();
+        if sockets.is_empty() {
+            return Err(ConnectErr::NotRunning);
+        }
         let handshake = json!({
             "v": 1,
             "client_id": client_id,
         });
         let bytes = serde_json::to_vec(&handshake).map_err(|_| ConnectErr::Io)?;
-        socket
-            .write_all(&encode_ipc_frame(OP_HANDSHAKE, &bytes))
-            .map_err(|_| ConnectErr::Io)?;
+        let frame = encode_ipc_frame(OP_HANDSHAKE, &bytes);
 
-        let (op, body) = read_ipc_frame(&mut socket).map_err(|_| ConnectErr::Io)?;
-        if op == OP_CLOSE
-            || body.contains("Invalid Client ID")
-            || body.contains("\"code\":4000")
-            || body.contains("\"code\": 4000")
-        {
-            return Err(ConnectErr::InvalidClientId);
+        let mut last_err = ConnectErr::Io;
+        for mut socket in sockets {
+            if socket.write_all(&frame).is_err() {
+                last_err = ConnectErr::Io;
+                continue;
+            }
+            let Ok((op, body)) = read_ipc_frame(&mut socket) else {
+                last_err = ConnectErr::Io;
+                continue;
+            };
+            // Only treat an explicit "Invalid Client ID" rejection as permanent; Discord/Vesktop/arRPC
+            // frequently send transient `OP_CLOSE` frames while still initializing after launch.
+            if body.contains("Invalid Client ID") {
+                last_err = ConnectErr::InvalidClientId;
+                continue;
+            }
+            if op == OP_CLOSE {
+                last_err = ConnectErr::Io;
+                continue;
+            }
+            return Ok(Self {
+                socket,
+                client_id: client_id.to_string(),
+                nonce: 0,
+                legacy_schema: false,
+            });
         }
-
-        Ok(Self {
-            socket,
-            client_id: client_id.to_string(),
-            nonce: 0,
-            legacy_schema: false,
-        })
+        Err(last_err)
     }
 
     fn send_raw_activity(&mut self, activity: Option<Value>) -> std::io::Result<String> {
@@ -527,8 +580,8 @@ impl RpcConn {
         Ok(())
     }
 
-    fn is_alive(&self) -> bool {
-        self.socket.is_endpoint_alive()
+    fn is_alive(&mut self) -> bool {
+        self.socket.probe_alive()
     }
 
     fn send_snapshot(
@@ -709,7 +762,7 @@ fn publish_to_client(
         return;
     }
     if conn
-        .as_ref()
+        .as_mut()
         .is_some_and(|c| c.client_id != cfg.client_id || !c.is_alive())
     {
         *conn = None;
@@ -767,9 +820,12 @@ fn rpc_worker_loop(rx: mpsc::Receiver<RpcMsg>, mut cfg: DiscordRpcConfig) {
             match rx.recv_timeout(wait) {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(c) = conn.as_ref() {
+                    if let Some(c) = conn.as_mut() {
                         if !c.is_alive() {
                             conn = None;
+                            if let Some(snap) = active_snap.as_ref() {
+                                publish_to_client(&mut conn, &cfg, snap, &mut invalid_client_id);
+                            }
                         }
                     } else if let Some(snap) = active_snap.as_ref() {
                         publish_to_client(&mut conn, &cfg, snap, &mut invalid_client_id);
@@ -801,8 +857,9 @@ fn rpc_worker_loop(rx: mpsc::Receiver<RpcMsg>, mut cfg: DiscordRpcConfig) {
             RpcMsg::UpdateConfig(new_cfg) => {
                 let id_changed = new_cfg.client_id != cfg.client_id;
                 let turned_off = cfg.enabled && !new_cfg.enabled;
+                let turned_on = !cfg.enabled && new_cfg.enabled;
                 cfg = new_cfg;
-                if id_changed {
+                if id_changed || turned_on {
                     clear_and_disconnect(&mut conn);
                     invalid_client_id = false;
                 }

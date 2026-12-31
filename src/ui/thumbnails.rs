@@ -6,9 +6,12 @@ use image::imageops::FilterType;
 pub const LIST_THUMB_MAX_PX: u32 = 96;
 /// Standard compact shelf card decode dimension (96x96 px, ~36 KB/card).
 pub const CARD_THUMB_MAX_PX: u32 = 96;
+/// Standard Lyrics cover decode dimension when HD covers are disabled (128x128 px, ~64 KB).
+pub const COVER_THUMB_STD_PX: u32 = 128;
 /// Optional HD shelf card decode dimension (200x200 px, 1:1 sharp for square album/playlist cards;
 /// ~160 KB/card, fully evicted on view switch and tray hide).
 pub const CARD_THUMB_HQ_MAX_PX: u32 = 200;
+/// Lyrics stage HD cover decode dimension (strictly capped at 256x256 px per RAM budget, ~256 KB).
 pub const COVER_THUMB_MAX_PX: u32 = 256;
 pub const THUMB_CACHE_CAP: usize = 32;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -46,6 +49,21 @@ impl ThumbSize {
         } else {
             Self::card_for_scale(scale)
         }
+    }
+
+    /// Physical pixel size for the Lyrics stage cover respecting the Sharp HD Covers toggle.
+    pub fn lyrics_cover_hq(hq: bool) -> Self {
+        if hq {
+            Self::Cover(COVER_THUMB_MAX_PX)
+        } else {
+            Self::Cover(COVER_THUMB_STD_PX)
+        }
+    }
+
+    /// Returns `true` when this slot is a Spicy Lyrics stage cover (eligible for ambient backdrop
+    /// generation and evicted when leaving the Lyrics view).
+    pub fn is_lyrics_cover(self) -> bool {
+        matches!(self, Self::Cover(COVER_THUMB_MAX_PX | COVER_THUMB_STD_PX))
     }
 
     pub fn target_px(self) -> u32 {
@@ -432,7 +450,7 @@ fn wcag_contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 /// with zero nearest-neighbor stair-stepping.
 pub fn decode_and_downscale(encoded: &[u8], kind: ThumbSize) -> Result<DecodedThumb, String> {
     let img = image::load_from_memory(encoded).map_err(|e| e.to_string())?;
-    let backdrop_rgba = if kind == ThumbSize::Cover(COVER_THUMB_MAX_PX) {
+    let backdrop_rgba = if kind.is_lyrics_cover() {
         Some(build_blurred_backdrop(&img))
     } else {
         None
@@ -594,6 +612,12 @@ mod tests {
             ThumbSize::card_for_scale_hq(1.5, true).target_px(),
             CARD_THUMB_HQ_MAX_PX
         );
+        assert_eq!(ThumbSize::lyrics_cover_hq(true).target_px(), COVER_THUMB_MAX_PX);
+        assert_eq!(ThumbSize::lyrics_cover_hq(false).target_px(), COVER_THUMB_STD_PX);
+        assert!(ThumbSize::lyrics_cover_hq(true).is_lyrics_cover());
+        assert!(ThumbSize::lyrics_cover_hq(false).is_lyrics_cover());
+        assert!(!ThumbSize::card_for_scale_hq(1.0, true).is_lyrics_cover());
+        assert!(!ThumbSize::card_for_scale_hq(1.0, false).is_lyrics_cover());
     }
 
     #[test]
