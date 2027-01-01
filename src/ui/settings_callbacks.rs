@@ -13,7 +13,7 @@ use crate::lyrics::LyricsState;
 use crate::ui::callbacks::UiCtx;
 use crate::ui::{AppWindow, dispatch_refresh};
 
-const SETTINGS_TABS: [(&str, &str); 13] = [
+const SETTINGS_TABS: [(&str, &str); 14] = [
     ("playback", "playback autoplay radio hls stream audio auto duck volume ducking mic discord call voice meeting"),
     ("lyrics", "lyrics autoscroll synced instrumental dots romaji pinyin romanize"),
     ("themes", "themes dark light mode night paper color"),
@@ -27,7 +27,67 @@ const SETTINGS_TABS: [(&str, &str); 13] = [
     ("shortcuts", "keyboard shortcuts hotkey space seek mute queue lyrics"),
     ("about", "about version lyra rust slint info update whats new changelog channel"),
     ("pet", "desktop pet nyanko companion cat roam corner sleep vibe click through kuro ginger mochi"),
+    ("remote", "phone remote qr code scan wifi lan mobile control port token"),
 ];
+
+fn sync_remote_settings_ui(app: &AppWindow, ctx: &UiCtx, render_qr: bool) {
+    let (enabled, port, token) = {
+        let s = ctx.state.borrow();
+        (
+            s.config.remote_enabled,
+            s.config.remote_port,
+            s.config.remote_token.clone(),
+        )
+    };
+    let remote = ctx.remote.borrow();
+    let running = remote.is_running();
+    let active_port = remote.bound_port().unwrap_or(port);
+    let pairing_url = remote.pairing_url(&token).unwrap_or_default();
+    let display_url = remote.display_address().unwrap_or_default();
+    let clients = remote.connected_clients_count();
+    let status = if let Some(err) = remote.last_error() {
+        err.to_string()
+    } else if !enabled {
+        "Disabled".to_string()
+    } else if running {
+        if clients == 0 {
+            "Listening on local Wi-Fi (waiting for scan)".to_string()
+        } else if clients == 1 {
+            "Listening on local Wi-Fi (1 phone connected)".to_string()
+        } else {
+            format!("Listening on local Wi-Fi ({clients} phones connected)")
+        }
+    } else {
+        "Starting local server...".to_string()
+    };
+    drop(remote);
+
+    let (fw_hint, fw_cmd) = if enabled && running {
+        crate::integrations::remote::detect_firewall_hint(active_port)
+    } else {
+        (String::new(), String::new())
+    };
+    app.set_remote_enabled(enabled);
+    app.set_remote_running(running);
+    app.set_remote_url(SharedString::from(&display_url));
+    app.set_remote_status(SharedString::from(status));
+    app.set_remote_firewall_hint(SharedString::from(fw_hint));
+    app.set_remote_firewall_cmd(SharedString::from(fw_cmd));
+    app.set_remote_port_text(SharedString::from(active_port.to_string()));
+
+    if render_qr && enabled && running && !pairing_url.is_empty() {
+        if let Some(img) = crate::integrations::qr::render_qr_slint_image(&pairing_url, 196) {
+            app.set_remote_qr_image(img);
+            app.set_has_remote_qr(true);
+        } else {
+            app.set_has_remote_qr(false);
+            app.set_remote_qr_image(Image::default());
+        }
+    } else {
+        app.set_has_remote_qr(false);
+        app.set_remote_qr_image(Image::default());
+    }
+}
 
 pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let weak = app.as_weak();
@@ -54,17 +114,22 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let preview_wave: Rc<std::cell::Cell<i32>> = Rc::new(std::cell::Cell::new(0));
     let pet_preview_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
     let pet_preview_step: Rc<std::cell::Cell<i32>> = Rc::new(std::cell::Cell::new(0));
+    let remote_status_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
 
     let weak = app.as_weak();
     let c = ctx.clone();
     let pt_close = Rc::clone(&preview_timer);
     let pet_pt_close = Rc::clone(&pet_preview_timer);
+    let rem_t_close = Rc::clone(&remote_status_timer);
     app.on_close_settings_modal(move || {
         *pt_close.borrow_mut() = None;
         *pet_pt_close.borrow_mut() = None;
+        *rem_t_close.borrow_mut() = None;
         if let Some(app) = weak.upgrade() {
             app.set_has_island_preview_vinyl_cover(false);
             app.set_island_preview_vinyl_cover(Image::default());
+            app.set_has_remote_qr(false);
+            app.set_remote_qr_image(Image::default());
             crate::ui::cat_assets::clear_icon_pack_previews(&app);
             app.set_settings_open(false);
             c.sync(&app);
@@ -72,6 +137,191 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             slint::Timer::single_shot(Duration::from_millis(160), || {
                 crate::core::mem::trim_heap_now();
             });
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    let rem_t = Rc::clone(&remote_status_timer);
+    app.on_remote_tab_active(move |active| {
+        if !active {
+            *rem_t.borrow_mut() = None;
+            if let Some(app) = weak.upgrade() {
+                app.set_has_remote_qr(false);
+                app.set_remote_qr_image(Image::default());
+            }
+            return;
+        }
+        if let Some(app) = weak.upgrade() {
+            sync_remote_settings_ui(&app, &c, true);
+        }
+        if rem_t.borrow().is_some() {
+            return;
+        }
+        let timer = slint::Timer::default();
+        let w_tick = weak.clone();
+        let c_tick = c.clone();
+        let rt_self = Rc::downgrade(&rem_t);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(2),
+            move || {
+                let Some(app) = w_tick.upgrade() else {
+                    if let Some(slot) = rt_self.upgrade() {
+                        *slot.borrow_mut() = None;
+                    }
+                    return;
+                };
+                if !app.get_settings_open() || app.get_settings_tab() != "remote" {
+                    if let Some(slot) = rt_self.upgrade() {
+                        *slot.borrow_mut() = None;
+                    }
+                    app.set_has_remote_qr(false);
+                    app.set_remote_qr_image(Image::default());
+                    return;
+                }
+                let running = c_tick.remote.borrow().is_running();
+                let active_port = c_tick
+                    .remote
+                    .borrow()
+                    .bound_port()
+                    .unwrap_or_else(|| c_tick.state.borrow().config.remote_port);
+                let clients = c_tick.remote.borrow().connected_clients_count();
+                let err = c_tick.remote.borrow().last_error().map(ToString::to_string);
+                let enabled = c_tick.state.borrow().config.remote_enabled;
+                let status = if let Some(e) = err {
+                    e
+                } else if !enabled {
+                    "Disabled".to_string()
+                } else if running {
+                    if clients == 0 {
+                        "Listening on local Wi-Fi (waiting for scan)".to_string()
+                    } else if clients == 1 {
+                        "Listening on local Wi-Fi (1 phone connected)".to_string()
+                    } else {
+                        format!("Listening on local Wi-Fi ({clients} phones connected)")
+                    }
+                } else {
+                    "Starting local server...".to_string()
+                };
+                let (fw_hint, fw_cmd) = if enabled && running && clients == 0 {
+                    crate::integrations::remote::detect_firewall_hint(active_port)
+                } else {
+                    (String::new(), String::new())
+                };
+                app.set_remote_running(running);
+                app.set_remote_status(SharedString::from(status));
+                app.set_remote_firewall_hint(SharedString::from(fw_hint));
+                app.set_remote_firewall_cmd(SharedString::from(fw_cmd));
+            },
+        );
+        *rem_t.borrow_mut() = Some(timer);
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_remote_enabled(move || {
+        if let Some(app) = weak.upgrade() {
+            let (enabled, port, token) = {
+                let mut s = c.state.borrow_mut();
+                s.config.remote_enabled = !s.config.remote_enabled;
+                if s.config.remote_enabled && s.config.remote_token.trim().is_empty() {
+                    s.config.remote_token =
+                        crate::integrations::remote::generate_pairing_token();
+                }
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                (
+                    s.config.remote_enabled,
+                    s.config.remote_port,
+                    s.config.remote_token.clone(),
+                )
+            };
+            c.remote.borrow_mut().sync(enabled, port, &token);
+            if enabled {
+                let s = c.state.borrow();
+                crate::ui::sync_remote_snapshot(&c.remote, &s, &c.img_cache.borrow(), &app);
+            }
+            let show_qr = app.get_settings_open() && app.get_settings_tab() == "remote";
+            sync_remote_settings_ui(&app, &c, show_qr);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_copy_remote_url(move || {
+        if weak.upgrade().is_some() {
+            let token = c.state.borrow().config.remote_token.clone();
+            if let Some(url) = c.remote.borrow().pairing_url(&token) {
+                let _ = c.cmd_tx.send(AppCommand::CopyToClipboard {
+                    text: url,
+                    label: "Phone Remote URL".to_string(),
+                });
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_copy_remote_firewall_cmd(move || {
+        if let Some(app) = weak.upgrade() {
+            let cmd = app.get_remote_firewall_cmd().to_string();
+            if !cmd.trim().is_empty() {
+                let _ = c.cmd_tx.send(AppCommand::CopyToClipboard {
+                    text: cmd,
+                    label: "Firewall command".to_string(),
+                });
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_regenerate_remote_token(move || {
+        if let Some(app) = weak.upgrade() {
+            let (enabled, port, token) = {
+                let mut s = c.state.borrow_mut();
+                s.config.remote_token =
+                    crate::integrations::remote::generate_pairing_token();
+                s.status_notice =
+                    "Generated a new Phone Remote QR token. Previous phones must re-scan."
+                        .to_string();
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                (
+                    s.config.remote_enabled,
+                    s.config.remote_port,
+                    s.config.remote_token.clone(),
+                )
+            };
+            c.remote.borrow_mut().sync(enabled, port, &token);
+            let show_qr = app.get_settings_open() && app.get_settings_tab() == "remote";
+            sync_remote_settings_ui(&app, &c, show_qr);
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_save_remote_port(move |raw| {
+        if let Some(app) = weak.upgrade() {
+            let parsed = raw
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p >= 1024)
+                .unwrap_or(crate::integrations::remote::DEFAULT_REMOTE_PORT);
+            let (enabled, token) = {
+                let mut s = c.state.borrow_mut();
+                s.config.remote_port = parsed;
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                (s.config.remote_enabled, s.config.remote_token.clone())
+            };
+            c.remote.borrow_mut().sync(enabled, parsed, &token);
+            if enabled {
+                let s = c.state.borrow();
+                crate::ui::sync_remote_snapshot(&c.remote, &s, &c.img_cache.borrow(), &app);
+            }
+            let show_qr = app.get_settings_open() && app.get_settings_tab() == "remote";
+            sync_remote_settings_ui(&app, &c, show_qr);
         }
     });
 

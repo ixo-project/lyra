@@ -195,6 +195,15 @@ export component AppWindow inherits Window {
     in-out property <bool> pet-hide-in-games: true;
     in-out property <bool> pet-click-through: false;
     in-out property <int> pet-preview-step: 0;
+    in-out property <bool> remote-enabled: false;
+    in-out property <bool> remote-running: false;
+    in-out property <string> remote-url: "";
+    in-out property <string> remote-status: "";
+    in-out property <string> remote-firewall-hint: "";
+    in-out property <string> remote-firewall-cmd: "";
+    in-out property <string> remote-port-text: "39472";
+    in-out property <image> remote-qr-image;
+    in-out property <bool> has-remote-qr: false;
     in property <string> app-version: "0.1.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-channel: "stable";
@@ -426,6 +435,12 @@ export component AppWindow inherits Window {
     callback toggle-pet-hide-in-games();
     callback toggle-pet-click-through();
     callback pet-preview-active(bool);
+    callback toggle-remote-enabled();
+    callback copy-remote-url();
+    callback copy-remote-firewall-cmd();
+    callback regenerate-remote-token();
+    callback save-remote-port(string);
+    callback remote-tab-active(bool);
     callback toggle-auto-check-updates();
     callback set-update-channel(string);
     callback check-for-updates();
@@ -1641,6 +1656,15 @@ export component AppWindow inherits Window {
             pet-hide-in-games: root.pet-hide-in-games;
             pet-click-through: root.pet-click-through;
             pet-preview-step: root.pet-preview-step;
+            remote-enabled: root.remote-enabled;
+            remote-running: root.remote-running;
+            remote-url: root.remote-url;
+            remote-status: root.remote-status;
+            remote-firewall-hint: root.remote-firewall-hint;
+            remote-firewall-cmd: root.remote-firewall-cmd;
+            remote-port-text <=> root.remote-port-text;
+            remote-qr-image: root.remote-qr-image;
+            has-remote-qr: root.has-remote-qr;
             app-version: root.app-version;
             auto-check-updates: root.auto-check-updates;
             update-channel: root.update-channel;
@@ -1722,6 +1746,12 @@ export component AppWindow inherits Window {
             toggle-pet-hide-in-games => { root.toggle-pet-hide-in-games(); }
             toggle-pet-click-through => { root.toggle-pet-click-through(); }
             pet-preview-active(a) => { root.pet-preview-active(a); }
+            toggle-remote-enabled => { root.toggle-remote-enabled(); }
+            copy-remote-url => { root.copy-remote-url(); }
+            copy-remote-firewall-cmd => { root.copy-remote-firewall-cmd(); }
+            regenerate-remote-token => { root.regenerate-remote-token(); }
+            save-remote-port(p) => { root.save-remote-port(p); }
+            remote-tab-active(a) => { root.remote-tab-active(a); }
             save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
             start-google-login => { root.start-google-login(); }
             sign-out-account => { root.sign-out-account(); }

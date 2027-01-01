@@ -31,6 +31,7 @@ export component PetSettingsPane inherits VerticalLayout {
     property <string> preview-state: "vibe";
     property <string> preview-reaction: "";
     property <bool> preview-facing-right: true;
+    property <bool> preview-controls-open: false;
 
     spacing: 14px;
 
@@ -65,8 +66,7 @@ export component PetSettingsPane inherits VerticalLayout {
             padding: 14px;
             spacing: 10px;
 
-            HorizontalLayout {
-                alignment: space-between;
+            VerticalLayout {
                 spacing: 8px;
 
                 VerticalLayout {
@@ -78,15 +78,16 @@ export component PetSettingsPane inherits VerticalLayout {
                         color: Theme.text-primary;
                     }
                     Text {
-                        text: "Click Nyanko to pat, drag on desktop to pick up and drop, or preview poses below.";
+                        text: "Click Nyanko to open quick controls (pauses roaming, auto-hides after 5s), drag on desktop to lift and drop, or preview poses below.";
                         font-size: 11px;
                         color: Theme.text-muted;
+                        wrap: word-wrap;
                     }
                 }
 
-                // Mood preview pills: Vibe | Walk | Climb | Fall | Sleep
+                // Full-width responsive pose switcher so tabs never clip on compact widths
                 Rectangle {
-                    height: 30px;
+                    height: 32px;
                     border-radius: Theme.radius-sm;
                     background: Theme.bg-canvas;
                     border-width: 1px;
@@ -98,12 +99,14 @@ export component PetSettingsPane inherits VerticalLayout {
 
                         for st in [
                             { id: "vibe", label: "Vibe" },
+                            { id: "ready", label: "Ready" },
                             { id: "walk", label: "Walk" },
                             { id: "climb_right", label: "Climb" },
                             { id: "fall", label: "Fall" },
                             { id: "sleep", label: "Sleep" },
                         ] : Rectangle {
-                            width: 52px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             border-radius: 7px;
                             background: root.preview-state == st.id ? Theme.bg-active : transparent;
                             TouchArea {
@@ -111,6 +114,7 @@ export component PetSettingsPane inherits VerticalLayout {
                                 clicked => {
                                     root.preview-reaction = "";
                                     root.preview-state = st.id;
+                                    root.preview-controls-open = st.id == "ready";
                                     if st.id == "walk" {
                                         root.preview-facing-right = !root.preview-facing-right;
                                     }
@@ -169,15 +173,25 @@ export component PetSettingsPane inherits VerticalLayout {
                     anim-step: root.preview-step;
                     click-through: false;
                     show-quick-bar: true;
+                    controls-open: root.preview-controls-open;
                     accent-color: Theme.accent;
                     pet-clicked => {
-                        root.preview-reaction = root.preview-reaction == "pet" ? "" : "pet";
+                        if !root.preview-controls-open {
+                            root.preview-controls-open = true;
+                            root.preview-state = "ready";
+                            root.preview-reaction = "";
+                        } else {
+                            // 2nd click hides buttons immediately while keeping Nyanko waving!
+                            root.preview-controls-open = false;
+                            root.preview-state = "ready";
+                        }
                     }
                     feed-treat => {
                         root.preview-reaction = root.preview-reaction == "treat" ? "" : "treat";
                     }
                     toggle-play => {
                         root.preview-reaction = "";
+                        root.preview-controls-open = false;
                         root.preview-state = root.preview-state == "vibe" ? "sleep" : "vibe";
                     }
                     next-track => {
@@ -185,6 +199,7 @@ export component PetSettingsPane inherits VerticalLayout {
                         root.preview-facing-right = !root.preview-facing-right;
                     }
                     drag-started(gx, gy) => {
+                        root.preview-controls-open = false;
                         root.preview-reaction = "";
                         root.preview-state = "held";
                     }

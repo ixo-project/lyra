@@ -35,6 +35,7 @@ pub enum AppCommand {
     LoadLibrary,
     PickPlaylistCover { playlist_id: String },
     Search { query: String, filter: SearchFilter },
+    RemoteSearch { request_id: u64, query: String },
     FetchSearchSuggestions { query: String },
     CancelSearchSuggestions,
     OpenCollection { browse_id: String },
@@ -179,6 +180,11 @@ pub enum UiEvent {
         query: String,
         result: Result<SearchPage, String>,
     },
+    RemoteSearchLoaded {
+        request_id: u64,
+        query: String,
+        result: Result<Vec<Track>, String>,
+    },
     SearchSuggestionsLoaded {
         query: String,
         suggestions: SearchSuggestions,
@@ -247,6 +253,7 @@ pub enum UiEvent {
     TrayControl(crate::integrations::tray::TrayAction),
     ActivateWindow,
     ToggleIslandHotkey,
+    RemoteControl(crate::integrations::remote::RemoteAction),
     AutoDuckStatus {
         active: bool,
         source: String,
@@ -1142,6 +1149,23 @@ where
                             .await
                             .map_err(|e| e.to_string());
                         emit(UiEvent::SearchLoaded { query, result });
+                        crate::core::mem::trim_heap_now();
+                    });
+                }
+                AppCommand::RemoteSearch { request_id, query } => {
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    worker_handle.spawn(async move {
+                        let result = client
+                            .search(&query, SearchFilter::Songs)
+                            .await
+                            .map(|page| page.tracks.into_iter().take(20).collect())
+                            .map_err(|e| e.to_string());
+                        emit(UiEvent::RemoteSearchLoaded {
+                            request_id,
+                            query,
+                            result,
+                        });
                         crate::core::mem::trim_heap_now();
                     });
                 }

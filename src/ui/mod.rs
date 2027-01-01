@@ -33,6 +33,10 @@ use crate::integrations::hotkey::{
     GlobalHotkeyBridge, format_hotkey_label, format_hyprland_bind,
 };
 use crate::integrations::media_controls::{MediaAction, MediaControlsBridge};
+use crate::integrations::remote::{
+    RemoteAction, RemoteBridge, RemoteLyricLine, RemoteLyricsSnapshot, RemoteQueueEntry,
+    RemoteSnapshot, RemoteTrackItem, encode_slint_cover_to_png, generate_pairing_token,
+};
 use crate::integrations::single_instance::{InstanceCommand, SingleInstanceGuard};
 use crate::integrations::tray::{TrayAction, TrayBridge};
 use crate::lyrics::{
@@ -474,7 +478,7 @@ impl UiModels {
             inspect_master_rows: Rc::new(VecModel::default()),
             inspect_candidates: Rc::new(VecModel::default()),
             spotify_playlists: Rc::new(VecModel::default()),
-            settings_tab_vis: Rc::new(VecModel::from(vec![true; 13])),
+            settings_tab_vis: Rc::new(VecModel::from(vec![true; 14])),
             whats_new_notes: Rc::new(VecModel::default()),
         });
         app.set_mood_labels(ModelRc::from(m.mood_labels.clone()));
@@ -675,6 +679,8 @@ pub fn run(
     app.set_pet_size(SharedString::from(&initial_config.pet_size));
     app.set_pet_hide_in_games(initial_config.pet_hide_in_games);
     app.set_pet_click_through(initial_config.pet_click_through);
+    app.set_remote_enabled(initial_config.remote_enabled);
+    app.set_remote_port_text(SharedString::from(initial_config.remote_port.to_string()));
     app.set_app_version(SharedString::from(crate::core::updater::CURRENT_VERSION));
     app.set_auto_check_updates(initial_config.auto_check_updates);
     app.set_update_channel(SharedString::from(&initial_config.update_channel));
@@ -752,6 +758,33 @@ pub fn run(
             });
         }
     });
+
+    let ui_tx_remote = ui_tx.clone();
+    let weak_for_remote = app.as_weak();
+    let sched_remote = Arc::clone(&drain_scheduled);
+    let remote_bridge = Rc::new(RefCell::new(RemoteBridge::new(move |action| {
+        let _ = ui_tx_remote.send(UiEvent::RemoteControl(action));
+        if !sched_remote.swap(true, Ordering::AcqRel) {
+            let weak = weak_for_remote.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.invoke_drain_ui_events();
+                }
+            });
+        }
+    })));
+    if initial_config.remote_enabled {
+        let token = {
+            let mut s = state.borrow_mut();
+            if s.config.remote_token.trim().is_empty() {
+                s.config.remote_token = generate_pairing_token();
+            }
+            s.config.remote_token.clone()
+        };
+        remote_bridge
+            .borrow_mut()
+            .sync(true, initial_config.remote_port, &token);
+    }
 
     let ui_tx_hotkey = ui_tx.clone();
     let weak_for_hotkey = app.as_weak();
@@ -1030,6 +1063,7 @@ pub fn run(
         let island_sink = Rc::clone(&island_sink);
         let desktop_pet = Rc::clone(&desktop_pet);
         let pet_sink = Rc::clone(&pet_sink);
+        let remote_ev = Rc::clone(&remote_bridge);
         let ui_rx = Rc::clone(&ui_rx);
         let sched = Arc::clone(&drain_scheduled);
         let thumb_armed = Rc::clone(&thumb_flush_armed);
@@ -1041,6 +1075,7 @@ pub fn run(
             };
             let mut sync_kind = UiSyncKind::None;
             let mut tray_actions = Vec::new();
+            let mut remote_actions = Vec::new();
             let mut activate_window = false;
             let mut toggle_island_hotkey = false;
             let prev_track_id = state
@@ -1053,6 +1088,47 @@ pub fn run(
                 while let Ok(ev) = rx.try_recv() {
                     if let UiEvent::TrayControl(act) = ev {
                         tray_actions.push(act);
+                        continue;
+                    }
+                    if let UiEvent::RemoteControl(act) = ev {
+                        remote_actions.push(act);
+                        continue;
+                    }
+                    if let UiEvent::RemoteSearchLoaded {
+                        request_id,
+                        query,
+                        result,
+                    } = ev
+                    {
+                        let mapped = result.map(|tracks| {
+                            let s = state.borrow();
+                            tracks
+                                .into_iter()
+                                .map(|t| {
+                                    let liked = s.liked_ids.contains(&t.video_id);
+                                    let duration_label = t.duration_label();
+                                    let artist = if t.artists.is_empty() {
+                                        t.album.clone().unwrap_or_else(|| "YouTube Music".to_string())
+                                    } else {
+                                        t.artists.join(", ")
+                                    };
+                                    RemoteTrackItem {
+                                        video_id: t.video_id,
+                                        title: t.title,
+                                        artist,
+                                        album: t.album,
+                                        duration_secs: t.duration_secs,
+                                        duration_label,
+                                        thumbnail_url: t.thumbnail_url,
+                                        liked,
+                                        cover_rev: 0,
+                                    }
+                                })
+                                .collect()
+                        });
+                        remote_ev
+                            .borrow()
+                            .set_search_results(request_id, query, mapped);
                         continue;
                     }
                     if matches!(ev, UiEvent::ActivateWindow) {
@@ -1073,6 +1149,21 @@ pub fn run(
                     );
                     sync_kind = sync_kind.merge(kind);
                 }
+            }
+
+            for act in remote_actions {
+                let kind = handle_remote_action(
+                    act,
+                    &mut state.borrow_mut(),
+                    &app,
+                    &tx,
+                    &island,
+                    &island_sink,
+                    &desktop_pet,
+                    &pet_sink,
+                    &remote_ev,
+                );
+                sync_kind = sync_kind.merge(kind);
             }
 
             if toggle_island_hotkey {
@@ -1141,6 +1232,7 @@ pub fn run(
                         sync_kind = sync_kind.merge(k);
                     }
                     TrayAction::Quit => {
+                        remote_ev.borrow_mut().stop();
                         island.borrow_mut().destroy();
                         desktop_pet.borrow_mut().destroy();
                         SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
@@ -1173,6 +1265,9 @@ pub fn run(
                 }
                 sync_desktop_pet(&desktop_pet, &s, &pet_sink);
                 sync_audio_tick_interval(&mut s, &app, &tx, island.borrow().is_visible());
+                if remote_ev.borrow().is_running() {
+                    sync_remote_snapshot(&remote_ev, &s, &img_cache.borrow(), &app);
+                }
                 return;
             }
 
@@ -1267,6 +1362,10 @@ pub fn run(
                     }
                 }
             }
+
+            if remote_ev.borrow().is_running() {
+                sync_remote_snapshot(&remote_ev, &state.borrow(), &img_cache.borrow(), &app);
+            }
         });
     }
 
@@ -1282,6 +1381,7 @@ pub fn run(
         Rc::clone(&island_sink),
         Rc::clone(&desktop_pet),
         Rc::clone(&pet_sink),
+        Rc::clone(&remote_bridge),
         Rc::clone(&tray_bridge),
         cmd_tx.clone(),
     );
@@ -1295,6 +1395,9 @@ pub fn run(
         &cmd_tx,
     );
     sync_desktop_pet(&desktop_pet, &state.borrow(), &pet_sink);
+    if remote_bridge.borrow().is_running() {
+        sync_remote_snapshot(&remote_bridge, &state.borrow(), &img_cache.borrow(), &app);
+    }
 
     let _ = cmd_tx.send(AppCommand::LoadHome { mood_params: None });
 
@@ -1446,6 +1549,7 @@ pub fn run(
     }
 
     slint::run_event_loop_until_quit()?;
+    remote_bridge.borrow_mut().stop();
     desktop_pet.borrow_mut().destroy();
     island.borrow_mut().destroy();
     SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
@@ -2267,8 +2371,9 @@ fn apply_ui_event(
                 s.romanized_lines.clear();
                 s.romanize_loading = false;
                 s.last_active_lyric_idx = None;
-                let lyrics_visible = !s.window_hidden
-                    && (s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics");
+                let lyrics_visible = (!s.window_hidden
+                    && (s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics"))
+                    || s.config.remote_enabled;
                 if lyrics_visible && s.config.lyrics_romanize {
                     maybe_request_lyrics_romanization(s, cmd_tx);
                 }
@@ -2343,9 +2448,11 @@ fn apply_ui_event(
             app.set_auto_duck_source(SharedString::from(source));
             UiSyncKind::None
         }
-        UiEvent::TrayControl(_) | UiEvent::ActivateWindow | UiEvent::ToggleIslandHotkey => {
-            UiSyncKind::None
-        }
+        UiEvent::TrayControl(_)
+        | UiEvent::ActivateWindow
+        | UiEvent::ToggleIslandHotkey
+        | UiEvent::RemoteControl(_)
+        | UiEvent::RemoteSearchLoaded { .. } => UiSyncKind::None,
         UiEvent::ConfigSaved(res) => {
             match res {
                 Ok(()) => app.set_settings_saved_note(SharedString::from("Saved to config.toml")),
@@ -2434,6 +2541,388 @@ fn apply_ui_event(
                 }
             }
             UiSyncKind::Full
+        }
+    }
+}
+
+pub(super) fn sync_remote_snapshot(
+    remote: &Rc<RefCell<RemoteBridge>>,
+    s: &ShellState,
+    img_cache: &UiImageCache,
+    app: &AppWindow,
+) {
+    let bridge = remote.borrow();
+    if !bridge.is_running() {
+        return;
+    }
+
+    let total_secs = s
+        .now_track
+        .as_ref()
+        .and_then(|t| s.live_duration_secs.or(t.duration_secs))
+        .unwrap_or(0);
+    let elapsed_secs = if s.preview_enabled {
+        ((s.progress_ratio.clamp(0.0, 1.0)) * total_secs as f32).round() as u32
+    } else {
+        s.elapsed_secs
+    };
+    let elapsed_ms = if s.preview_enabled {
+        u64::from(elapsed_secs) * 1000
+    } else {
+        s.elapsed_ms
+    };
+
+    let scale = app.window().scale_factor().max(1.0);
+    let card_size = ThumbSize::card_for_scale_hq(scale, s.config.hq_thumbnails);
+    let list_size = ThumbSize::list_for_scale(scale);
+
+    let now_track = s.now_track.as_ref().map(|t| {
+        let thumb_url = t.thumbnail_url.as_deref();
+        let cover_img = img_cache
+            .lookup_cached_only(thumb_url, card_size)
+            .or_else(|| img_cache.lookup_cached_only(thumb_url, list_size))
+            .or_else(|| app.get_now_has_cover().then(|| app.get_now_cover()));
+        if let Some(img) = cover_img {
+            bridge.update_cover_if_changed(&t.video_id, encode_slint_cover_to_png(&img));
+        }
+        let artist = if t.artists.is_empty() {
+            t.album
+                .clone()
+                .unwrap_or_else(|| "YouTube Music".to_string())
+        } else {
+            t.artists.join(", ")
+        };
+        RemoteTrackItem {
+            video_id: t.video_id.clone(),
+            title: t.title.clone(),
+            artist,
+            album: t.album.clone(),
+            duration_secs: s.live_duration_secs.or(t.duration_secs),
+            duration_label: if total_secs > 0 {
+                format_secs(total_secs)
+            } else {
+                t.duration_label()
+            },
+            thumbnail_url: t.thumbnail_url.clone(),
+            liked: s.liked_ids.contains(&t.video_id),
+            cover_rev: 0,
+        }
+    });
+    if s.now_track.is_none() {
+        bridge.update_cover_if_changed("", None);
+    }
+
+    let current_idx = s.queue.current_index();
+    let queue: Vec<RemoteQueueEntry> = s
+        .queue
+        .items()
+        .iter()
+        .enumerate()
+        .take(50)
+        .map(|(idx, t)| RemoteQueueEntry {
+            index: idx,
+            video_id: t.video_id.clone(),
+            title: t.title.clone(),
+            artist: if t.artists.is_empty() {
+                t.album
+                    .clone()
+                    .unwrap_or_else(|| "YouTube Music".to_string())
+            } else {
+                t.artists.join(", ")
+            },
+            duration_label: t.duration_label(),
+            is_current: current_idx == Some(idx),
+        })
+        .collect();
+
+    let track_id = s
+        .now_track
+        .as_ref()
+        .map(|t| t.video_id.as_str())
+        .unwrap_or("");
+    let rom_slice = if s.config.lyrics_romanize && s.romanized_video_id == track_id {
+        Some(s.romanized_lines.as_slice())
+    } else {
+        None
+    };
+
+    let lyrics = match &s.lyrics_state {
+        LyricsState::Idle => RemoteLyricsSnapshot {
+            status: "idle".to_string(),
+            video_id: track_id.to_string(),
+            active_index: -1,
+            lines: Vec::new(),
+        },
+        LyricsState::Loading => RemoteLyricsSnapshot {
+            status: "loading".to_string(),
+            video_id: track_id.to_string(),
+            active_index: -1,
+            lines: Vec::new(),
+        },
+        LyricsState::Synced { lines, .. } => {
+            let lead_ms = elapsed_ms.saturating_add(LYRIC_TIMING_LEAD_MS);
+            let active_idx = active_line_index(lines, lead_ms)
+                .map(|i| i as i32)
+                .unwrap_or(-1);
+            let out_lines = lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| RemoteLyricLine {
+                    time_ms: l.timestamp_ms,
+                    text: l.text.clone(),
+                    romaji: rom_slice
+                        .and_then(|r| r.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+                .collect();
+            RemoteLyricsSnapshot {
+                status: "synced".to_string(),
+                video_id: track_id.to_string(),
+                active_index: active_idx,
+                lines: out_lines,
+            }
+        }
+        LyricsState::Plain { lines, .. } => {
+            let out_lines = lines
+                .iter()
+                .enumerate()
+                .map(|(i, text)| RemoteLyricLine {
+                    time_ms: None,
+                    text: text.clone(),
+                    romaji: rom_slice
+                        .and_then(|r| r.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+                .collect();
+            RemoteLyricsSnapshot {
+                status: "plain".to_string(),
+                video_id: track_id.to_string(),
+                active_index: -1,
+                lines: out_lines,
+            }
+        }
+        LyricsState::NotFound => RemoteLyricsSnapshot {
+            status: "empty".to_string(),
+            video_id: track_id.to_string(),
+            active_index: -1,
+            lines: Vec::new(),
+        },
+    };
+
+    bridge.update_snapshot(RemoteSnapshot {
+        is_playing: s.is_playing,
+        is_buffering: s.show_buffering_indicator(),
+        volume: s.config.volume,
+        muted: s.muted,
+        shuffle: s.queue.is_shuffle(),
+        repeat_mode: s.queue.repeat_mode().as_str().to_string(),
+        autoplay_enabled: s.config.autoplay_enabled,
+        dark_mode: s.config.dark_mode,
+        auto_duck_active: app.get_auto_duck_active(),
+        auto_duck_source: app.get_auto_duck_source().to_string(),
+        island_enabled: s.config.island_enabled,
+        pet_enabled: s.config.pet_enabled,
+        elapsed_secs,
+        duration_secs: total_secs,
+        progress_ratio: s.progress_ratio,
+        now_track,
+        queue,
+        lyrics,
+        search: Default::default(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_remote_action(
+    action: RemoteAction,
+    s: &mut ShellState,
+    app: &AppWindow,
+    cmd_tx: &UnboundedSender<AppCommand>,
+    island: &Rc<RefCell<IslandController>>,
+    island_sink: &IslandActionSink,
+    desktop_pet: &Rc<RefCell<DesktopPetController>>,
+    pet_sink: &PetActionSink,
+    remote: &Rc<RefCell<RemoteBridge>>,
+) -> UiSyncKind {
+    match action {
+        RemoteAction::TogglePlay => apply_media_action(s, cmd_tx, MediaAction::Toggle),
+        RemoteAction::Next => apply_media_action(s, cmd_tx, MediaAction::Next),
+        RemoteAction::Previous => apply_media_action(s, cmd_tx, MediaAction::Previous),
+        RemoteAction::Seek(secs) => {
+            if let Some(track) = &s.now_track {
+                let total = s.live_duration_secs.or(track.duration_secs).unwrap_or(0);
+                let clamped = if total > 0 {
+                    secs.clamp(0.0, total as f32)
+                } else {
+                    secs.max(0.0)
+                };
+                s.elapsed_secs = clamped.round() as u32;
+                s.elapsed_ms = (clamped * 1000.0).round() as u64;
+                if total > 0 {
+                    s.progress_ratio = (clamped / total as f32).clamp(0.0, 1.0);
+                }
+                s.seek_hold_until = Some(Instant::now() + Duration::from_millis(850));
+                if !s.preview_enabled {
+                    let _ = cmd_tx.send(AppCommand::AudioSeek(clamped));
+                }
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::SetVolume(vol) => {
+            let v = vol.clamp(0.0, 1.0);
+            s.config.volume = v;
+            s.muted = false;
+            app.set_volume_ratio(v);
+            app.set_muted(false);
+            let _ = cmd_tx.send(AppCommand::AudioVolume {
+                volume: v,
+                muted: false,
+            });
+            let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            UiSyncKind::None
+        }
+        RemoteAction::ToggleMute => {
+            s.muted = !s.muted;
+            app.set_muted(s.muted);
+            let _ = cmd_tx.send(AppCommand::AudioVolume {
+                volume: s.config.volume,
+                muted: s.muted,
+            });
+            UiSyncKind::None
+        }
+        RemoteAction::ToggleLike => {
+            if let Some(track) = s.now_track.clone() {
+                let now_liked = if s.liked_ids.contains(&track.video_id) {
+                    s.liked_ids.remove(&track.video_id);
+                    false
+                } else {
+                    s.liked_ids.insert(track.video_id.clone());
+                    true
+                };
+                if !s.preview_enabled {
+                    let _ = cmd_tx.send(AppCommand::SetTrackLiked {
+                        video_id: track.video_id,
+                        liked: now_liked,
+                    });
+                }
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::ToggleShuffle => {
+            s.queue.toggle_shuffle();
+            UiSyncKind::Full
+        }
+        RemoteAction::CycleRepeat => {
+            s.queue.cycle_repeat();
+            UiSyncKind::Full
+        }
+        RemoteAction::ToggleAutoplay => {
+            s.config.autoplay_enabled = !s.config.autoplay_enabled;
+            app.set_autoplay_enabled(s.config.autoplay_enabled);
+            let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            UiSyncKind::None
+        }
+        RemoteAction::JumpQueue(idx) => {
+            let items = s.queue.items().to_vec();
+            if idx < items.len()
+                && let Some(track) = s.play_track_list(items, idx)
+            {
+                if !s.preview_enabled {
+                    let _ = cmd_tx.send(AppCommand::PlayTrack { track });
+                    if let Some(next_id) = s.next_queue_video_id() {
+                        let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
+                    }
+                    if let Some(seed) = s.take_autoplay_seed_if_needed() {
+                        let _ = cmd_tx.send(AppCommand::LoadAutoplayRadio {
+                            seed_video_id: seed,
+                        });
+                    }
+                }
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::RemoveQueue(idx) => {
+            if let Some(vid) = s.queue.items().get(idx).map(|t| t.video_id.clone())
+                && s.queue.remove_by_id(&vid)
+            {
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::ClearUpNext => {
+            s.queue.clear_upcoming();
+            UiSyncKind::Full
+        }
+        RemoteAction::RequestLyrics => {
+            if let Some(track) = s.now_track.clone()
+                && !s.preview_enabled
+                && s.lyrics_loaded_video_id != track.video_id
+            {
+                s.lyrics_loaded_video_id = track.video_id.clone();
+                s.lyrics_state = LyricsState::Loading;
+                let _ = cmd_tx.send(AppCommand::LoadLyrics { track });
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::Search { request_id, query } => {
+            remote
+                .borrow()
+                .set_search_loading(request_id, query.clone());
+            let _ = cmd_tx.send(AppCommand::RemoteSearch { request_id, query });
+            UiSyncKind::None
+        }
+        RemoteAction::PlayTrack(track) => {
+            s.select_track(track.clone());
+            if !s.preview_enabled {
+                let _ = cmd_tx.send(AppCommand::PlayTrack { track });
+                if let Some(next_id) = s.next_queue_video_id() {
+                    let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
+                }
+                if let Some(seed) = s.take_autoplay_seed_if_needed() {
+                    let _ = cmd_tx.send(AppCommand::LoadAutoplayRadio {
+                        seed_video_id: seed,
+                    });
+                }
+            }
+            UiSyncKind::Full
+        }
+        RemoteAction::QueueTrack(track) => {
+            s.queue.add_to_end(track);
+            UiSyncKind::Full
+        }
+        RemoteAction::ToggleIsland => {
+            if !s.config.island_enabled {
+                s.config.island_enabled = true;
+                app.set_island_enabled(true);
+                let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            toggle_manual_summon(island, s, cmd_tx, island_sink);
+            sync_audio_tick_interval(s, app, cmd_tx, island.borrow().is_visible());
+            UiSyncKind::None
+        }
+        RemoteAction::TogglePet => {
+            s.config.pet_enabled = !s.config.pet_enabled;
+            app.set_pet_enabled(s.config.pet_enabled);
+            let _ = cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            sync_desktop_pet(desktop_pet, s, pet_sink);
+            UiSyncKind::None
+        }
+        RemoteAction::PatPet => {
+            if s.config.pet_enabled {
+                crate::ui::pet::trigger_pet_reaction(desktop_pet, "pet", 1450);
+            }
+            UiSyncKind::None
+        }
+        RemoteAction::TreatPet => {
+            if s.config.pet_enabled {
+                crate::ui::pet::trigger_pet_reaction(desktop_pet, "treat", 1800);
+            }
+            UiSyncKind::None
         }
     }
 }

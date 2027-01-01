@@ -286,6 +286,9 @@ pub struct AppConfig {
     pub pet_size: String,
     pub pet_hide_in_games: bool,
     pub pet_click_through: bool,
+    pub remote_enabled: bool,
+    pub remote_port: u16,
+    pub remote_token: String,
     pub discord_rpc_enabled: bool,
     pub discord_show_paused: bool,
     pub discord_hide_details: bool,
@@ -355,6 +358,9 @@ impl Default for AppConfig {
             pet_size: DEFAULT_PET_SIZE.to_string(),
             pet_hide_in_games: true,
             pet_click_through: false,
+            remote_enabled: false,
+            remote_port: crate::integrations::remote::DEFAULT_REMOTE_PORT,
+            remote_token: String::new(),
             discord_rpc_enabled: true,
             discord_show_paused: false,
             discord_hide_details: false,
@@ -506,6 +512,8 @@ impl AppConfig {
         let escaped_pet_mode = escape_toml_str(&normalize_pet_mode(&self.pet_mode));
         let escaped_pet_corner = escape_toml_str(&normalize_pet_corner(&self.pet_corner));
         let escaped_pet_size = escape_toml_str(&normalize_pet_size(&self.pet_size));
+        let remote_port = crate::integrations::remote::normalize_remote_port(self.remote_port);
+        let escaped_remote_token = escape_toml_str(self.remote_token.trim());
         let island_coords = match (self.island_x, self.island_y) {
             (Some(x), Some(y)) => format!("island_x = {x}\nisland_y = {y}\n"),
             _ => String::new(),
@@ -557,6 +565,9 @@ pet_corner = \"{}\"\n\
 pet_size = \"{}\"\n\
 pet_hide_in_games = {}\n\
 pet_click_through = {}\n\
+remote_enabled = {}\n\
+remote_port = {}\n\
+remote_token = \"{}\"\n\
 discord_rpc_enabled = {}\n\
 discord_show_paused = {}\n\
 discord_hide_details = {}\n\
@@ -619,6 +630,9 @@ last_seen_version = \"{}\"\n",
             escaped_pet_size,
             self.pet_hide_in_games,
             self.pet_click_through,
+            self.remote_enabled,
+            remote_port,
+            escaped_remote_token,
             self.discord_rpc_enabled,
             self.discord_show_paused,
             self.discord_hide_details,
@@ -851,6 +865,19 @@ last_seen_version = \"{}\"\n",
                         cfg.pet_click_through = b;
                     }
                 }
+                "remote_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.remote_enabled = b;
+                    }
+                }
+                "remote_port" => {
+                    if let Ok(p) = val.parse::<u16>() {
+                        cfg.remote_port = crate::integrations::remote::normalize_remote_port(p);
+                    }
+                }
+                "remote_token" => {
+                    cfg.remote_token = unescape_toml_str(val).trim().to_string();
+                }
                 "discord_rpc_enabled" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.discord_rpc_enabled = b;
@@ -995,6 +1022,9 @@ mod tests {
             pet_size: "large".to_string(),
             pet_hide_in_games: false,
             pet_click_through: true,
+            remote_enabled: true,
+            remote_port: 40123,
+            remote_token: "a1b2c3d4e5".to_string(),
             discord_rpc_enabled: false,
             discord_show_paused: false,
             discord_hide_details: true,
@@ -1064,6 +1094,9 @@ mod tests {
         assert_eq!(decoded.pet_size, "large");
         assert!(!decoded.pet_hide_in_games);
         assert!(decoded.pet_click_through);
+        assert!(decoded.remote_enabled);
+        assert_eq!(decoded.remote_port, 40123);
+        assert_eq!(decoded.remote_token, "a1b2c3d4e5");
         assert_eq!(decoded.discord_rpc_enabled, original.discord_rpc_enabled);
         assert_eq!(decoded.discord_show_paused, original.discord_show_paused);
         assert_eq!(decoded.discord_hide_details, original.discord_hide_details);
@@ -1125,6 +1158,12 @@ mod tests {
         assert_eq!(decoded.pet_size, "medium");
         assert!(decoded.pet_hide_in_games);
         assert!(!decoded.pet_click_through);
+        assert!(!decoded.remote_enabled);
+        assert_eq!(
+            decoded.remote_port,
+            crate::integrations::remote::DEFAULT_REMOTE_PORT
+        );
+        assert!(decoded.remote_token.is_empty());
         assert!(decoded.discord_rpc_enabled);
         assert!(!decoded.discord_show_paused);
         assert!(!decoded.discord_hide_details);

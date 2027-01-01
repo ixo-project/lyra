@@ -10,6 +10,7 @@ import { DiscordSettingsPane } from "discord_settings.slint";
 import { TransferSettingsPane } from "transfer_settings.slint";
 import { IslandSettingsPane } from "island_settings.slint";
 import { PetSettingsPane } from "pet_settings.slint";
+import { RemoteSettingsPane } from "remote_settings.slint";
 
 component ModalDivider inherits Rectangle {
     height: 1px;
@@ -56,7 +57,7 @@ component ShortcutRow inherits HorizontalLayout {
 export component SettingsModal inherits Rectangle {
     in-out property <string> active-tab: "discord";
     in-out property <string> settings-search: "";
-    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true, true];
+    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
 
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
@@ -128,6 +129,15 @@ export component SettingsModal inherits Rectangle {
     in property <bool> pet-hide-in-games: true;
     in property <bool> pet-click-through: false;
     in property <int> pet-preview-step: 0;
+    in property <bool> remote-enabled: false;
+    in property <bool> remote-running: false;
+    in property <string> remote-url: "";
+    in property <string> remote-status: "";
+    in property <string> remote-firewall-hint: "";
+    in property <string> remote-firewall-cmd: "";
+    in-out property <string> remote-port-text: "39472";
+    in property <image> remote-qr-image;
+    in property <bool> has-remote-qr: false;
     in property <string> app-version: "0.1.1";
     in property <bool> auto-check-updates: true;
     in property <string> update-channel: "stable";
@@ -211,6 +221,12 @@ export component SettingsModal inherits Rectangle {
     callback toggle-pet-hide-in-games();
     callback toggle-pet-click-through();
     callback pet-preview-active(bool);
+    callback toggle-remote-enabled();
+    callback copy-remote-url();
+    callback copy-remote-firewall-cmd();
+    callback regenerate-remote-token();
+    callback save-remote-port(string);
+    callback remote-tab-active(bool);
     callback save-yt-dlp-path(string);
     callback start-google-login();
     callback sign-out-account();
@@ -262,11 +278,13 @@ export component SettingsModal inherits Rectangle {
                                         ? "Discord"
                                         : (root.active-tab == "general"
                                             ? "General"
-                                            : (root.active-tab == "downloads"
-                                                ? "Downloads"
-                                                : (root.active-tab == "shortcuts"
-                                                    ? "Keyboard shortcuts"
-                                                    : "About")))))))))));
+                                            : (root.active-tab == "remote"
+                                                ? "Phone Remote"
+                                                : (root.active-tab == "downloads"
+                                                    ? "Downloads"
+                                                    : (root.active-tab == "shortcuts"
+                                                        ? "Keyboard shortcuts"
+                                                        : "About"))))))))))));
 
     property <length> nav-scroll-y: 0px;
     property <length> body-scroll-y: 0px;
@@ -274,11 +292,13 @@ export component SettingsModal inherits Rectangle {
     init => {
         root.island-preview-active(root.active-tab == "island");
         root.pet-preview-active(root.active-tab == "pet");
+        root.remote-tab-active(root.active-tab == "remote");
     }
     changed active-tab => {
         root.body-scroll-y = 0px;
         root.island-preview-active(root.active-tab == "island");
         root.pet-preview-active(root.active-tab == "pet");
+        root.remote-tab-active(root.active-tab == "remote");
     }
 
     width: 100%;
@@ -529,8 +549,8 @@ export component SettingsModal inherits Rectangle {
                             }
 
                             // Group: App
-                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] : Rectangle { height: 6px; }
-                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] : Text {
+                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] || root.tab-vis[13] : Rectangle { height: 6px; }
+                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] || root.tab-vis[13] : Text {
                                 text: "App";
                                 font-size: 11px;
                                 font-weight: 700;
@@ -542,6 +562,15 @@ export component SettingsModal inherits Rectangle {
                                 clicked => { root.active-tab = "general"; }
                                 HomeIcon {
                                     tint: root.active-tab == "general" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[13] : SidebarNavItem {
+                                label: "Phone Remote";
+                                active: root.active-tab == "remote";
+                                clicked => { root.active-tab = "remote"; }
+                                CompassIcon {
+                                    tint: root.active-tab == "remote" ? Theme.accent : Theme.text-muted;
                                     icon-size: 15px;
                                 }
                             }
@@ -1105,6 +1134,23 @@ export component SettingsModal inherits Rectangle {
                             set-pet-size(s) => { root.set-pet-size(s); }
                             toggle-pet-hide-in-games => { root.toggle-pet-hide-in-games(); }
                             toggle-pet-click-through => { root.toggle-pet-click-through(); }
+                        }
+
+                        if root.active-tab == "remote" : RemoteSettingsPane {
+                            remote-enabled: root.remote-enabled;
+                            remote-running: root.remote-running;
+                            remote-url: root.remote-url;
+                            remote-status: root.remote-status;
+                            remote-firewall-hint: root.remote-firewall-hint;
+                            remote-firewall-cmd: root.remote-firewall-cmd;
+                            remote-port-text <=> root.remote-port-text;
+                            remote-qr-image: root.remote-qr-image;
+                            has-remote-qr: root.has-remote-qr;
+                            toggle-remote-enabled => { root.toggle-remote-enabled(); }
+                            copy-remote-url => { root.copy-remote-url(); }
+                            copy-remote-firewall-cmd => { root.copy-remote-firewall-cmd(); }
+                            regenerate-remote-token => { root.regenerate-remote-token(); }
+                            save-remote-port(p) => { root.save-remote-port(p); }
                         }
 
                         if root.active-tab == "appearance" : VerticalLayout {

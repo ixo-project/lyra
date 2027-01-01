@@ -9,6 +9,7 @@ use crate::innertube::{SearchFilter, Track};
 use crate::integrations::discord_rpc::DiscordRpcBridge;
 use crate::integrations::hotkey::GlobalHotkeyBridge;
 use crate::integrations::media_controls::MediaControlsBridge;
+use crate::integrations::remote::RemoteBridge;
 use crate::integrations::tray::TrayBridge;
 use crate::lyrics::LyricsState;
 use crate::ui::island::{ActionSink as IslandActionSink, IslandController};
@@ -30,6 +31,7 @@ pub(super) struct UiCtx {
     pub(super) island_sink: IslandActionSink,
     pub(super) pet: Rc<RefCell<DesktopPetController>>,
     pub(super) pet_sink: PetActionSink,
+    pub(super) remote: Rc<RefCell<RemoteBridge>>,
     pub(super) tray: Rc<TrayBridge>,
     pub(super) cmd_tx: UnboundedSender<AppCommand>,
 }
@@ -49,6 +51,9 @@ impl UiCtx {
         if s.config.pet_enabled || self.pet.borrow().is_visible() {
             crate::ui::pet::sync_desktop_pet(&self.pet, &s, &self.pet_sink);
         }
+        if self.remote.borrow().is_running() {
+            crate::ui::sync_remote_snapshot(&self.remote, &s, &self.img_cache.borrow(), app);
+        }
     }
 }
 
@@ -65,6 +70,7 @@ pub(super) fn wire_callbacks(
     island_sink: IslandActionSink,
     pet: Rc<RefCell<DesktopPetController>>,
     pet_sink: PetActionSink,
+    remote: Rc<RefCell<RemoteBridge>>,
     tray: Rc<TrayBridge>,
     cmd_tx: UnboundedSender<AppCommand>,
 ) {
@@ -79,6 +85,7 @@ pub(super) fn wire_callbacks(
         island_sink,
         pet,
         pet_sink,
+        remote,
         tray,
         cmd_tx,
     };

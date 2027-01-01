@@ -5,13 +5,14 @@ import { PlayIcon, PauseIcon, SkipNextIcon } from "icons.slint";
 /// Shared identically by the live floating `LyraPetWindow` and the `Settings > Desktop Pet` preview.
 export component NyankoPetSprite inherits Rectangle {
     in property <string> coat-style: "kuro"; // "kuro" | "ginger" | "mochi"
-    in property <string> pet-state: "idle";  // "idle" | "walk" | "vibe" | "sleep" | "held" | "fall" | "land" | "hop" | "climb_left" | "climb_right" | "peek_left" | "peek_right"
+    in property <string> pet-state: "idle";  // "idle" | "ready" | "walk" | "vibe" | "sleep" | "held" | "fall" | "land" | "hop" | "climb_left" | "climb_right" | "peek_left" | "peek_right"
     in property <string> reaction: "";       // "" | "pet" | "treat"
     in property <bool> facing-right: true;
     in property <bool> is-playing: false;
     in property <int> anim-step: 0;
     in property <bool> click-through: false;
     in property <bool> show-quick-bar: true;
+    in property <bool> controls-open: false;
     in property <color> accent-color: #f4a796;
 
     callback pet-clicked();
@@ -26,6 +27,7 @@ export component NyankoPetSprite inherits Rectangle {
     property <bool> is-ginger: root.coat-style == "ginger";
     property <bool> is-mochi: root.coat-style == "mochi";
 
+    property <bool> is-ready: root.pet-state == "ready";
     property <bool> is-held: root.pet-state == "held";
     property <bool> is-falling: root.pet-state == "fall";
     property <bool> is-landing: root.pet-state == "land";
@@ -42,10 +44,12 @@ export component NyankoPetSprite inherits Rectangle {
     property <bool> is-sleeping: root.pet-state == "sleep" && root.reaction == "";
     property <bool> is-petted: root.reaction == "pet" && !root.is-special-pose && !root.is-landing;
     property <bool> is-treating: root.reaction == "treat" && !root.is-special-pose && !root.is-landing;
+    property <bool> is-attentive: root.is-ready && !root.is-special-pose && !root.is-landing && !root.is-sleeping;
     property <bool> is-vibing: (root.pet-state == "vibe" || (root.is-playing && root.pet-state == "idle"))
-        && !root.is-sleeping && !root.is-special-pose && !root.is-landing && !root.is-hopping;
+        && !root.is-sleeping && !root.is-special-pose && !root.is-landing && !root.is-hopping && !root.is-attentive;
     property <bool> is-standard-body: !root.is-sleeping && !root.is-held && !root.is-falling && !root.is-climbing;
     property <bool> allow-quick-bar: root.show-quick-bar && !root.click-through && !root.is-held && !root.is-falling && !root.is-climbing;
+    property <bool> quick-bar-visible: root.allow-quick-bar && root.controls-open;
 
     property <color> fur-main: root.is-ginger
         ? #d9823b
@@ -86,26 +90,30 @@ export component NyankoPetSprite inherits Rectangle {
         ? -4.5
         : (root.is-petted
             ? (root.stride-a ? -1.8 : 0.8)
-            : (root.is-walking
-                ? (root.stride-a ? -2.2 : 0.4)
-                : (root.is-vibing
-                    ? (root.beat-up ? -2.0 : 1.0)
-                    : (root.is-sleeping
-                        ? (root.beat-up ? -0.8 : 0.6)
-                        : 0.0))));
+            : (root.is-attentive
+                ? (root.stride-a ? -2.8 : -0.6)
+                : (root.is-walking
+                    ? (root.stride-a ? -2.2 : 0.4)
+                    : (root.is-vibing
+                        ? (root.beat-up ? -2.0 : 1.0)
+                        : (root.is-sleeping
+                            ? (root.beat-up ? -0.8 : 0.6)
+                            : 0.0)))));
 
     property <float> wiggle-x: root.is-petted
         ? (root.stride-a ? 1.8 : -1.8)
         : (root.is-held ? (root.stride-a ? 1.6 : -1.6) : 0.0);
 
     property <bool> h-pet: false;
+    property <bool> h-bar: false;
     property <bool> h-play: false;
     property <bool> h-next: false;
     property <bool> h-fish: false;
-    property <bool> any-hover: !root.click-through && (root.h-pet || root.h-play || root.h-next || root.h-fish);
+    property <bool> any-hover: !root.click-through && (root.h-pet || root.h-bar || root.h-play || root.h-next || root.h-fish);
     changed click-through => {
         if root.click-through {
             root.h-pet = false;
+            root.h-bar = false;
             root.h-play = false;
             root.h-next = false;
             root.h-fish = false;
@@ -168,17 +176,21 @@ export component NyankoPetSprite inherits Rectangle {
                                 : "M 76 80 C 54 84 40 72 46 60")
                             : (root.is-sleeping
                                 ? "M 82 94 C 95 94 98 84 91 79"
-                                : (root.is-hopping
-                                    ? (root.facing-right
-                                        ? "M 36 82 C 20 88 12 96 8 92"
-                                        : "M 76 82 C 92 88 100 96 104 92")
-                                    : (root.facing-right
-                                        ? (root.beat-up
-                                            ? "M 34 86 C 18 82 14 64 23 56"
-                                            : "M 34 86 C 16 88 12 72 21 63")
-                                        : (root.beat-up
-                                            ? "M 78 86 C 94 82 98 64 89 56"
-                                            : "M 78 86 C 96 88 100 72 91 63")))))));
+                                : (root.is-attentive
+                                    ? (root.stride-a
+                                        ? "M 34 86 C 16 74 14 52 26 44"
+                                        : "M 34 86 C 20 72 20 50 32 45")
+                                    : (root.is-hopping
+                                        ? (root.facing-right
+                                            ? "M 36 82 C 20 88 12 96 8 92"
+                                            : "M 76 82 C 92 88 100 96 104 92")
+                                        : (root.facing-right
+                                            ? (root.beat-up
+                                                ? "M 34 86 C 18 82 14 64 23 56"
+                                                : "M 34 86 C 16 88 12 72 21 63")
+                                            : (root.beat-up
+                                                ? "M 78 86 C 94 82 98 64 89 56"
+                                                : "M 78 86 C 96 88 100 72 91 63"))))))));
         }
 
         // 1. HELD BY SCRUFF POSE (1 consolidated sub-tree: dangling body + 4 kicking paws + "!")
@@ -565,8 +577,20 @@ export component NyankoPetSprite inherits Rectangle {
                 border-color: root.fur-stroke;
             }
             Rectangle {
-                x: (root.is-landing ? 67 : (61 + (root.is-walking ? (root.stride-a ? 3 : -3) : 0))) * stage.u;
-                y: (root.is-hopping ? 84 : (95 + (root.is-walking ? (root.stride-a ? 0 : -3) : 0))) * stage.u;
+                x: (root.is-landing ? 67 : (root.is-attentive ? (root.stride-a ? 72 : 68) : (61 + (root.is-walking ? (root.stride-a ? 3 : -3) : 0)))) * stage.u;
+                y: (root.is-attentive ? (root.stride-a ? 62 : 69) : (root.is-hopping ? 84 : (95 + (root.is-walking ? (root.stride-a ? 0 : -3) : 0)))) * stage.u;
+                width: (root.is-attentive ? 13 : 14) * stage.u;
+                height: (root.is-attentive ? 11 : 9) * stage.u;
+                border-radius: 99px;
+                background: root.fur-belly;
+                border-width: 1.2 * stage.u;
+                border-color: root.fur-stroke;
+            }
+            // Grounded right back paw while waving politely in attentive mode
+            Rectangle {
+                visible: root.is-attentive;
+                x: 61 * stage.u;
+                y: 95 * stage.u;
                 width: 14 * stage.u;
                 height: 9 * stage.u;
                 border-radius: 99px;
@@ -598,7 +622,7 @@ export component NyankoPetSprite inherits Rectangle {
                             : (root.is-climbing
                                 ? (19.0 + (root.is-scrambling ? (root.stride-a ? -2.0 : 2.0) : 0.0))
                                 : ((root.is-sleeping ? 48.0 : 26.0) + root.body-bob)))));
-            property <float> ear-drop: root.is-held || root.is-falling ? 3.5 : (root.is-petted ? 2.0 : 0.0);
+            property <float> ear-drop: root.is-held || root.is-falling ? 3.5 : (root.is-petted ? 2.0 : (root.is-attentive ? -1.4 : 0.0));
             property <bool> show-headphones: root.is-playing && !root.is-sleeping && !root.is-held && !root.is-falling && !root.is-climbing;
             property <bool> show-open-eyes: !root.is-sleeping && !root.is-petted && !root.is-landing && !root.blink-now;
             property <float> eye-offset-x: root.is-climb-left
@@ -766,7 +790,7 @@ export component NyankoPetSprite inherits Rectangle {
                 height: 4 * stage.u;
                 border-radius: 99px;
                 background: #fb7185;
-                opacity: root.is-petted || root.is-treating || root.is-wall-peeking ? 0.80 : 0.30;
+                opacity: root.is-petted || root.is-treating || root.is-wall-peeking || root.is-attentive ? 0.80 : 0.30;
             }
             Rectangle {
                 x: 43 * stage.u;
@@ -775,7 +799,7 @@ export component NyankoPetSprite inherits Rectangle {
                 height: 4 * stage.u;
                 border-radius: 99px;
                 background: #fb7185;
-                opacity: root.is-petted || root.is-treating || root.is-wall-peeking ? 0.80 : 0.30;
+                opacity: root.is-petted || root.is-treating || root.is-wall-peeking || root.is-attentive ? 0.80 : 0.30;
             }
 
             // Open tracking / startled eyes (grouped with `visible:`)
@@ -910,8 +934,8 @@ export component NyankoPetSprite inherits Rectangle {
                 stroke: root.is-mochi ? #524854 : #e2e8f0;
                 stroke-width: 1.5 * stage.u;
                 stroke-line-cap: round;
-                commands: root.is-treating
-                    ? "M 28 38 C 30 43 34 43 36 38"
+                commands: root.is-treating || root.is-attentive
+                    ? "M 27.5 37.5 C 29.8 42.2 34.2 42.2 36.5 37.5"
                     : "M 26.5 37.5 C 28.5 40.5 31 40 32 37.2 C 33 40 35.5 40.5 37.5 37.5";
             }
         }
@@ -960,14 +984,29 @@ export component NyankoPetSprite inherits Rectangle {
             commands: "M 8 2 L 8 11.8 C 7.2 11.3 6.2 11 5.1 11 C 2.9 11 1.2 12.4 1.2 14.2 C 1.2 16 2.9 17.4 5.1 17.4 C 7.3 17.4 9.5 15.9 9.5 13.8 L 9.5 5.4 L 14.5 7.2 L 14.5 4.2 Z";
         }
 
-        // Interactive click-to-pat, eye-tracking, and lift-and-drag hit area
+        // Pure-vector attentive perk mark beside waving paw when clicked & waiting for command
+        Path {
+            visible: root.is-attentive && !root.is-petted && !root.is-treating;
+            x: 86 * stage.u;
+            y: (48 + (root.stride-a ? -3 : 0)) * stage.u;
+            width: 12 * stage.u;
+            height: 12 * stage.u;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            fill: root.accent-color;
+            commands: "M 8 1 L 9.8 6.2 L 15 8 L 9.8 9.8 L 8 15 L 6.2 9.8 L 1 8 L 6.2 6.2 Z";
+        }
+
+        // Interactive click-to-open-controls/pat, eye-tracking, and lift-and-drag hit area
         pet-ta := TouchArea {
             visible: !root.click-through;
             enabled: !root.click-through;
             x: 6 * stage.u;
-            y: 22 * stage.u;
+            y: 28 * stage.u;
             width: 100 * stage.u;
-            height: 86 * stage.u;
+            height: 82 * stage.u;
             mouse-cursor: root.is-held || self.pressed ? grabbing : grab;
             changed has-hover => { root.h-pet = self.has-hover; }
             pointer-event(ev) => {
@@ -1017,18 +1056,26 @@ export component NyankoPetSprite inherits Rectangle {
         }
     }
 
-    // Subtle floating hover quick-bar above the pet (rendered on top of stage for clean hits)
+    // Click-activated quick-bar above the pet (stays solid until user interacts or idle timeout expires)
     if root.allow-quick-bar : Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 2px;
-        width: 82px;
-        height: 24px;
-        border-radius: 12px;
-        background: #14121be0;
+        y: root.quick-bar-visible ? 1px : 5px;
+        width: 88px;
+        height: 26px;
+        border-radius: 13px;
+        background: #14121bf0;
         border-width: 1px;
-        border-color: #ffffff24;
-        opacity: root.any-hover ? 1.0 : 0.0;
+        border-color: #ffffff2e;
+        opacity: root.quick-bar-visible ? 1.0 : 0.0;
         animate opacity { duration: 140ms; easing: ease-out; }
+        animate y { duration: 140ms; easing: ease-out; }
+
+        // Full-pill backing TouchArea prevents gaps between buttons from dropping hover!
+        bar-bg-ta := TouchArea {
+            visible: root.quick-bar-visible;
+            enabled: root.quick-bar-visible;
+            changed has-hover => { root.h-bar = self.has-hover; }
+        }
 
         HorizontalLayout {
             padding-left: 5px;
@@ -1038,11 +1085,13 @@ export component NyankoPetSprite inherits Rectangle {
 
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                width: 22px;
-                height: 20px;
+                width: 24px;
+                height: 22px;
                 border-radius: 9px;
-                background: bar-play-ta.has-hover ? #ffffff22 : transparent;
+                background: bar-play-ta.has-hover ? #ffffff28 : transparent;
                 bar-play-ta := TouchArea {
+                    visible: root.quick-bar-visible;
+                    enabled: root.quick-bar-visible;
                     mouse-cursor: pointer;
                     changed has-hover => { root.h-play = self.has-hover; }
                     clicked => { root.toggle-play(); }
@@ -1065,11 +1114,13 @@ export component NyankoPetSprite inherits Rectangle {
 
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                width: 22px;
-                height: 20px;
+                width: 24px;
+                height: 22px;
                 border-radius: 9px;
-                background: bar-next-ta.has-hover ? #ffffff22 : transparent;
+                background: bar-next-ta.has-hover ? #ffffff28 : transparent;
                 bar-next-ta := TouchArea {
+                    visible: root.quick-bar-visible;
+                    enabled: root.quick-bar-visible;
                     mouse-cursor: pointer;
                     changed has-hover => { root.h-next = self.has-hover; }
                     clicked => { root.next-track(); }
@@ -1084,11 +1135,13 @@ export component NyankoPetSprite inherits Rectangle {
 
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                width: 22px;
-                height: 20px;
+                width: 24px;
+                height: 22px;
                 border-radius: 9px;
-                background: bar-fish-ta.has-hover ? #fb923c33 : transparent;
+                background: bar-fish-ta.has-hover ? #fb923c38 : transparent;
                 bar-fish-ta := TouchArea {
+                    visible: root.quick-bar-visible;
+                    enabled: root.quick-bar-visible;
                     mouse-cursor: pointer;
                     changed has-hover => { root.h-fish = self.has-hover; }
                     clicked => { root.feed-treat(); }
@@ -1126,6 +1179,7 @@ export component LyraPetWindow inherits Window {
     in-out property <bool> is-playing: false;
     in-out property <int> anim-step: 0;
     in-out property <bool> click-through: false;
+    in-out property <bool> controls-open: false;
     in-out property <color> accent-color: #f4a796;
 
     callback pet-clicked();
@@ -1154,6 +1208,7 @@ export component LyraPetWindow inherits Window {
         is-playing: root.is-playing;
         anim-step: root.anim-step;
         click-through: root.click-through;
+        controls-open: root.controls-open;
         accent-color: root.accent-color;
         pet-clicked => { root.pet-clicked(); }
         feed-treat => { root.feed-treat(); }

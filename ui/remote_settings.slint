@@ -1,0 +1,331 @@
+import { Theme } from "theme.slint";
+import { PillButton, SettingSwitchRow } from "components.slint";
+
+component RemoteDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+/// Dedicated Local Wi-Fi Phone Remote settings tab (`Settings > Phone Remote`).
+/// Mounted lazily ONLY when this tab is open -> 0 KB QR bitmap RAM otherwise.
+export component RemoteSettingsPane inherits VerticalLayout {
+    in property <bool> remote-enabled: false;
+    in property <bool> remote-running: false;
+    in property <string> remote-url: "";
+    in property <string> remote-status: "";
+    in property <string> remote-firewall-hint: "";
+    in property <string> remote-firewall-cmd: "";
+    in-out property <string> remote-port-text: "39472";
+    in property <image> remote-qr-image;
+    in property <bool> has-remote-qr: false;
+
+    callback toggle-remote-enabled();
+    callback copy-remote-url();
+    callback copy-remote-firewall-cmd();
+    callback regenerate-remote-token();
+    callback save-remote-port(string);
+
+    spacing: 14px;
+
+    // 1. Master Enable Switch
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            SettingSwitchRow {
+                title: "Phone Remote Control (Local Wi-Fi)";
+                description: "Scan a QR code from your phone to control playback, seek, volume, queue, synced lyrics, YouTube Music search, Lyra Island, and Nyanko Pet over your local network (0 KB RAM and 0 open ports when off).";
+                checked: root.remote-enabled;
+                toggled => { root.toggle-remote-enabled(); }
+            }
+        }
+    }
+
+    // 2. Live QR Code & Pairing Controls (only mounted when enabled)
+    if root.remote-enabled : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+
+                // Pure white paper frame around QR so phone cameras lock instantly in Dark & Light modes
+                Rectangle {
+                    width: 192px;
+                    height: 192px;
+                    border-radius: 12px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    if root.has-remote-qr : Image {
+                        x: 6px;
+                        y: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height - 12px;
+                        source: root.remote-qr-image;
+                        image-fit: contain;
+                    }
+
+                    if !root.has-remote-qr : Text {
+                        x: 12px;
+                        y: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height - 24px;
+                        text: root.remote-status != "" ? root.remote-status : "Starting local server...";
+                        font-size: 11.5px;
+                        color: #231a18;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    // Real live server status line
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 99px;
+                                background: root.remote-running ? #34d399 : #f87171;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.remote-status != ""
+                                ? root.remote-status
+                                : (root.remote-running ? "Listening on local Wi-Fi" : "Server stopped");
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Text {
+                        text: "Point your phone camera at the QR code on the same Wi-Fi network. No app install required.";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    // Recessed URL display
+                    if root.remote-url != "" : Rectangle {
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.remote-url;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        PillButton {
+                            text: "Copy Link";
+                            primary: true;
+                            enabled: root.remote-running && root.remote-url != "";
+                            clicked => { root.copy-remote-url(); }
+                        }
+
+                        PillButton {
+                            text: "New QR Token";
+                            clicked => { root.regenerate-remote-token(); }
+                        }
+                    }
+                }
+            }
+
+            // Live firewall warning banner (auto-clears once port is allowed in UFW)
+            if root.remote-firewall-hint != "" : Rectangle {
+                border-radius: Theme.radius-sm;
+                background: Theme.dark-mode ? #3a231c : #fff3ed;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: root.remote-firewall-hint;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+
+                    if root.remote-firewall-cmd != "" : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            border-radius: 6px;
+                            background: Theme.bg-canvas;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.remote-firewall-cmd;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: Theme.accent;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            PillButton {
+                                text: "Copy Command";
+                                primary: true;
+                                clicked => { root.copy-remote-firewall-cmd(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RemoteDivider {}
+
+            // Custom Port row
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 2px;
+                    Text {
+                        text: "Local server port";
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Default 39472 (1024 to 65535). If your phone cannot reach the page, allow this port on your private Wi-Fi firewall.";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    Rectangle {
+                        width: 82px;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: port-in.has-focus ? 2px : 1px;
+                        border-color: port-in.has-focus ? Theme.focus-ring : Theme.border-control;
+
+                        port-in := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text <=> root.remote-port-text;
+                            font-size: 12px;
+                            color: Theme.text-primary;
+                            single-line: true;
+                            vertical-alignment: center;
+                            accepted => { root.save-remote-port(self.text); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            text: "Apply";
+                            clicked => { root.save-remote-port(root.remote-port-text); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Real feature summary (no fabricated claims)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+
+            Text {
+                text: "Available on your phone";
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: "Playback & Seek: Play/Pause, Previous/Next, scrub bar, Like, Shuffle, Repeat, and live Volume / Mute.\nQueue & Lyrics: Jump to or remove Up Next tracks, follow synced lyrics + Romaji, and tap any line to seek.\nSearch & Companions: Search YouTube Music directly from your phone, toggle Lyra Island or Desktop Pet, and pat or feed Nyanko.";
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

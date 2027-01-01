@@ -46,6 +46,9 @@ const SLEEP_TICK_MS: u64 = 900;
 const PET_SMART_POLL_MS: u64 = 1200;
 const BOUNDS_CACHE_TTL: Duration = Duration::from_secs(4);
 const SLEEP_IDLE_SECS: u64 = 24;
+const CONTROLS_IDLE_TIMEOUT_SECS: f32 = 4.2;
+const WAVE_AFTER_DISMISS_SECS: f32 = 1.8;
+const OUTSIDE_DISMISS_DIST_PX: f32 = 105.0;
 
 const PET_EDGE_MARGIN_X: f32 = 14.0;
 const PET_FLOOR_Y: f32 = 2.0;
@@ -67,6 +70,7 @@ pub type PetActionSink = Rc<dyn Fn(PetAction)>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetMotionState {
     Idle,
+    Ready,
     WalkLeft,
     WalkRight,
     Vibe,
@@ -85,6 +89,7 @@ impl PetMotionState {
     pub fn ui_name(self, climb_tall_island: bool, facing_right: bool) -> &'static str {
         match self {
             Self::Idle => "idle",
+            Self::Ready => "ready",
             Self::WalkLeft | Self::WalkRight => "walk",
             Self::Vibe => "vibe",
             Self::Sleep => "sleep",
@@ -118,7 +123,7 @@ impl PetMotionState {
             | Self::ClimbLeft
             | Self::ClimbRight => ACTIVE_PHYSICS_MS,
             Self::WalkLeft | Self::WalkRight => WALK_TICK_MS,
-            Self::WallPeekLeft | Self::WallPeekRight => REACTION_TICK_MS,
+            Self::Ready | Self::WallPeekLeft | Self::WallPeekRight => REACTION_TICK_MS,
             Self::Vibe | Self::Idle => {
                 if has_reaction {
                     REACTION_TICK_MS
@@ -144,6 +149,7 @@ impl PetMotionState {
             Self::Held | Self::Falling | Self::ClimbLeft | Self::ClimbRight => 0.13,
             Self::WalkLeft | Self::WalkRight | Self::HopToIsland => 0.16,
             Self::Land => 0.12,
+            Self::Ready => 0.24,
             Self::Vibe | Self::WallPeekLeft | Self::WallPeekRight => 0.36,
             Self::Idle => 0.45,
             Self::Sleep => 0.90,
@@ -158,6 +164,7 @@ pub struct PetStepInput {
     pub corner_left: bool,
     pub is_playing: bool,
     pub hovered: bool,
+    pub waving_active: bool,
     pub has_reaction: bool,
     pub screen_w: f32,
     pub screen_h: f32,
@@ -454,7 +461,12 @@ impl PetBehaviorEngine {
         let max_x = (inp.screen_w - inp.size_px - PET_EDGE_MARGIN_X).max(min_x);
         let full_max_x = (inp.screen_w - inp.size_px).max(0.0);
 
-        if inp.is_playing || inp.hovered || inp.has_reaction || self.state == PetMotionState::Held {
+        if inp.is_playing
+            || inp.hovered
+            || inp.waving_active
+            || inp.has_reaction
+            || self.state == PetMotionState::Held
+        {
             self.idle_since = inp.now;
         }
         if self.wall_climb_cooldown_secs > 0.0 {
@@ -634,8 +646,21 @@ impl PetBehaviorEngine {
             return false;
         }
 
-        // 7. HOVER / PAT / TREAT PAUSE
-        if inp.has_reaction || inp.hovered {
+        // 7. CLICK-ATTENTIVE WAVING OR PAT/TREAT PAUSE
+        if inp.waving_active {
+            self.state = PetMotionState::Ready;
+            return (self.pos_y - prev_y).abs() >= 0.5;
+        }
+        if self.state == PetMotionState::Ready {
+            // Waving finished -> seamlessly resume roaming or vibing!
+            self.state = if inp.is_playing {
+                PetMotionState::Vibe
+            } else {
+                PetMotionState::Idle
+            };
+            self.phase_secs_left = 1.1;
+        }
+        if inp.has_reaction {
             if matches!(
                 self.state,
                 PetMotionState::WalkLeft | PetMotionState::WalkRight
@@ -826,6 +851,9 @@ pub struct DesktopPetController {
     island_ref: Weak<RefCell<IslandController>>,
     engine: PetBehaviorEngine,
     hovered: bool,
+    controls_open: bool,
+    controls_secs_left: f32,
+    wave_secs_left: f32,
     reaction: String,
     hidden_by_game: bool,
     is_playing: bool,
@@ -843,6 +871,7 @@ pub struct DesktopPetController {
     last_ui_state: &'static str,
     last_ui_facing: bool,
     last_ui_step: i32,
+    last_ui_controls: bool,
     tick_timer: Option<slint::Timer>,
     smart_timer: Option<slint::Timer>,
     reaction_timer: Option<slint::Timer>,
@@ -859,6 +888,9 @@ impl DesktopPetController {
             island_ref,
             engine: PetBehaviorEngine::new(start_x, now),
             hovered: false,
+            controls_open: false,
+            controls_secs_left: 0.0,
+            wave_secs_left: 0.0,
             reaction: String::new(),
             hidden_by_game: false,
             is_playing: false,
@@ -876,6 +908,7 @@ impl DesktopPetController {
             last_ui_state: "",
             last_ui_facing: true,
             last_ui_step: -1,
+            last_ui_controls: false,
             tick_timer: None,
             smart_timer: None,
             reaction_timer: None,
@@ -929,10 +962,14 @@ impl DesktopPetController {
         self.tick_interval_ms = 0;
         self.reaction_timer = None;
         self.hovered = false;
+        self.controls_open = false;
+        self.controls_secs_left = 0.0;
+        self.wave_secs_left = 0.0;
         self.reaction.clear();
         self.last_layout_key.clear();
         self.last_ui_state = "";
         self.last_ui_step = -1;
+        self.last_ui_controls = false;
 
         if let Some(handle) = self.native_surface.take() {
             handle.teardown();
@@ -1096,6 +1133,59 @@ fn ensure_pet_smart_timer(
     ctrl_rc.borrow_mut().smart_timer = Some(timer);
 }
 
+/// Returns `true` when the user interacted outside Nyanko (clicked elsewhere on Windows, or
+/// moved the pointer noticeably away from Nyanko's bounds on Wayland/Hyprland/Windows).
+fn pointer_interacted_outside_pet(
+    pos_x: f32,
+    pos_y: f32,
+    size_px: f32,
+    bounds: ScreenRect,
+    scale: f32,
+    log_h: f32,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "system" {
+            fn GetAsyncKeyState(v_key: i32) -> i16;
+        }
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_RBUTTON: i32 = 0x02;
+        // SAFETY: Win32 `GetAsyncKeyState` is a pure query on virtual key state.
+        let clicked_outside = unsafe {
+            (GetAsyncKeyState(VK_LBUTTON) & (0x8000u16 as i16)) != 0
+                || (GetAsyncKeyState(VK_RBUTTON) & (0x8000u16 as i16)) != 0
+        };
+        if clicked_outside {
+            return true;
+        }
+    }
+
+    if let Some((cx, cy)) = global_cursor_pos_logical(scale) {
+        let origin_x = bounds.x as f32 / scale;
+        let origin_y = bounds.y as f32 / scale;
+        let left = origin_x + pos_x;
+        let right = left + size_px;
+        let bottom = origin_y + log_h - pos_y;
+        let top = bottom - size_px;
+        let dx = if cx < left {
+            left - cx
+        } else if cx > right {
+            cx - right
+        } else {
+            0.0
+        };
+        let dy = if cy < top {
+            top - cy
+        } else if cy > bottom {
+            cy - bottom
+        } else {
+            0.0
+        };
+        return (dx * dx + dy * dy) >= OUTSIDE_DISMISS_DIST_PX * OUTSIDE_DISMISS_DIST_PX;
+    }
+    false
+}
+
 fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval_ms: u64) {
     {
         let Ok(ctrl) = ctrl_rc.try_borrow() else {
@@ -1153,11 +1243,41 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                         .update_drag_position(target_x, target_y, dt_secs, log_w, log_h, size_f);
                 }
 
+                // Dismiss quick-control buttons immediately on outside interaction or idle timeout,
+                // while allowing Nyanko's cute waving animation to finish smoothly on its own!
+                if ctrl.controls_open {
+                    if ctrl.hovered {
+                        ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                        ctrl.wave_secs_left = ctrl.wave_secs_left.max(CONTROLS_IDLE_TIMEOUT_SECS);
+                    } else if pointer_interacted_outside_pet(
+                        ctrl.engine.pos_x,
+                        ctrl.engine.pos_y,
+                        size_f,
+                        bounds,
+                        scale,
+                        log_h,
+                    ) {
+                        ctrl.controls_open = false;
+                        ctrl.controls_secs_left = 0.0;
+                        ctrl.wave_secs_left = ctrl.wave_secs_left.min(WAVE_AFTER_DISMISS_SECS);
+                    } else {
+                        ctrl.controls_secs_left -= dt_secs;
+                        if ctrl.controls_secs_left <= 0.0 {
+                            ctrl.controls_open = false;
+                            ctrl.controls_secs_left = 0.0;
+                            ctrl.wave_secs_left = ctrl.wave_secs_left.min(1.0);
+                        }
+                    }
+                } else if ctrl.wave_secs_left > 0.0 {
+                    ctrl.wave_secs_left = (ctrl.wave_secs_left - dt_secs).max(0.0);
+                }
+
                 let inp = PetStepInput {
                     roam: ctrl.pet_mode == "roam",
                     corner_left: ctrl.pet_corner == "bottom_left",
                     is_playing: ctrl.is_playing,
                     hovered: ctrl.hovered,
+                    waving_active: ctrl.controls_open || ctrl.wave_secs_left > 0.0,
                     has_reaction: !ctrl.reaction.is_empty(),
                     screen_w: log_w,
                     screen_h: log_h,
@@ -1174,9 +1294,11 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                     .ui_name(ctrl.engine.hop_is_tall, ctrl.engine.facing_right);
                 let facing = ctrl.engine.facing_right;
                 let step = ctrl.engine.anim_step;
+                let controls = ctrl.controls_open;
                 let push_state = ctrl.last_ui_state != state_str;
                 let push_facing = ctrl.last_ui_facing != facing;
                 let push_step = ctrl.last_ui_step != step;
+                let push_controls = ctrl.last_ui_controls != controls;
                 if push_state {
                     ctrl.last_ui_state = state_str;
                 }
@@ -1185,6 +1307,9 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                 }
                 if push_step {
                     ctrl.last_ui_step = step;
+                }
+                if push_controls {
+                    ctrl.last_ui_controls = controls;
                 }
 
                 let next_ms = ctrl.engine.state.desired_tick_ms(!ctrl.reaction.is_empty());
@@ -1202,6 +1327,7 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                     push_state.then_some(state_str),
                     push_facing.then_some(facing),
                     push_step.then_some(step),
+                    push_controls.then_some(controls),
                     need_reschedule.then_some(next_ms),
                 )
             };
@@ -1217,6 +1343,7 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                 state_opt,
                 facing_opt,
                 step_opt,
+                controls_opt,
                 reschedule_ms,
             ) = tick_result;
 
@@ -1231,6 +1358,9 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
             }
             if let Some(st) = step_opt {
                 win.set_anim_step(st);
+            }
+            if let Some(co) = controls_opt {
+                win.set_controls_open(co);
             }
             if moved {
                 apply_surface_position(handle.as_ref(), Some(&win), bounds, size_px, pos_x, pos_y);
@@ -1295,9 +1425,48 @@ fn create_pet_window(
         let ctrl_weak = Rc::downgrade(ctrl_rc);
         let win_weak = win.as_weak();
         win.on_pet_clicked(move || {
-            if let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) {
-                set_pet_reaction(&c, &w, "pet", 1450);
+            let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) else {
+                return;
+            };
+            let now_open = if let Ok(mut ctrl) = c.try_borrow_mut() {
+                let now = Instant::now();
+                let playing = ctrl.is_playing;
+                ctrl.engine.wake(now, playing);
+                if ctrl.controls_open {
+                    // Second click hides the button bar immediately while keeping the cute waving
+                    // animation going briefly before Nyanko resumes roaming!
+                    ctrl.controls_open = false;
+                    ctrl.controls_secs_left = 0.0;
+                    ctrl.wave_secs_left = WAVE_AFTER_DISMISS_SECS;
+                    ctrl.last_ui_controls = false;
+                    false
+                } else {
+                    ctrl.controls_open = true;
+                    ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                    ctrl.wave_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                    ctrl.last_ui_controls = true;
+                    if !matches!(
+                        ctrl.engine.state,
+                        PetMotionState::Held
+                            | PetMotionState::Falling
+                            | PetMotionState::ClimbLeft
+                            | PetMotionState::ClimbRight
+                            | PetMotionState::WallPeekLeft
+                            | PetMotionState::WallPeekRight
+                    ) {
+                        ctrl.engine.state = PetMotionState::Ready;
+                        ctrl.last_ui_state = "ready";
+                    }
+                    true
+                }
+            } else {
+                false
+            };
+            w.set_controls_open(now_open);
+            if now_open {
+                w.set_pet_state(SharedString::from("ready"));
             }
+            ensure_pet_tick_cadence(&c, REACTION_TICK_MS);
         });
     }
     {
@@ -1305,17 +1474,43 @@ fn create_pet_window(
         let win_weak = win.as_weak();
         win.on_feed_treat(move || {
             if let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) {
+                if let Ok(mut ctrl) = c.try_borrow_mut()
+                    && ctrl.controls_open
+                {
+                    ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                    ctrl.wave_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                }
                 set_pet_reaction(&c, &w, "treat", 1800);
             }
         });
     }
     {
+        let ctrl_weak = Rc::downgrade(ctrl_rc);
         let sink = Rc::clone(sink);
-        win.on_toggle_play(move || sink(PetAction::TogglePlay));
+        win.on_toggle_play(move || {
+            if let Some(c) = ctrl_weak.upgrade()
+                && let Ok(mut ctrl) = c.try_borrow_mut()
+                && ctrl.controls_open
+            {
+                ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                ctrl.wave_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+            }
+            sink(PetAction::TogglePlay);
+        });
     }
     {
+        let ctrl_weak = Rc::downgrade(ctrl_rc);
         let sink = Rc::clone(sink);
-        win.on_next_track(move || sink(PetAction::NextTrack));
+        win.on_next_track(move || {
+            if let Some(c) = ctrl_weak.upgrade()
+                && let Ok(mut ctrl) = c.try_borrow_mut()
+                && ctrl.controls_open
+            {
+                ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                ctrl.wave_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+            }
+            sink(PetAction::NextTrack);
+        });
     }
     {
         let ctrl_weak = Rc::downgrade(ctrl_rc);
@@ -1324,9 +1519,9 @@ fn create_pet_window(
                 && let Ok(mut ctrl) = c.try_borrow_mut()
             {
                 ctrl.hovered = hovered;
-                if hovered {
-                    let playing = ctrl.is_playing;
-                    ctrl.engine.wake(Instant::now(), playing);
+                if hovered && ctrl.controls_open {
+                    ctrl.controls_secs_left = CONTROLS_IDLE_TIMEOUT_SECS;
+                    ctrl.wave_secs_left = ctrl.wave_secs_left.max(CONTROLS_IDLE_TIMEOUT_SECS);
                 }
             }
         });
@@ -1340,11 +1535,16 @@ fn create_pet_window(
             };
             let now = Instant::now();
             if let Ok(mut ctrl) = c.try_borrow_mut() {
+                ctrl.controls_open = false;
+                ctrl.controls_secs_left = 0.0;
+                ctrl.wave_secs_left = 0.0;
+                ctrl.last_ui_controls = false;
                 ctrl.reaction.clear();
                 ctrl.reaction_timer = None;
                 ctrl.engine.begin_drag(gx, gy, now);
                 ctrl.last_ui_state = "held";
             }
+            w.set_controls_open(false);
             w.set_reaction(SharedString::from(""));
             w.set_pet_state(SharedString::from("held"));
             ensure_pet_tick_cadence(&c, ACTIVE_PHYSICS_MS);
@@ -1468,6 +1668,23 @@ fn create_pet_window(
     slint::Timer::single_shot(Duration::from_millis(200), || {
         crate::core::mem::trim_heap();
     });
+}
+
+/// Triggers a live headpat or fish-treat reaction (e.g. from the Phone Remote) if the pet is visible.
+pub fn trigger_pet_reaction(
+    ctrl_rc: &Rc<RefCell<DesktopPetController>>,
+    kind: &str,
+    duration_ms: u64,
+) {
+    let win_opt = ctrl_rc
+        .try_borrow()
+        .ok()
+        .and_then(|c| c.window.as_ref().map(|w| w.as_weak()));
+    if let Some(weak) = win_opt
+        && let Some(win) = weak.upgrade()
+    {
+        set_pet_reaction(ctrl_rc, &win, kind, duration_ms);
+    }
 }
 
 /// Synchronizes the Standalone Desktop Pet against `ShellState`.
@@ -1599,6 +1816,7 @@ mod tests {
             corner_left: false,
             is_playing: false,
             hovered: false,
+            waving_active: false,
             has_reaction: false,
             screen_w: 1920.0,
             screen_h: 1080.0,
@@ -1607,6 +1825,33 @@ mod tests {
             dt_secs: 0.05,
             now,
         }
+    }
+
+    #[test]
+    fn pet_click_controls_holds_ready_pose_then_resumes_roaming_on_dismiss() {
+        let t0 = Instant::now();
+        let mut eng = PetBehaviorEngine::new(900.0, t0);
+        eng.state = PetMotionState::WalkRight;
+        eng.target_x = Some(1500.0);
+
+        let mut inp = base_input(t0);
+        inp.waving_active = true;
+        let moved = eng.step(inp);
+        assert!(!moved, "pet must hold position while waving / controls active");
+        assert_eq!(eng.state, PetMotionState::Ready);
+
+        // Once waving timer finishes after buttons hide, pet leaves Ready and resumes roaming.
+        let mut resumed_walk = false;
+        for i in 1..60 {
+            let mut dismiss_inp = base_input(t0 + Duration::from_millis(i * 50));
+            dismiss_inp.waving_active = false;
+            eng.step(dismiss_inp);
+            if matches!(eng.state, PetMotionState::WalkLeft | PetMotionState::WalkRight) {
+                resumed_walk = true;
+                break;
+            }
+        }
+        assert!(resumed_walk, "pet should resume roaming after waving finishes");
     }
 
     #[test]

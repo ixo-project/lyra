@@ -28,10 +28,10 @@ const AUR_RPC_INFO_URL: &str = "https://aur.archlinux.org/rpc/v5/info";
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
     "Native per-pixel transparent Lyra Island on Linux Wayland (zwlr_layer_shell_v1) and Windows (UpdateLayeredWindow): Docked Notch fuses flush against the screen edge with clean curved shoulders and zero box artifacts.",
     "Game Overlay & Quick Peek Hotkey (Settings > Lyra Island): choose Hide in games, Summon in games, or Always on top, bind Alt + ~ / Alt + X (or a custom shortcut / Hyprland lyra --toggle-island bind), and get 3-second click-through track HUD peeks.",
-    "Standalone Nyanko Desktop Pet (Settings > Desktop Pet): roams across the full screen edge, detects and climbs onto bottom-docked Lyra Island, supports pick-up/drag with expressive falling and landing physics, playfully climbs partway up screen edges, and idles at ~0.0% CPU.",
+    "Standalone Nyanko Desktop Pet (Settings > Desktop Pet): roams across the full screen edge, climbs onto bottom-docked Lyra Island, supports pick-up/drag with falling and landing physics, click-to-wave quick controls (2nd click or outside click hides buttons cleanly), and idles at ~0.0% CPU.",
+    "Local Wi-Fi Phone Remote via QR (Settings > Phone Remote): scan a QR code from iPhone or Android to control playback, seek, volume, queue, synced lyrics + Romaji, YouTube Music search, Lyra Island, and Nyanko Pet over LAN with zero extra apps and automatic UFW/firewalld setup hints.",
     "Auto-Duck Volume (Settings > Playback): smoothly lowers music during voice calls, active microphones, or external videos (PipeWire/PulseAudio, Windows WASAPI, macOS pmset) and restores cleanly after silence.",
-    "Selectable App Icon (Settings > Appearance): switch window, live tray, and mascot icons between IXO Kuro, IXO Ginger, and Classic with lazy previews.",
-    "Linux / Arch AUR updater fix: verifies live AUR RPC versions before suggesting paru/yay and automatically shows a Restart Lyra prompt when /usr/bin/lyra is updated on disk.",
+    "Selectable App Icon & Linux/Arch AUR Updater Fix: switch icons between IXO Kuro, IXO Ginger, and Classic; verifies live AUR RPC versions before suggesting paru/yay and shows a Restart Lyra prompt when /usr/bin/lyra updates on disk.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
