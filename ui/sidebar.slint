@@ -14,6 +14,7 @@ export component Sidebar inherits Rectangle {
     in property <string> transfer-badge: "";
     in property <float> transfer-progress-ratio: 0.0;
     in property <bool> update-available: false;
+    in property <bool> update-ready-to-restart: false;
     in property <string> update-version: "";
     in property <bool> update-installing: false;
     in property <float> update-download-progress: 0.0;
@@ -494,9 +495,11 @@ export component Sidebar inherits Rectangle {
                     spacing: 1px;
 
                     Text {
-                        text: root.update-installing
-                            ? ("Updating... " + Math.round(root.update-download-progress * 100) + "%")
-                            : "Update available";
+                        text: root.update-ready-to-restart
+                            ? "Restart to update"
+                            : (root.update-installing
+                                ? ("Updating... " + Math.round(root.update-download-progress * 100) + "%")
+                                : "Update available");
                         font-size: 12px;
                         font-weight: 700;
                         color: Theme.text-primary;
@@ -504,7 +507,7 @@ export component Sidebar inherits Rectangle {
                     }
 
                     Text {
-                        text: "Lyra " + root.update-version;
+                        text: root.update-ready-to-restart ? "New build installed" : ("Lyra " + root.update-version);
                         font-size: 11px;
                         color: Theme.accent;
                         overflow: elide;

@@ -246,6 +246,11 @@ pub enum UiEvent {
     MediaControl(crate::integrations::media_controls::MediaAction),
     TrayControl(crate::integrations::tray::TrayAction),
     ActivateWindow,
+    ToggleIslandHotkey,
+    AutoDuckStatus {
+        active: bool,
+        source: String,
+    },
     ConfigSaved(Result<(), String>),
     UpdateChecked {
         manual: bool,
@@ -775,6 +780,11 @@ where
     let initial_cookies_file = initial_config.cookies_file.clone();
     let initial_page_id = initial_config.account_page_id.clone();
     let initial_prefer_hls = initial_config.prefer_hls;
+    let initial_duck_cfg = crate::audio::AutoDuckConfig {
+        enabled: initial_config.auto_duck_enabled,
+        duck_level: initial_config.auto_duck_level,
+        mode: crate::audio::DuckTriggerMode::from_config(&initial_config.auto_duck_mode),
+    };
 
     rt.spawn(async move {
         // Single shared rustls-tls HTTP client with balanced keep-alive pool across
@@ -945,6 +955,14 @@ where
                 let _ = audio_ev_tx.send(ev);
             },
         ));
+        let mut auto_duck = {
+            let audio_duck = Arc::clone(&audio);
+            let emit_duck = Arc::clone(&emit);
+            crate::audio::AutoDuckController::new(initial_duck_cfg, move |factor, active, source| {
+                audio_duck.set_duck_factor(factor);
+                emit_duck(UiEvent::AutoDuckStatus { active, source });
+            })
+        };
         type ActivePlaySlot = Arc<RwLock<Option<(String, Option<u32>)>>>;
         let active_play: ActivePlaySlot = Arc::new(RwLock::new(None));
 
@@ -1446,6 +1464,7 @@ where
                     });
                 }
                 AppCommand::PlayTrack { track } => {
+                    auto_duck.set_playing(true);
                     let start_at_secs = 0.0f32;
                     let rapid_switch = last_play_at
                         .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(90));
@@ -1533,6 +1552,7 @@ where
                     track,
                     start_at_secs,
                 } => {
+                    auto_duck.set_playing(true);
                     last_play_at = Some(std::time::Instant::now());
 
                     if let Ok(mut guard) = active_play.write() {
@@ -2192,9 +2212,16 @@ where
                         resolver.prefetch_fast(&video_id).await;
                     }));
                 }
-                AppCommand::AudioPause => audio.send(AudioCommand::Pause),
-                AppCommand::AudioResume => audio.send(AudioCommand::Resume),
+                AppCommand::AudioPause => {
+                    auto_duck.set_playing(false);
+                    audio.send(AudioCommand::Pause);
+                }
+                AppCommand::AudioResume => {
+                    auto_duck.set_playing(true);
+                    audio.send(AudioCommand::Resume);
+                }
                 AppCommand::AudioStop => {
+                    auto_duck.set_playing(false);
                     if let Ok(mut guard) = active_play.write() {
                         *guard = None;
                     }
@@ -2250,6 +2277,11 @@ where
                 }
                 AppCommand::UpdateConfig(cfg) => {
                     let cfg = *cfg;
+                    auto_duck.update_config(crate::audio::AutoDuckConfig {
+                        enabled: cfg.auto_duck_enabled,
+                        duck_level: cfg.auto_duck_level,
+                        mode: crate::audio::DuckTriggerMode::from_config(&cfg.auto_duck_mode),
+                    });
                     let next_auth_settings = (
                         cfg.yt_dlp_path.clone(),
                         cfg.cookies_from_browser.clone(),

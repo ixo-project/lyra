@@ -7,8 +7,12 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::core::AppCommand;
 use crate::innertube::{SearchFilter, Track};
 use crate::integrations::discord_rpc::DiscordRpcBridge;
+use crate::integrations::hotkey::GlobalHotkeyBridge;
 use crate::integrations::media_controls::MediaControlsBridge;
+use crate::integrations::tray::TrayBridge;
 use crate::lyrics::LyricsState;
+use crate::ui::island::{ActionSink as IslandActionSink, IslandController};
+use crate::ui::pet::{DesktopPetController, PetActionSink};
 use crate::ui::settings_callbacks::wire_settings;
 use crate::ui::state::{QUEUE_PAGE_SIZE, ShellState, filter_placeholder_by_mood};
 use crate::ui::transfer_callbacks::wire_transfer;
@@ -21,6 +25,12 @@ pub(super) struct UiCtx {
     pub(super) models: Rc<UiModels>,
     pub(super) media: Rc<RefCell<Option<MediaControlsBridge>>>,
     pub(super) discord: Rc<RefCell<DiscordRpcBridge>>,
+    pub(super) hotkey: Rc<RefCell<GlobalHotkeyBridge>>,
+    pub(super) island: Rc<RefCell<IslandController>>,
+    pub(super) island_sink: IslandActionSink,
+    pub(super) pet: Rc<RefCell<DesktopPetController>>,
+    pub(super) pet_sink: PetActionSink,
+    pub(super) tray: Rc<TrayBridge>,
     pub(super) cmd_tx: UnboundedSender<AppCommand>,
 }
 
@@ -35,9 +45,14 @@ impl UiCtx {
             app,
             &self.cmd_tx,
         );
+        let s = self.state.borrow();
+        if s.config.pet_enabled || self.pet.borrow().is_visible() {
+            crate::ui::pet::sync_desktop_pet(&self.pet, &s, &self.pet_sink);
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wire_callbacks(
     app: &AppWindow,
     state: Rc<RefCell<ShellState>>,
@@ -45,6 +60,12 @@ pub(super) fn wire_callbacks(
     models: Rc<UiModels>,
     media: Rc<RefCell<Option<MediaControlsBridge>>>,
     discord: Rc<RefCell<DiscordRpcBridge>>,
+    hotkey: Rc<RefCell<GlobalHotkeyBridge>>,
+    island: Rc<RefCell<IslandController>>,
+    island_sink: IslandActionSink,
+    pet: Rc<RefCell<DesktopPetController>>,
+    pet_sink: PetActionSink,
+    tray: Rc<TrayBridge>,
     cmd_tx: UnboundedSender<AppCommand>,
 ) {
     let ctx = UiCtx {
@@ -53,6 +74,12 @@ pub(super) fn wire_callbacks(
         models,
         media,
         discord,
+        hotkey,
+        island,
+        island_sink,
+        pet,
+        pet_sink,
+        tray,
         cmd_tx,
     };
     wire_navigation(app, &ctx);

@@ -9,6 +9,7 @@ import { AccountSettingsPane } from "account_settings.slint";
 import { DiscordSettingsPane } from "discord_settings.slint";
 import { TransferSettingsPane } from "transfer_settings.slint";
 import { IslandSettingsPane } from "island_settings.slint";
+import { PetSettingsPane } from "pet_settings.slint";
 
 component ModalDivider inherits Rectangle {
     height: 1px;
@@ -55,7 +56,7 @@ component ShortcutRow inherits HorizontalLayout {
 export component SettingsModal inherits Rectangle {
     in-out property <string> active-tab: "discord";
     in-out property <string> settings-search: "";
-    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true];
+    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true, true];
 
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
@@ -80,8 +81,18 @@ export component SettingsModal inherits Rectangle {
     in property <bool> preview-placeholders: false;
     in property <bool> sidebar-collapsed: false;
     in property <string> nav-layout: "sidebar";
+    in property <string> app-icon-pack: "kuro";
+    in property <image> icon-preview-kuro;
+    in property <image> icon-preview-ginger;
+    in property <image> icon-preview-classic;
+    in property <bool> has-icon-previews: false;
     in property <bool> autoplay-enabled: true;
     in property <bool> prefer-hls: false;
+    in property <bool> auto-duck-enabled: false;
+    in property <float> auto-duck-level: 0.25;
+    in property <string> auto-duck-mode: "voice_and_media";
+    in property <bool> auto-duck-active: false;
+    in property <string> auto-duck-source: "";
     in property <bool> lyrics-autoscroll: true;
     in property <bool> lyrics-show-instrumental: true;
     in property <bool> lyrics-romanize: false;
@@ -92,6 +103,13 @@ export component SettingsModal inherits Rectangle {
     in property <bool> island-enabled: false;
     in property <bool> island-floating: false;
     in property <bool> island-smart-hide: true;
+    in property <string> island-game-mode: "hide";
+    in property <string> island-hotkey: "alt+grave";
+    in property <string> island-hotkey-label: "Alt + ~";
+    in property <string> island-hyprland-bind: "bind = ALT, grave, exec, lyra --toggle-island";
+    in property <bool> island-show-linux-bind: false;
+    in property <bool> island-track-peek: true;
+    in property <bool> island-game-click-through: false;
     in property <bool> island-auto-hide-paused: false;
     in property <string> island-position: "top_center";
     in property <string> island-theme: "nyanko";
@@ -102,11 +120,23 @@ export component SettingsModal inherits Rectangle {
     in property <int> island-preview-wave-tick: 0;
     in property <image> island-preview-vinyl-cover;
     in property <bool> has-island-preview-vinyl-cover: false;
+    in property <bool> pet-enabled: false;
+    in property <string> pet-coat: "kuro";
+    in property <string> pet-mode: "roam";
+    in property <string> pet-corner: "bottom_right";
+    in property <string> pet-size: "medium";
+    in property <bool> pet-hide-in-games: true;
+    in property <bool> pet-click-through: false;
+    in property <int> pet-preview-step: 0;
     in property <string> app-version: "0.1.1";
     in property <bool> auto-check-updates: true;
     in property <string> update-channel: "stable";
+    in property <string> update-channel-hint: "Stable tracks official releases; Dev includes pre-release test builds.";
+    in property <string> update-default-summary: "Checks GitHub Releases for newer builds.";
     in property <bool> update-checking: false;
     in property <bool> update-available: false;
+    in property <bool> update-ready-to-restart: false;
+    in property <string> update-action-label: "Update Now";
     in property <string> update-latest-version: "";
     in property <string> update-status-note: "";
     in property <bool> update-installing: false;
@@ -142,12 +172,16 @@ export component SettingsModal inherits Rectangle {
     callback toggle-glass-mode();
     callback toggle-sidebar();
     callback set-nav-layout(string);
+    callback set-app-icon-pack(string);
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
     callback toggle-hq-thumbnails();
     callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
+    callback toggle-auto-duck-enabled();
+    callback set-auto-duck-level(float);
+    callback set-auto-duck-mode(string);
     callback toggle-lyrics-autoscroll();
     callback toggle-lyrics-instrumental();
     callback toggle-lyrics-romanize();
@@ -155,6 +189,13 @@ export component SettingsModal inherits Rectangle {
     callback toggle-island-enabled();
     callback toggle-island-floating();
     callback toggle-island-smart-hide();
+    callback set-island-game-mode(string);
+    callback set-island-hotkey(string);
+    callback capture-island-hotkey(string, bool, bool, bool, bool);
+    callback copy-island-hyprland-bind();
+    callback test-island-peek();
+    callback toggle-island-track-peek();
+    callback toggle-island-game-click-through();
     callback toggle-island-auto-hide-paused();
     callback set-island-position(string);
     callback set-island-theme(string);
@@ -162,6 +203,14 @@ export component SettingsModal inherits Rectangle {
     callback set-island-opacity(float);
     callback set-island-blur-mode(string);
     callback island-preview-active(bool);
+    callback toggle-pet-enabled();
+    callback set-pet-coat(string);
+    callback set-pet-mode(string);
+    callback set-pet-corner(string);
+    callback set-pet-size(string);
+    callback toggle-pet-hide-in-games();
+    callback toggle-pet-click-through();
+    callback pet-preview-active(bool);
     callback save-yt-dlp-path(string);
     callback start-google-login();
     callback sign-out-account();
@@ -203,29 +252,33 @@ export component SettingsModal inherits Rectangle {
                     ? "Appearance"
                     : (root.active-tab == "island"
                         ? "Lyra Island"
-                        : (root.active-tab == "account"
-                            ? "Account"
-                            : (root.active-tab == "connections"
-                                ? "Connections"
-                                : (root.active-tab == "discord"
-                                    ? "Discord"
-                                    : (root.active-tab == "general"
-                                        ? "General"
-                                        : (root.active-tab == "downloads"
-                                            ? "Downloads"
-                                            : (root.active-tab == "shortcuts"
-                                                ? "Keyboard shortcuts"
-                                                : "About"))))))))));
+                        : (root.active-tab == "pet"
+                            ? "Desktop Pet"
+                            : (root.active-tab == "account"
+                                ? "Account"
+                                : (root.active-tab == "connections"
+                                    ? "Connections"
+                                    : (root.active-tab == "discord"
+                                        ? "Discord"
+                                        : (root.active-tab == "general"
+                                            ? "General"
+                                            : (root.active-tab == "downloads"
+                                                ? "Downloads"
+                                                : (root.active-tab == "shortcuts"
+                                                    ? "Keyboard shortcuts"
+                                                    : "About")))))))))));
 
     property <length> nav-scroll-y: 0px;
     property <length> body-scroll-y: 0px;
 
     init => {
         root.island-preview-active(root.active-tab == "island");
+        root.pet-preview-active(root.active-tab == "pet");
     }
     changed active-tab => {
         root.body-scroll-y = 0px;
         root.island-preview-active(root.active-tab == "island");
+        root.pet-preview-active(root.active-tab == "pet");
     }
 
     width: 100%;
@@ -395,8 +448,8 @@ export component SettingsModal inherits Rectangle {
                             }
 
                             // Group: Look
-                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] : Rectangle { height: 6px; }
-                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] : Text {
+                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] || root.tab-vis[12] : Rectangle { height: 6px; }
+                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] || root.tab-vis[12] : Text {
                                 text: "Look";
                                 font-size: 11px;
                                 font-weight: 700;
@@ -426,6 +479,15 @@ export component SettingsModal inherits Rectangle {
                                 clicked => { root.active-tab = "island"; }
                                 MusicNoteIcon {
                                     tint: root.active-tab == "island" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
+                            if root.tab-vis[12] : SidebarNavItem {
+                                label: "Desktop Pet";
+                                active: root.active-tab == "pet";
+                                clicked => { root.active-tab = "pet"; }
+                                HomeIcon {
+                                    tint: root.active-tab == "pet" ? Theme.accent : Theme.text-muted;
                                     icon-size: 15px;
                                 }
                             }
@@ -625,30 +687,190 @@ export component SettingsModal inherits Rectangle {
                                 easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                             }
 
-                        if root.active-tab == "playback" : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-elevated;
-                            border-width: 1px;
-                            border-color: Theme.border-glass;
+                        if root.active-tab == "playback" : VerticalLayout {
+                            spacing: 14px;
 
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 14px;
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Autoplay Radio";
-                                    description: "Automatically queue similar songs from YouTube Music Radio when your queue runs low.";
-                                    checked: root.autoplay-enabled;
-                                    toggled => { root.toggle-autoplay(); }
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+
+                                    SettingSwitchRow {
+                                        title: "Autoplay Radio";
+                                        description: "Automatically queue similar songs from YouTube Music Radio when your queue runs low.";
+                                        checked: root.autoplay-enabled;
+                                        toggled => { root.toggle-autoplay(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Segmented HLS audio (itag=234)";
+                                        description: "Use low-memory segmented AAC streaming to bypass YouTube 1 MiB progressive cutoffs.";
+                                        checked: root.prefer-hls;
+                                        toggled => { root.toggle-prefer-hls(); }
+                                    }
                                 }
+                            }
 
-                                ModalDivider {}
+                            // Auto-Duck Volume card (opt-in, 0% CPU when disabled or paused)
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Segmented HLS audio (itag=234)";
-                                    description: "Use low-memory segmented AAC streaming to bypass YouTube 1 MiB progressive cutoffs.";
-                                    checked: root.prefer-hls;
-                                    toggled => { root.toggle-prefer-hls(); }
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+
+                                    SettingSwitchRow {
+                                        title: "Auto-Duck Volume";
+                                        description: "Smoothly lower Lyra volume when voice calls, microphone capture, or other videos play, then fade back up after silence (0% CPU when off or paused).";
+                                        checked: root.auto-duck-enabled;
+                                        toggled => { root.toggle-auto-duck-enabled(); }
+                                    }
+
+                                    if root.auto-duck-enabled : ModalDivider {}
+
+                                    if root.auto-duck-enabled : VerticalLayout {
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "Trigger Source";
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.auto-duck-active
+                                                    ? ("Ducking (" + (root.auto-duck-source != "" ? root.auto-duck-source : "External audio") + ")")
+                                                    : (root.is-playing ? "Monitoring active" : "Idle while paused");
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.auto-duck-active ? Theme.accent : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            for dm in [
+                                                { id: "voice_and_media", label: "Calls, Mic & Videos", desc: "Ducks for Discord, mic, meetings, and playing browser/media videos." },
+                                                { id: "voice_only", label: "Calls & Mic only", desc: "Ducks only when your mic or a voice/meeting app (Discord, Zoom, Teams) is active." },
+                                            ] : Rectangle {
+                                                horizontal-stretch: 1;
+                                                border-radius: Theme.radius-sm;
+                                                background: root.auto-duck-mode == dm.id ? Theme.bg-active : Theme.bg-canvas;
+                                                border-width: root.auto-duck-mode == dm.id ? 2px : 1px;
+                                                border-color: root.auto-duck-mode == dm.id ? Theme.accent : Theme.border-subtle;
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.set-auto-duck-mode(dm.id); }
+                                                }
+                                                VerticalLayout {
+                                                    padding: 10px;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: dm.label;
+                                                        font-size: 12px;
+                                                        font-weight: 700;
+                                                        color: root.auto-duck-mode == dm.id ? Theme.accent : Theme.text-primary;
+                                                    }
+                                                    Text {
+                                                        text: dm.desc;
+                                                        font-size: 10.5px;
+                                                        color: Theme.text-muted;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.auto-duck-enabled : ModalDivider {}
+
+                                    if root.auto-duck-enabled : VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "Ducked Volume Level";
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: Math.round(root.auto-duck-level * 100) + "%";
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                color: Theme.accent;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Percentage of your normal Lyra volume kept while ducking is active.";
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            height: 22px;
+                                            Text { text: "5%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 22px;
+                                                background: transparent;
+                                                Rectangle {
+                                                    x: 0px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: parent.width;
+                                                    height: 6px;
+                                                    border-radius: Theme.radius-pill;
+                                                    background: Theme.bg-canvas;
+                                                    border-width: 1px;
+                                                    border-color: Theme.border-subtle;
+                                                    Rectangle {
+                                                        x: 0px;
+                                                        y: 0px;
+                                                        width: parent.width * clamp((root.auto-duck-level - 0.05) / 0.70, 0.0, 1.0);
+                                                        height: parent.height;
+                                                        border-radius: Theme.radius-pill;
+                                                        background: Theme.accent;
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    x: clamp(parent.width * clamp((root.auto-duck-level - 0.05) / 0.70, 0.0, 1.0) - 7px, 0px, parent.width - 14px);
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 14px;
+                                                    height: 14px;
+                                                    border-radius: 99px;
+                                                    background: Theme.accent;
+                                                    border-width: 2px;
+                                                    border-color: Theme.bg-elevated;
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    pointer-event(ev) => {
+                                                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) && self.width > 1px {
+                                                            root.set-auto-duck-level(0.05 + clamp(self.mouse-x / self.width, 0.0, 1.0) * 0.70);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text { text: "75%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -823,6 +1045,13 @@ export component SettingsModal inherits Rectangle {
                             island-enabled: root.island-enabled;
                             island-floating: root.island-floating;
                             island-smart-hide: root.island-smart-hide;
+                            island-game-mode: root.island-game-mode;
+                            island-hotkey: root.island-hotkey;
+                            island-hotkey-label: root.island-hotkey-label;
+                            island-hyprland-bind: root.island-hyprland-bind;
+                            island-show-linux-bind: root.island-show-linux-bind;
+                            island-track-peek: root.island-track-peek;
+                            island-game-click-through: root.island-game-click-through;
                             island-auto-hide-paused: root.island-auto-hide-paused;
                             island-position: root.island-position;
                             island-theme: root.island-theme;
@@ -844,12 +1073,38 @@ export component SettingsModal inherits Rectangle {
                             toggle-island-enabled => { root.toggle-island-enabled(); }
                             toggle-island-floating => { root.toggle-island-floating(); }
                             toggle-island-smart-hide => { root.toggle-island-smart-hide(); }
+                            set-island-game-mode(m) => { root.set-island-game-mode(m); }
+                            set-island-hotkey(h) => { root.set-island-hotkey(h); }
+                            capture-island-hotkey(t, a, c, sh, m) => { root.capture-island-hotkey(t, a, c, sh, m); }
+                            copy-island-hyprland-bind => { root.copy-island-hyprland-bind(); }
+                            test-island-peek => { root.test-island-peek(); }
+                            toggle-island-track-peek => { root.toggle-island-track-peek(); }
+                            toggle-island-game-click-through => { root.toggle-island-game-click-through(); }
                             toggle-island-auto-hide-paused => { root.toggle-island-auto-hide-paused(); }
                             set-island-position(p) => { root.set-island-position(p); }
                             set-island-theme(t) => { root.set-island-theme(t); }
                             set-island-glass-style(g) => { root.set-island-glass-style(g); }
                             set-island-opacity(o) => { root.set-island-opacity(o); }
                             set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
+                        }
+
+                        if root.active-tab == "pet" : PetSettingsPane {
+                            pet-enabled: root.pet-enabled;
+                            pet-coat: root.pet-coat;
+                            pet-mode: root.pet-mode;
+                            pet-corner: root.pet-corner;
+                            pet-size: root.pet-size;
+                            pet-hide-in-games: root.pet-hide-in-games;
+                            pet-click-through: root.pet-click-through;
+                            preview-step: root.pet-preview-step;
+                            is-playing: root.is-playing;
+                            toggle-pet-enabled => { root.toggle-pet-enabled(); }
+                            set-pet-coat(c) => { root.set-pet-coat(c); }
+                            set-pet-mode(m) => { root.set-pet-mode(m); }
+                            set-pet-corner(p) => { root.set-pet-corner(p); }
+                            set-pet-size(s) => { root.set-pet-size(s); }
+                            toggle-pet-hide-in-games => { root.toggle-pet-hide-in-games(); }
+                            toggle-pet-click-through => { root.toggle-pet-click-through(); }
                         }
 
                         if root.active-tab == "appearance" : VerticalLayout {
@@ -970,10 +1225,187 @@ export component SettingsModal inherits Rectangle {
                                                     color: root.nav-layout == "topbar" ? Theme.accent : Theme.text-primary;
                                                 }
                                                 Text {
-                                                    text: "No sidebar at all — full-width stage.";
+                                                    text: "No sidebar at all. Full-width stage.";
                                                     font-size: 11px;
                                                     color: Theme.text-muted;
                                                     wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Selectable App Icon & Mascot Pack (live window, tray & mascot swap, 0 extra idle RAM)
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "App Icon & Mascot Pack";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: "Updates the window icon, system tray icon, and in-app cat illustrations live. Only the selected pack stays decoded in RAM.";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+
+                                        // Pack 1: IXO Kuro
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.app-icon-pack == "kuro" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.app-icon-pack == "kuro" ? 2px : 1px;
+                                            border-color: root.app-icon-pack == "kuro" ? Theme.accent : Theme.border-subtle;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-app-icon-pack("kuro"); }
+                                            }
+                                            HorizontalLayout {
+                                                padding: 10px;
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 40px;
+                                                    height: 40px;
+                                                    border-radius: 10px;
+                                                    background: Theme.bg-elevated;
+                                                    clip: true;
+                                                    if root.has-icon-previews : Image {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        source: root.icon-preview-kuro;
+                                                        image-fit: ImageFit.contain;
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: "IXO Kuro";
+                                                        font-size: 12.5px;
+                                                        font-weight: 700;
+                                                        color: root.app-icon-pack == "kuro" ? Theme.accent : Theme.text-primary;
+                                                    }
+                                                    Text {
+                                                        text: "Default black cat";
+                                                        font-size: 10.5px;
+                                                        color: Theme.text-muted;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Pack 2: IXO Ginger
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.app-icon-pack == "ginger" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.app-icon-pack == "ginger" ? 2px : 1px;
+                                            border-color: root.app-icon-pack == "ginger" ? Theme.accent : Theme.border-subtle;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-app-icon-pack("ginger"); }
+                                            }
+                                            HorizontalLayout {
+                                                padding: 10px;
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 40px;
+                                                    height: 40px;
+                                                    border-radius: 10px;
+                                                    background: Theme.bg-elevated;
+                                                    clip: true;
+                                                    if root.has-icon-previews : Image {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        source: root.icon-preview-ginger;
+                                                        image-fit: ImageFit.contain;
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: "IXO Ginger";
+                                                        font-size: 12.5px;
+                                                        font-weight: 700;
+                                                        color: root.app-icon-pack == "ginger" ? Theme.accent : Theme.text-primary;
+                                                    }
+                                                    Text {
+                                                        text: "Warm cafe tabby";
+                                                        font-size: 10.5px;
+                                                        color: Theme.text-muted;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Pack 3: Classic
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.app-icon-pack == "classic" ? Theme.bg-active : Theme.bg-canvas;
+                                            border-width: root.app-icon-pack == "classic" ? 2px : 1px;
+                                            border-color: root.app-icon-pack == "classic" ? Theme.accent : Theme.border-subtle;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.set-app-icon-pack("classic"); }
+                                            }
+                                            HorizontalLayout {
+                                                padding: 10px;
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 40px;
+                                                    height: 40px;
+                                                    border-radius: 10px;
+                                                    background: Theme.bg-elevated;
+                                                    clip: true;
+                                                    if root.has-icon-previews : Image {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        source: root.icon-preview-classic;
+                                                        image-fit: ImageFit.contain;
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: "Classic";
+                                                        font-size: 12.5px;
+                                                        font-weight: 700;
+                                                        color: root.app-icon-pack == "classic" ? Theme.accent : Theme.text-primary;
+                                                    }
+                                                    Text {
+                                                        text: "Original Lyra badge";
+                                                        font-size: 10.5px;
+                                                        color: Theme.text-muted;
+                                                        wrap: word-wrap;
+                                                    }
                                                 }
                                             }
                                         }
@@ -1323,17 +1755,19 @@ export component SettingsModal inherits Rectangle {
                                             spacing: 3px;
 
                                             Text {
-                                                text: root.update-available
-                                                    ? ("Update available: Lyra " + root.update-latest-version)
-                                                    : "Software Updates";
+                                                text: root.update-ready-to-restart
+                                                    ? "Update installed: restart required"
+                                                    : (root.update-available
+                                                        ? ("Update available: Lyra " + root.update-latest-version)
+                                                        : "Software Updates");
                                                 font-size: 13px;
                                                 font-weight: 700;
-                                                color: root.update-available ? Theme.accent : Theme.text-primary;
+                                                color: (root.update-available || root.update-ready-to-restart) ? Theme.accent : Theme.text-primary;
                                             }
                                             Text {
                                                 text: root.update-status-note != ""
                                                     ? root.update-status-note
-                                                    : "Windows updates install silently in the background with no setup wizard.";
+                                                    : root.update-default-summary;
                                                 font-size: 12px;
                                                 color: Theme.text-muted;
                                                 wrap: word-wrap;
@@ -1349,14 +1783,14 @@ export component SettingsModal inherits Rectangle {
                                                 clicked => { root.open-whats-new(); }
                                             }
 
-                                            if root.update-available : PillButton {
-                                                text: root.update-installing ? "Updating..." : "Update Now";
+                                            if root.update-available || root.update-ready-to-restart : PillButton {
+                                                text: root.update-installing ? "Updating..." : root.update-action-label;
                                                 primary: true;
                                                 enabled: !root.update-installing;
                                                 clicked => { root.install-update(); }
                                             }
 
-                                            if !root.update-available : PillButton {
+                                            if !root.update-available && !root.update-ready-to-restart : PillButton {
                                                 text: root.update-checking ? "Checking..." : "Check Updates";
                                                 primary: true;
                                                 enabled: !root.update-checking;
@@ -1407,7 +1841,7 @@ export component SettingsModal inherits Rectangle {
                                                 color: Theme.text-primary;
                                             }
                                             Text {
-                                                text: "Stable tracks official releases; Dev includes pre-release test builds.";
+                                                text: root.update-channel-hint;
                                                 font-size: 12px;
                                                 color: Theme.text-muted;
                                                 wrap: word-wrap;

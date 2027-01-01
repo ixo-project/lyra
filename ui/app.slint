@@ -21,12 +21,13 @@ import { LibraryView, DownloadsView } from "library_views.slint";
 import { SpicyLyricsStage } from "lyrics_stage.slint";
 import { TransferView } from "transfer_view.slint";
 import { LyraIslandWindow } from "island.slint";
+import { LyraPetWindow } from "pet.slint";
 
 export {
     TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
     TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
     SearchSuggestionQueryItem, SearchSuggestionEntityItem,
-    LyraIslandWindow
+    LyraIslandWindow, LyraPetWindow
 }
 
 export component AppWindow inherits Window {
@@ -45,6 +46,7 @@ export component AppWindow inherits Window {
     in-out property <bool> dynamic-color <=> Theme.dynamic-color;
     in-out property <bool> cat-icons <=> Theme.cat-icons;
     in-out property <bool> app-entered: false;
+    in-out property <bool> tray-hidden: false;
     in-out property <bool> page-entering: false;
     in-out property <bool> has-dynamic-cover <=> Theme.has-dynamic-cover;
     in-out property <color> dynamic-accent <=> Theme.dynamic-accent;
@@ -59,6 +61,11 @@ export component AppWindow inherits Window {
     in-out property <string> active-view: "home";
     in-out property <bool> sidebar-collapsed: false;
     in-out property <string> nav-layout: "sidebar";
+    in-out property <string> app-icon-pack: "kuro";
+    in-out property <image> icon-preview-kuro;
+    in-out property <image> icon-preview-ginger;
+    in-out property <image> icon-preview-classic;
+    in-out property <bool> has-icon-previews: false;
     in-out property <string> right-drawer: "";
     in property <bool> can-go-back: false;
     in property <bool> can-go-forward: false;
@@ -84,7 +91,7 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-open: false;
     in-out property <string> settings-tab: "discord";
     in-out property <string> settings-search: "";
-    in property <[bool]> settings-tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true];
+    in property <[bool]> settings-tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true, true];
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
     in-out property <string> cookies-file: "";
@@ -146,6 +153,11 @@ export component AppWindow inherits Window {
     in property <[TransferCandidateItem]> inspect-candidates: [];
     in-out property <bool> autoplay-enabled: true;
     in-out property <bool> prefer-hls: false;
+    in-out property <bool> auto-duck-enabled: false;
+    in-out property <float> auto-duck-level: 0.25;
+    in-out property <string> auto-duck-mode: "voice_and_media";
+    in-out property <bool> auto-duck-active: false;
+    in-out property <string> auto-duck-source: "";
     in-out property <bool> lyrics-autoscroll: true;
     in-out property <bool> lyrics-show-instrumental: true;
     in-out property <bool> lyrics-romanize: false;
@@ -158,6 +170,13 @@ export component AppWindow inherits Window {
     in-out property <bool> island-enabled: false;
     in-out property <bool> island-floating: false;
     in-out property <bool> island-smart-hide: true;
+    in-out property <string> island-game-mode: "hide";
+    in-out property <string> island-hotkey: "alt+grave";
+    in-out property <string> island-hotkey-label: "Alt + ~";
+    in-out property <string> island-hyprland-bind: "bind = ALT, grave, exec, lyra --toggle-island";
+    in-out property <bool> island-show-linux-bind: false;
+    in-out property <bool> island-track-peek: true;
+    in-out property <bool> island-game-click-through: false;
     in-out property <bool> island-auto-hide-paused: false;
     in-out property <string> island-position: "top_center";
     in-out property <string> island-theme: "nyanko";
@@ -168,11 +187,24 @@ export component AppWindow inherits Window {
     in-out property <int> island-preview-wave-tick: 0;
     in-out property <image> island-preview-vinyl-cover;
     in-out property <bool> has-island-preview-vinyl-cover: false;
+    in-out property <bool> pet-enabled: false;
+    in-out property <string> pet-coat: "kuro";
+    in-out property <string> pet-mode: "roam";
+    in-out property <string> pet-corner: "bottom_right";
+    in-out property <string> pet-size: "medium";
+    in-out property <bool> pet-hide-in-games: true;
+    in-out property <bool> pet-click-through: false;
+    in-out property <int> pet-preview-step: 0;
     in property <string> app-version: "0.1.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-channel: "stable";
+    in property <string> update-channel-hint: "Stable tracks official releases; Dev includes pre-release test builds.";
+    in property <string> update-default-summary: "Checks GitHub Releases for newer builds.";
     in property <bool> update-checking: false;
     in property <bool> update-available: false;
+    in property <bool> update-ready-to-restart: false;
+    in property <string> update-action-label: "Update now";
+    in property <string> update-method-label: "Silent in-place update";
     in property <string> update-latest-version: "";
     in property <string> update-status-note: "";
     in property <bool> update-installing: false;
@@ -355,12 +387,16 @@ export component AppWindow inherits Window {
     callback toggle-dark-mode();
     callback toggle-glass-mode();
     callback set-nav-layout(string);
+    callback set-app-icon-pack(string);
     callback toggle-dynamic-color();
     callback toggle-cat-icons();
     callback toggle-hq-thumbnails();
     callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
+    callback toggle-auto-duck-enabled();
+    callback set-auto-duck-level(float);
+    callback set-auto-duck-mode(string);
     callback toggle-lyrics-autoscroll();
     callback toggle-lyrics-instrumental();
     callback toggle-lyrics-romanize();
@@ -368,6 +404,13 @@ export component AppWindow inherits Window {
     callback toggle-island-enabled();
     callback toggle-island-floating();
     callback toggle-island-smart-hide();
+    callback set-island-game-mode(string);
+    callback set-island-hotkey(string);
+    callback capture-island-hotkey(string, bool, bool, bool, bool);
+    callback copy-island-hyprland-bind();
+    callback test-island-peek();
+    callback toggle-island-track-peek();
+    callback toggle-island-game-click-through();
     callback toggle-island-auto-hide-paused();
     callback set-island-position(string);
     callback set-island-theme(string);
@@ -375,6 +418,14 @@ export component AppWindow inherits Window {
     callback set-island-opacity(float);
     callback set-island-blur-mode(string);
     callback island-preview-active(bool);
+    callback toggle-pet-enabled();
+    callback set-pet-coat(string);
+    callback set-pet-mode(string);
+    callback set-pet-corner(string);
+    callback set-pet-size(string);
+    callback toggle-pet-hide-in-games();
+    callback toggle-pet-click-through();
+    callback pet-preview-active(bool);
     callback toggle-auto-check-updates();
     callback set-update-channel(string);
     callback check-for-updates();
@@ -621,8 +672,9 @@ export component AppWindow inherits Window {
         }
 
         // Floating Frosted Island Layout (10px outer frame + 10px translucent gaps)
-        // Visible one-shot 380ms startup fade + rise after Wayland/Win32 maps the window -> 0% idle CPU.
-        VerticalLayout {
+        // Unmounts completely while minimized to tray (`tray-hidden == true`) so AppWindow holds
+        // zero live child widget trees in RAM while Lyra runs in the background!
+        if !root.tray-hidden : VerticalLayout {
         x: 0px;
         y: root.app-entered ? 0px : 30px;
         width: 100%;
@@ -646,6 +698,7 @@ export component AppWindow inherits Window {
                 transfer-badge: root.transfer-badge;
                 transfer-progress-ratio: root.transfer-progress-ratio;
                 update-available: root.update-available;
+                update-ready-to-restart: root.update-ready-to-restart;
                 update-version: root.update-latest-version;
                 update-installing: root.update-installing;
                 update-download-progress: root.update-download-progress;
@@ -687,6 +740,7 @@ export component AppWindow inherits Window {
                         nav-layout: root.nav-layout;
                         transfer-badge: root.transfer-badge;
                         update-available: root.update-available;
+                        update-ready-to-restart: root.update-ready-to-restart;
                         update-version: root.update-latest-version;
                         settings-open: root.settings-open;
                         is-authenticated: root.is-authenticated;
@@ -1540,8 +1594,18 @@ export component AppWindow inherits Window {
             preview-placeholders: root.preview-placeholders;
             sidebar-collapsed: root.sidebar-collapsed;
             nav-layout: root.nav-layout;
+            app-icon-pack: root.app-icon-pack;
+            icon-preview-kuro: root.icon-preview-kuro;
+            icon-preview-ginger: root.icon-preview-ginger;
+            icon-preview-classic: root.icon-preview-classic;
+            has-icon-previews: root.has-icon-previews;
             autoplay-enabled: root.autoplay-enabled;
             prefer-hls: root.prefer-hls;
+            auto-duck-enabled: root.auto-duck-enabled;
+            auto-duck-level: root.auto-duck-level;
+            auto-duck-mode: root.auto-duck-mode;
+            auto-duck-active: root.auto-duck-active;
+            auto-duck-source: root.auto-duck-source;
             lyrics-autoscroll: root.lyrics-autoscroll;
             lyrics-show-instrumental: root.lyrics-show-instrumental;
             lyrics-romanize: root.lyrics-romanize;
@@ -1552,6 +1616,13 @@ export component AppWindow inherits Window {
             island-enabled: root.island-enabled;
             island-floating: root.island-floating;
             island-smart-hide: root.island-smart-hide;
+            island-game-mode: root.island-game-mode;
+            island-hotkey: root.island-hotkey;
+            island-hotkey-label: root.island-hotkey-label;
+            island-hyprland-bind: root.island-hyprland-bind;
+            island-show-linux-bind: root.island-show-linux-bind;
+            island-track-peek: root.island-track-peek;
+            island-game-click-through: root.island-game-click-through;
             island-auto-hide-paused: root.island-auto-hide-paused;
             island-position: root.island-position;
             island-theme: root.island-theme;
@@ -1562,11 +1633,23 @@ export component AppWindow inherits Window {
             island-preview-wave-tick: root.island-preview-wave-tick;
             island-preview-vinyl-cover: root.island-preview-vinyl-cover;
             has-island-preview-vinyl-cover: root.has-island-preview-vinyl-cover;
+            pet-enabled: root.pet-enabled;
+            pet-coat: root.pet-coat;
+            pet-mode: root.pet-mode;
+            pet-corner: root.pet-corner;
+            pet-size: root.pet-size;
+            pet-hide-in-games: root.pet-hide-in-games;
+            pet-click-through: root.pet-click-through;
+            pet-preview-step: root.pet-preview-step;
             app-version: root.app-version;
             auto-check-updates: root.auto-check-updates;
             update-channel: root.update-channel;
+            update-channel-hint: root.update-channel-hint;
+            update-default-summary: root.update-default-summary;
             update-checking: root.update-checking;
             update-available: root.update-available;
+            update-ready-to-restart: root.update-ready-to-restart;
+            update-action-label: root.update-action-label;
             update-latest-version: root.update-latest-version;
             update-status-note: root.update-status-note;
             update-installing: root.update-installing;
@@ -1600,12 +1683,16 @@ export component AppWindow inherits Window {
             toggle-glass-mode => { root.toggle-glass-mode(); }
             toggle-sidebar => { root.toggle-sidebar(); }
             set-nav-layout(m) => { root.set-nav-layout(m); }
+            set-app-icon-pack(p) => { root.set-app-icon-pack(p); }
             toggle-dynamic-color => { root.toggle-dynamic-color(); }
             toggle-cat-icons => { root.toggle-cat-icons(); }
             toggle-hq-thumbnails => { root.toggle-hq-thumbnails(); }
             toggle-smooth-scrolling => { root.toggle-smooth-scrolling(); }
             toggle-autoplay => { root.toggle-autoplay(); }
             toggle-prefer-hls => { root.toggle-prefer-hls(); }
+            toggle-auto-duck-enabled => { root.toggle-auto-duck-enabled(); }
+            set-auto-duck-level(v) => { root.set-auto-duck-level(v); }
+            set-auto-duck-mode(m) => { root.set-auto-duck-mode(m); }
             toggle-lyrics-autoscroll => { root.toggle-lyrics-autoscroll(); }
             toggle-lyrics-instrumental => { root.toggle-lyrics-instrumental(); }
             toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
@@ -1613,6 +1700,13 @@ export component AppWindow inherits Window {
             toggle-island-enabled => { root.toggle-island-enabled(); }
             toggle-island-floating => { root.toggle-island-floating(); }
             toggle-island-smart-hide => { root.toggle-island-smart-hide(); }
+            set-island-game-mode(m) => { root.set-island-game-mode(m); }
+            set-island-hotkey(h) => { root.set-island-hotkey(h); }
+            capture-island-hotkey(t, a, c, sh, m) => { root.capture-island-hotkey(t, a, c, sh, m); }
+            copy-island-hyprland-bind => { root.copy-island-hyprland-bind(); }
+            test-island-peek => { root.test-island-peek(); }
+            toggle-island-track-peek => { root.toggle-island-track-peek(); }
+            toggle-island-game-click-through => { root.toggle-island-game-click-through(); }
             toggle-island-auto-hide-paused => { root.toggle-island-auto-hide-paused(); }
             set-island-position(pos) => { root.set-island-position(pos); }
             set-island-theme(t) => { root.set-island-theme(t); }
@@ -1620,6 +1714,14 @@ export component AppWindow inherits Window {
             set-island-opacity(o) => { root.set-island-opacity(o); }
             set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
             island-preview-active(a) => { root.island-preview-active(a); }
+            toggle-pet-enabled => { root.toggle-pet-enabled(); }
+            set-pet-coat(c) => { root.set-pet-coat(c); }
+            set-pet-mode(m) => { root.set-pet-mode(m); }
+            set-pet-corner(p) => { root.set-pet-corner(p); }
+            set-pet-size(s) => { root.set-pet-size(s); }
+            toggle-pet-hide-in-games => { root.toggle-pet-hide-in-games(); }
+            toggle-pet-click-through => { root.toggle-pet-click-through(); }
+            pet-preview-active(a) => { root.pet-preview-active(a); }
             save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
             start-google-login => { root.start-google-login(); }
             sign-out-account => { root.sign-out-account(); }
@@ -1664,6 +1766,9 @@ export component AppWindow inherits Window {
             version-label: root.whats-new-version;
             current-version: root.app-version;
             is-update-available: root.whats-new-for-update;
+            is-ready-to-restart: root.update-ready-to-restart;
+            action-label: root.update-action-label;
+            method-label: root.update-method-label;
             is-updating: root.update-installing;
             download-progress: root.update-download-progress;
             status-note: root.update-status-note;

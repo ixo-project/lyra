@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { SettingSwitchRow } from "components.slint";
-import { IslandContent } from "island.slint";
+import { IslandContent, NotchShell } from "island.slint";
 
 component PaneDivider inherits Rectangle {
     height: 1px;
@@ -13,6 +13,13 @@ export component IslandSettingsPane inherits VerticalLayout {
     in property <bool> island-enabled: false;
     in property <bool> island-floating: false;
     in property <bool> island-smart-hide: true;
+    in property <string> island-game-mode: "hide";
+    in property <string> island-hotkey: "alt+grave";
+    in property <string> island-hotkey-label: "Alt + ~";
+    in property <string> island-hyprland-bind: "bind = ALT, grave, exec, lyra --toggle-island";
+    in property <bool> island-show-linux-bind: false;
+    in property <bool> island-track-peek: true;
+    in property <bool> island-game-click-through: false;
     in property <bool> island-auto-hide-paused: false;
     in property <string> island-position: "top_center";
     in property <string> island-theme: "nyanko";
@@ -39,6 +46,13 @@ export component IslandSettingsPane inherits VerticalLayout {
     callback toggle-island-enabled();
     callback toggle-island-floating();
     callback toggle-island-smart-hide();
+    callback set-island-game-mode(string);
+    callback set-island-hotkey(string);
+    callback capture-island-hotkey(string, bool, bool, bool, bool);
+    callback copy-island-hyprland-bind();
+    callback test-island-peek();
+    callback toggle-island-track-peek();
+    callback toggle-island-game-click-through();
     callback toggle-island-auto-hide-paused();
     callback set-island-position(string);
     callback set-island-theme(string);
@@ -46,6 +60,8 @@ export component IslandSettingsPane inherits VerticalLayout {
     callback set-island-opacity(float);
     callback set-island-blur-mode(string);
 
+    property <bool> recording-hotkey: false;
+    property <bool> copied-bind-flash: false;
     property <bool> preview-expanded: true;
     property <bool> preview-playing: true;
     property <bool> preview-liked: true;
@@ -91,8 +107,8 @@ export component IslandSettingsPane inherits VerticalLayout {
             SettingSwitchRow {
                 title: "Floating Mode (Detached Pill)";
                 description: root.island-floating
-                    ? "ON — floats detached from the screen edge with full rounded corners."
-                    : "OFF — Docked Notch fused flush to the screen edge (flat inner edge, curved outer corners).";
+                    ? "ON: floats detached from the screen edge with full rounded corners."
+                    : "OFF: Docked Notch fused flush to the screen edge with curved concave shoulders.";
                 checked: root.island-floating;
                 toggled => { root.toggle-island-floating(); }
             }
@@ -194,7 +210,6 @@ export component IslandSettingsPane inherits VerticalLayout {
                 border-width: 1px;
                 border-color: Theme.border-subtle;
                 clip: true;
-                animate height { duration: 180ms; easing: ease-out; }
 
                 Rectangle {
                     x: 42px; y: -18px; width: 120px; height: 120px;
@@ -207,84 +222,84 @@ export component IslandSettingsPane inherits VerticalLayout {
                     background: Theme.dark-mode ? #fbbf2434 : #fb923c40;
                 }
 
-                // Exact WYSIWYG IslandContent preview (spins vinyl, ripples spectrum, docks flush + concave S-curve ears!)
-                preview-island := IslandContent {
-                    x: (parent.width - self.width) / 2;
+                // Unified WYSIWYG Island shell + content preview (integer-snapped for crisp ear joins)
+                preview-frame := Rectangle {
+                    property <length> ear: root.island-floating ? 0px : 18px;
+                    property <length> body-w: Math.floor(
+                        (root.preview-expanded
+                            ? min(parent.width - 48px, 476px)
+                            : min(parent.width - 48px, 364px)) / 1px
+                    ) * 1px;
+                    x: Math.floor((parent.width - self.width) / 2px) * 1px;
                     y: root.island-floating
-                        ? (parent.height - self.height) / 2
+                        ? Math.floor((parent.height - self.height) / 2px) * 1px
                         : (root.is-top-snap ? 0px : parent.height - self.height);
-                    width: root.preview-expanded
-                        ? min(parent.width - 48px, 476px)
-                        : min(parent.width - 48px, 364px);
+                    width: self.body-w + self.ear * 2;
                     height: root.preview-expanded ? 176px : 46px;
-                    animate y { duration: 180ms; easing: ease-out; }
-                    dark-mode: Theme.dark-mode;
-                    island-theme: root.island-theme;
-                    glass-style: root.island-glass-style;
-                    glass-opacity: root.island-opacity;
-                    blur-mode: root.island-blur-mode;
-                    island-floating: root.island-floating;
-                    is-top-snap: root.is-top-snap;
-                    show-expanded: root.preview-expanded;
-                    draw-shell: true;
-                    is-playing: root.preview-playing;
-                    is-liked: root.preview-liked;
-                    has-track: true;
-                    has-cover: root.has-live-track && root.now-has-cover;
-                    cover: root.now-cover;
-                    has-vinyl-cover: root.has-preview-vinyl-cover;
-                    vinyl-cover: root.preview-vinyl-cover;
-                    spin-deg: root.preview-playing ? root.preview-spin-deg : 0.0;
-                    wave-tick: root.preview-wave-tick;
-                    track-title: root.has-live-track ? root.now-title : "Midnight Rain";
-                    track-artist: root.has-live-track ? root.now-artist : "Lyra — Cozy Sessions";
-                    active-lyric: "Floating softly over city lights tonight";
-                    lyric-progress: 0.62;
-                    elapsed-label: root.has-live-track ? root.elapsed-label : "1:24";
-                    duration-label: root.has-live-track ? root.duration-label : "3:12";
-                    progress-ratio: root.has-live-track ? root.progress-ratio : 0.44;
-                    accent-color: Theme.accent;
-                    reaction-kind: root.preview-reaction;
-                    treat-phase: root.preview-treat-phase;
-                    beat-toggle: mod(root.preview-wave-tick, 8) < 4;
-                    toggle-play => { root.preview-playing = !root.preview-playing; }
-                    toggle-like => { root.preview-liked = !root.preview-liked; }
-                    kuro-zone-clicked(z) => {
-                        root.preview-treat-phase = 0;
-                        root.preview-reaction = z == 1
-                            ? (root.preview-reaction == "boop" ? "" : "boop")
-                            : (root.preview-reaction == "pat" ? "" : "pat");
-                    }
-                    feed-treat => {
-                        root.preview-reaction = "";
-                        root.preview-treat-phase = root.preview-treat-phase == 0
-                            ? 1
-                            : (root.preview-treat-phase == 1 ? 2 : (root.preview-treat-phase == 2 ? 4 : 0));
-                    }
-                }
+                    background: transparent;
 
-                // Concave outward S-curve notch flare ears when Docked (`!island-floating`)
-                if !root.island-floating : Path {
-                    x: preview-island.x - 17px;
-                    y: root.is-top-snap ? 0px : parent.height - 18px;
-                    width: 18px;
-                    height: 18px;
-                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
-                    fill: preview-island.glass-bg;
-                    commands: root.is-top-snap
-                        ? "M 0 0 L 18 0 L 18 18 C 18 8 10 0 0 0 Z"
-                        : "M 0 18 L 18 18 L 18 0 C 18 10 10 18 0 18 Z";
-                }
-                if !root.island-floating : Path {
-                    x: preview-island.x + preview-island.width - 1px;
-                    y: root.is-top-snap ? 0px : parent.height - 18px;
-                    width: 18px;
-                    height: 18px;
-                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
-                    fill: preview-island.glass-bg;
-                    commands: root.is-top-snap
-                        ? "M 0 0 L 18 0 C 8 0 0 8 0 18 Z"
-                        : "M 0 18 L 18 18 C 8 18 0 10 0 0 Z";
+                    NotchShell {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        island-floating: root.island-floating;
+                        is-top-snap: root.is-top-snap;
+                        ear-size: preview-frame.ear;
+                        corner-radius: preview-island.r-outer;
+                        fill-color: preview-island.glass-bg;
+                        rim-color: preview-island.shell-rim;
+                    }
+
+                    preview-island := IslandContent {
+                        x: preview-frame.ear;
+                        y: 0px;
+                        width: preview-frame.body-w;
+                        height: parent.height;
+                        dark-mode: Theme.dark-mode;
+                        island-theme: root.island-theme;
+                        glass-style: root.island-glass-style;
+                        glass-opacity: root.island-opacity;
+                        blur-mode: root.island-blur-mode;
+                        island-floating: root.island-floating;
+                        is-top-snap: root.is-top-snap;
+                        show-expanded: root.preview-expanded;
+                        draw-shell: false;
+                        is-playing: root.preview-playing;
+                        is-liked: root.preview-liked;
+                        has-track: true;
+                        has-cover: root.has-live-track && root.now-has-cover;
+                        cover: root.now-cover;
+                        has-vinyl-cover: root.has-preview-vinyl-cover;
+                        vinyl-cover: root.preview-vinyl-cover;
+                        spin-deg: root.preview-playing ? root.preview-spin-deg : 0.0;
+                        wave-tick: root.preview-wave-tick;
+                        track-title: root.has-live-track ? root.now-title : "Midnight Rain";
+                        track-artist: root.has-live-track ? root.now-artist : "Lyra Cozy Sessions";
+                        active-lyric: "Floating softly over city lights tonight";
+                        lyric-progress: 0.62;
+                        elapsed-label: root.has-live-track ? root.elapsed-label : "1:24";
+                        duration-label: root.has-live-track ? root.duration-label : "3:12";
+                        progress-ratio: root.has-live-track ? root.progress-ratio : 0.44;
+                        accent-color: Theme.accent;
+                        reaction-kind: root.preview-reaction;
+                        treat-phase: root.preview-treat-phase;
+                        beat-toggle: mod(root.preview-wave-tick, 8) < 4;
+                        toggle-play => { root.preview-playing = !root.preview-playing; }
+                        toggle-like => { root.preview-liked = !root.preview-liked; }
+                        kuro-zone-clicked(z) => {
+                            root.preview-treat-phase = 0;
+                            root.preview-reaction = z == 1
+                                ? (root.preview-reaction == "boop" ? "" : "boop")
+                                : (root.preview-reaction == "pat" ? "" : "pat");
+                        }
+                        feed-treat => {
+                            root.preview-reaction = "";
+                            root.preview-treat-phase = root.preview-treat-phase == 0
+                                ? 1
+                                : (root.preview-treat-phase == 1 ? 2 : (root.preview-treat-phase == 2 ? 4 : 0));
+                        }
+                    }
                 }
             }
 
@@ -583,7 +598,7 @@ export component IslandSettingsPane inherits VerticalLayout {
         }
     }
 
-    // 5. Smart Auto-Hide & Snap Position
+    // 5. Game Overlay, Quick Peek Hotkey & Smart Auto-Hide
     Rectangle {
         border-radius: Theme.radius-md;
         background: Theme.bg-elevated;
@@ -594,9 +609,320 @@ export component IslandSettingsPane inherits VerticalLayout {
             padding: 16px;
             spacing: 14px;
 
+            VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Game & Fullscreen Behavior";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: root.island-show-linux-bind
+                        ? "Works over Wayland/Hyprland and Borderless games without stealing focus or injecting into games."
+                        : "Works over Borderless Windowed games with zero DLL injection (safe for anti-cheat). Exclusive Fullscreen games cannot be drawn over safely.";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for gm in [
+                        { id: "hide", label: "Hide in games", desc: "100% hidden in fullscreen games and videos." },
+                        { id: "summon", label: "Summon in games", desc: "Hidden while playing. Open with shortcut or 3s peek." },
+                        { id: "always", label: "Always on top", desc: "Visible over Borderless and Wayland games." },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.island-game-mode == gm.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.island-game-mode == gm.id ? 2px : 1px;
+                        border-color: root.island-game-mode == gm.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-island-game-mode(gm.id); }
+                        }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 3px;
+                            Text {
+                                text: gm.label;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.island-game-mode == gm.id ? Theme.accent : Theme.text-primary;
+                            }
+                            Text {
+                                text: gm.desc;
+                                font-size: 10.5px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            PaneDivider {}
+
+            // Quick Peek Hotkey presets (left-hand WASD friendly) + custom recorder
+            VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Quick Peek Shortcut";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "Summon or dismiss Lyra Island from any app or game without Alt-Tab, then auto-hide 4.5 s after leaving.";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 30px;
+                        min-width: 84px;
+                        border-radius: Theme.radius-sm;
+                        background: test-peek-ta.has-hover ? Theme.bg-hover : Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        test-peek-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.test-island-peek(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: "Test Peek";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    // Preset 1: Alt + ~ (default left-hand WASD)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: !root.recording-hotkey && root.island-hotkey == "alt+grave" ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: !root.recording-hotkey && root.island-hotkey == "alt+grave" ? 2px : 1px;
+                        border-color: !root.recording-hotkey && root.island-hotkey == "alt+grave" ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.recording-hotkey = false;
+                                root.copied-bind-flash = false;
+                                root.set-island-hotkey("alt+grave");
+                            }
+                        }
+                        Text {
+                            text: "Alt + ~";
+                            font-size: 12px;
+                            font-weight: root.island-hotkey == "alt+grave" ? 700 : 500;
+                            color: root.island-hotkey == "alt+grave" ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Preset 2: Alt + X (left-hand WASD alternative)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: !root.recording-hotkey && root.island-hotkey == "alt+x" ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: !root.recording-hotkey && root.island-hotkey == "alt+x" ? 2px : 1px;
+                        border-color: !root.recording-hotkey && root.island-hotkey == "alt+x" ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.recording-hotkey = false;
+                                root.copied-bind-flash = false;
+                                root.set-island-hotkey("alt+x");
+                            }
+                        }
+                        Text {
+                            text: "Alt + X";
+                            font-size: 12px;
+                            font-weight: root.island-hotkey == "alt+x" ? 700 : 500;
+                            color: root.island-hotkey == "alt+x" ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Custom shortcut recorder button (FocusScope captures next modifier+key combo)
+                    Rectangle {
+                        horizontal-stretch: 1.4;
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: root.recording-hotkey
+                            ? Theme.bg-active
+                            : ((root.island-hotkey != "alt+grave" && root.island-hotkey != "alt+x")
+                                ? Theme.bg-active
+                                : Theme.bg-canvas);
+                        border-width: (root.recording-hotkey
+                            || (root.island-hotkey != "alt+grave" && root.island-hotkey != "alt+x")) ? 2px : 1px;
+                        border-color: (root.recording-hotkey
+                            || (root.island-hotkey != "alt+grave" && root.island-hotkey != "alt+x"))
+                            ? Theme.accent
+                            : Theme.border-subtle;
+
+                        hotkey-fs := FocusScope {
+                            key-pressed(ev) => {
+                                if !root.recording-hotkey {
+                                    return reject;
+                                }
+                                if ev.text == Key.Escape {
+                                    root.recording-hotkey = false;
+                                    return accept;
+                                }
+                                if ev.text != "" {
+                                    root.capture-island-hotkey(
+                                        ev.text,
+                                        ev.modifiers.alt,
+                                        ev.modifiers.control,
+                                        ev.modifiers.shift,
+                                        ev.modifiers.meta,
+                                    );
+                                    root.recording-hotkey = false;
+                                    root.copied-bind-flash = false;
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.recording-hotkey = !root.recording-hotkey;
+                                if root.recording-hotkey {
+                                    hotkey-fs.focus();
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.recording-hotkey
+                                ? "Press keys... (Esc cancels)"
+                                : ((root.island-hotkey != "alt+grave" && root.island-hotkey != "alt+x")
+                                    ? ("Custom: " + root.island-hotkey-label)
+                                    : "Record custom...");
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: (root.recording-hotkey
+                                || (root.island-hotkey != "alt+grave" && root.island-hotkey != "alt+x"))
+                                ? Theme.accent
+                                : Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Linux Wayland/Hyprland 1-click bind helper (`lyra --toggle-island` IPC)
+                if root.island-show-linux-bind : Rectangle {
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-canvas;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        Text {
+                            text: "Wayland blocks apps from grabbing global keys directly. Add this line to hyprland.conf (or bind 'lyra --toggle-island' in your desktop shortcuts):";
+                            font-size: 10.5px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.island-hyprland-bind;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 7px;
+                                background: copy-bind-ta.has-hover ? Theme.bg-active : Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: root.copied-bind-flash ? Theme.accent : Theme.border-subtle;
+                                copy-bind-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.copied-bind-flash = true;
+                                        root.copy-island-hyprland-bind();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: root.copied-bind-flash ? "Copied bind" : "Copy Hyprland bind";
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: root.copied-bind-flash ? Theme.accent : Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            PaneDivider {}
+
             SettingSwitchRow {
-                title: "Smart Auto-Hide (Desktop / App Peek / Game Suppress)";
-                description: "Show on empty desktop, auto-hide while using other apps (hover the snapped screen edge to peek), and suppress 100% during fullscreen games & videos.";
+                title: "3s click-through peek on track change";
+                description: "Briefly show the compact Island for 3 seconds when the song changes while hidden behind apps or in Summon game mode. Clicks pass straight through.";
+                checked: root.island-track-peek;
+                toggled => { root.toggle-island-track-peek(); }
+            }
+
+            if root.island-game-mode == "always" : PaneDivider {}
+
+            if root.island-game-mode == "always" : SettingSwitchRow {
+                title: "Click-through during games";
+                description: "Let mouse clicks pass straight through the Island into the game. Press your shortcut anytime to interact with playback controls.";
+                checked: root.island-game-click-through;
+                toggled => { root.toggle-island-game-click-through(); }
+            }
+
+            PaneDivider {}
+
+            SettingSwitchRow {
+                title: "Smart Auto-Hide (Desktop & App Edge Peek)";
+                description: "Show on empty desktop and auto-hide while using other apps (hover the snapped screen edge to peek).";
                 checked: root.island-smart-hide;
                 toggled => { root.toggle-island-smart-hide(); }
             }

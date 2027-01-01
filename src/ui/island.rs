@@ -20,6 +20,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::core::AppCommand;
 use crate::lyrics::LyricsState;
 use crate::lyrics::lrc::{LYRIC_TIMING_LEAD_MS, active_line_index, active_line_progress};
+use crate::ui::island_platform::{
+    IslandSurfaceLayout, NativeIslandHandle, create_island_window_with_native_surface,
+};
 use crate::ui::state::{ShellState, format_secs};
 use crate::ui::thumbnails::{DecodedThumb, ThumbSize, derive_dynamic_palette};
 use crate::ui::LyraIslandWindow;
@@ -28,11 +31,14 @@ pub const COMPACT_WIDTH: f32 = 364.0;
 pub const COMPACT_HEIGHT: f32 = 46.0;
 pub const EXPANDED_WIDTH: f32 = 476.0;
 pub const EXPANDED_HEIGHT: f32 = 176.0;
+pub const NOTCH_EAR_PX: f32 = 18.0;
 
 const COLLAPSE_GRACE_MS: u64 = 380;
 const INITIAL_HOVER_GUARD_MS: u64 = 240;
-const SMART_POLL_MS: u64 = 300;
+const SMART_POLL_MS: u64 = 450;
 const EDGE_PEEK_HOLD_MS: u64 = 1800;
+const TRACK_PEEK_HOLD_MS: u64 = 3000;
+const MANUAL_SUMMON_IDLE_HIDE_MS: u64 = 4500;
 const MORPH_DURATION_MS: f32 = 185.0;
 const MOTION_TICK_MS: u64 = 55;
 const VINYL_LABEL_PX: u32 = 64;
@@ -45,6 +51,18 @@ pub struct ScreenRect {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+/// Logical geometry of a currently visible Lyra Island relative to the primary monitor,
+/// allowing the Standalone Desktop Pet to climb onto and perch on top of the Island!
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IslandDockObstacle {
+    pub left_x: f32,
+    pub right_x: f32,
+    /// Height of the Island's top roof above the monitor's bottom edge (logical px).
+    pub top_from_bottom: f32,
+    /// True when the Island is snapped/docked along the bottom edge.
+    pub is_bottom: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,11 +95,16 @@ pub struct IslandLyricView {
 /// Lazy manager for the floating Nyanko Island window.
 pub struct IslandController {
     window: Option<LyraIslandWindow>,
+    native_surface: Option<NativeIslandHandle>,
     expanded: bool,
     hovered: bool,
     squishing: bool,
     treating: bool,
     hidden_by_smart: bool,
+    click_through_active: bool,
+    in_fullscreen_game: bool,
+    manual_summon: bool,
+    track_peek_until: Option<Instant>,
     peek_until: Option<Instant>,
     opened_at: Option<Instant>,
     current_w: f32,
@@ -89,6 +112,10 @@ pub struct IslandController {
     position_mode: String,
     island_theme: String,
     island_floating: bool,
+    smart_hide: bool,
+    window_hidden: bool,
+    game_mode: String,
+    game_click_through: bool,
     blur_mode: String,
     glass_style: String,
     glass_opacity: f32,
@@ -114,6 +141,7 @@ pub struct IslandController {
     last_glass_style: String,
     last_glass_opacity: f32,
     last_blur_mode: String,
+    last_click_through: Option<bool>,
     spin_deg: f32,
     wave_tick: i32,
     beat_toggle: bool,
@@ -130,17 +158,24 @@ pub struct IslandController {
     reaction_timer: Option<slint::Timer>,
     treat_timer: Option<slint::Timer>,
     smart_timer: Option<slint::Timer>,
+    track_peek_timer: Option<slint::Timer>,
+    summon_auto_hide_timer: Option<slint::Timer>,
 }
 
 impl IslandController {
     pub fn new() -> Self {
         Self {
             window: None,
+            native_surface: None,
             expanded: false,
             hovered: false,
             squishing: false,
             treating: false,
             hidden_by_smart: false,
+            click_through_active: false,
+            in_fullscreen_game: false,
+            manual_summon: false,
+            track_peek_until: None,
             peek_until: None,
             opened_at: None,
             current_w: COMPACT_WIDTH,
@@ -148,6 +183,10 @@ impl IslandController {
             position_mode: "top_center".to_string(),
             island_theme: "nyanko".to_string(),
             island_floating: false,
+            smart_hide: true,
+            window_hidden: false,
+            game_mode: "hide".to_string(),
+            game_click_through: false,
             blur_mode: "frosted".to_string(),
             glass_style: "frosted".to_string(),
             glass_opacity: 0.82,
@@ -173,6 +212,7 @@ impl IslandController {
             last_glass_style: String::new(),
             last_glass_opacity: -1.0,
             last_blur_mode: String::new(),
+            last_click_through: None,
             spin_deg: 0.0,
             wave_tick: 0,
             beat_toggle: false,
@@ -189,11 +229,34 @@ impl IslandController {
             reaction_timer: None,
             treat_timer: None,
             smart_timer: None,
+            track_peek_timer: None,
+            summon_auto_hide_timer: None,
         }
     }
 
     pub fn is_visible(&self) -> bool {
         self.window.is_some()
+    }
+
+    /// Returns the live logical obstacle rectangle of Lyra Island on the primary monitor
+    /// so the Desktop Pet can climb onto and perch on top of it instead of hiding behind it.
+    pub fn live_obstacle(&self, logical_screen_w: f32) -> Option<IslandDockObstacle> {
+        self.window.as_ref()?;
+        let is_bottom = !is_top_position(&self.position_mode);
+        let body_w = self.current_w.max(COMPACT_WIDTH);
+        let side_m = 12.0;
+        let left_x = match self.position_mode.as_str() {
+            "bottom_left" => side_m,
+            "bottom_right" | "top_right" => (logical_screen_w - body_w - side_m).max(0.0),
+            _ => ((logical_screen_w - body_w) * 0.5).max(0.0),
+        };
+        let bot_margin = if self.island_floating { 10.0 } else { 0.0 };
+        Some(IslandDockObstacle {
+            left_x,
+            right_x: left_x + body_w,
+            top_from_bottom: bot_margin + self.current_h.max(COMPACT_HEIGHT),
+            is_bottom,
+        })
     }
 
     /// Resets expand/interaction state cleanly on entering tray.
@@ -203,6 +266,11 @@ impl IslandController {
         self.squishing = false;
         self.treating = false;
         self.hidden_by_smart = false;
+        self.click_through_active = false;
+        self.manual_summon = false;
+        self.track_peek_until = None;
+        self.track_peek_timer = None;
+        self.summon_auto_hide_timer = None;
         self.peek_until = None;
         self.opened_at = None;
         self.current_w = COMPACT_WIDTH;
@@ -227,6 +295,7 @@ impl IslandController {
         self.last_glass_style.clear();
         self.last_glass_opacity = -1.0;
         self.last_blur_mode.clear();
+        self.last_click_through = None;
     }
 
     /// Destroys only the floating window & framebuffer (keeping `smart_timer` alive when
@@ -255,6 +324,9 @@ impl IslandController {
         self.cover_ambient_rgb = None;
         self.reset_ui_diff_state();
 
+        if let Some(handle) = self.native_surface.take() {
+            handle.teardown();
+        }
         if let Some(win) = self.window.take() {
             win.set_has_cover(false);
             win.set_cover(Image::default());
@@ -273,7 +345,12 @@ impl IslandController {
     /// the main window or quitting).
     pub fn destroy(&mut self) {
         self.smart_timer = None;
+        self.track_peek_timer = None;
+        self.summon_auto_hide_timer = None;
         self.hidden_by_smart = false;
+        self.click_through_active = false;
+        self.manual_summon = false;
+        self.track_peek_until = None;
         self.peek_until = None;
         self.destroy_window_only();
     }
@@ -299,7 +376,11 @@ impl IslandController {
         self.pending_cover_url = None;
         self.cover_url = Some(url.to_string());
         self.cached_cover = Some(img.clone());
-        self.cover_rgba = Some((thumb.width, thumb.height, thumb.rgba.clone()));
+        self.cover_rgba = if island_theme == "vinyl" {
+            Some((thumb.width, thumb.height, thumb.rgba.clone()))
+        } else {
+            None
+        };
         self.cover_ambient_rgb = Some(thumb.ambient_rgb);
         win.set_cover(img);
         win.set_has_cover(true);
@@ -329,47 +410,169 @@ impl IslandController {
     }
 
     pub fn should_monitor_smart_hide(&self, s: &ShellState) -> bool {
-        s.window_hidden
-            && s.config.island_enabled
-            && s.config.island_smart_hide
-            && (!s.config.island_auto_hide_paused || s.is_playing)
+        if !s.config.island_enabled {
+            return false;
+        }
+        if !s.window_hidden {
+            return self.manual_summon
+                || self
+                    .track_peek_until
+                    .is_some_and(|deadline| Instant::now() < deadline);
+        }
+        let needs_game_detection = s.config.island_smart_hide
+            || s.config.island_game_mode != "always"
+            || s.config.island_game_click_through;
+        needs_game_detection && (!s.config.island_auto_hide_paused || s.is_playing)
     }
 
     pub fn should_show(&self, s: &ShellState) -> bool {
-        s.window_hidden
-            && s.config.island_enabled
-            && (!s.config.island_auto_hide_paused || s.is_playing)
-            && (!s.config.island_smart_hide || !self.hidden_by_smart)
+        if !s.config.island_enabled {
+            return false;
+        }
+        if self.manual_summon {
+            return true;
+        }
+        let track_peek_active = self
+            .track_peek_until
+            .is_some_and(|deadline| Instant::now() < deadline);
+        if !s.window_hidden {
+            return track_peek_active
+                && self.in_fullscreen_game
+                && s.config.island_game_mode == "summon";
+        }
+        if s.config.island_auto_hide_paused && !s.is_playing && !track_peek_active {
+            return false;
+        }
+        if self.should_monitor_smart_hide(s) {
+            !self.hidden_by_smart
+        } else {
+            true
+        }
+    }
+}
+
+/// Result of evaluating desktop + game-mode visibility and pointer pass-through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IslandVisibilityDecision {
+    pub visible: bool,
+    pub click_through: bool,
+}
+
+/// Evaluates whether the Island should be visible and whether it should pass clicks straight
+/// through to the underlying game/app.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_game_visibility(
+    ctx: DesktopContext,
+    game_mode: &str,
+    smart_hide: bool,
+    window_hidden: bool,
+    manual_summon: bool,
+    track_peek_active: bool,
+    game_click_through: bool,
+    interacting: bool,
+    peek_until: &mut Option<Instant>,
+    now: Instant,
+) -> IslandVisibilityDecision {
+    if manual_summon {
+        return IslandVisibilityDecision {
+            visible: true,
+            click_through: false,
+        };
+    }
+
+    if !window_hidden {
+        if track_peek_active && matches!(ctx, DesktopContext::FullscreenOrGame) && game_mode == "summon"
+        {
+            return IslandVisibilityDecision {
+                visible: true,
+                click_through: true,
+            };
+        }
+        return IslandVisibilityDecision {
+            visible: false,
+            click_through: false,
+        };
+    }
+
+    match ctx {
+        DesktopContext::Desktop => {
+            *peek_until = None;
+            IslandVisibilityDecision {
+                visible: true,
+                click_through: false,
+            }
+        }
+        DesktopContext::FullscreenOrGame => {
+            *peek_until = None;
+            match game_mode {
+                "always" => IslandVisibilityDecision {
+                    visible: true,
+                    click_through: game_click_through,
+                },
+                "summon" => IslandVisibilityDecision {
+                    visible: track_peek_active,
+                    click_through: true,
+                },
+                _ => IslandVisibilityDecision {
+                    visible: false,
+                    click_through: false,
+                },
+            }
+        }
+        DesktopContext::NormalApp { cursor_at_edge } => {
+            if !smart_hide {
+                IslandVisibilityDecision {
+                    visible: true,
+                    click_through: false,
+                }
+            } else if interacting || cursor_at_edge {
+                *peek_until = Some(now + Duration::from_millis(EDGE_PEEK_HOLD_MS));
+                IslandVisibilityDecision {
+                    visible: true,
+                    click_through: false,
+                }
+            } else if peek_until.is_some_and(|deadline| now < deadline) {
+                IslandVisibilityDecision {
+                    visible: true,
+                    click_through: false,
+                }
+            } else if track_peek_active {
+                IslandVisibilityDecision {
+                    visible: true,
+                    click_through: true,
+                }
+            } else {
+                IslandVisibilityDecision {
+                    visible: false,
+                    click_through: false,
+                }
+            }
+        }
     }
 }
 
 /// Evaluates whether the Island should be visible under Smart Auto-Hide given the current
 /// desktop context and active user interaction state.
+#[cfg(test)]
 pub fn evaluate_smart_visibility(
     ctx: DesktopContext,
     interacting: bool,
     peek_until: &mut Option<Instant>,
     now: Instant,
 ) -> bool {
-    match ctx {
-        DesktopContext::Desktop => {
-            *peek_until = None;
-            true
-        }
-        DesktopContext::FullscreenOrGame => {
-            // Strictly suppress during fullscreen games/videos — never peek on edge hover!
-            *peek_until = None;
-            false
-        }
-        DesktopContext::NormalApp { cursor_at_edge } => {
-            if interacting || cursor_at_edge {
-                *peek_until = Some(now + Duration::from_millis(EDGE_PEEK_HOLD_MS));
-                true
-            } else {
-                peek_until.is_some_and(|deadline| now < deadline)
-            }
-        }
-    }
+    evaluate_game_visibility(
+        ctx,
+        "hide",
+        true,
+        true,
+        false,
+        false,
+        false,
+        interacting,
+        peek_until,
+        now,
+    )
+    .visible
 }
 
 /// Returns `true` when global cursor coordinates `(cx, cy)` touch the snapped screen edge
@@ -408,23 +611,43 @@ fn ensure_smart_timer(ctrl_rc: &Rc<RefCell<IslandController>>, sink: &ActionSink
             };
             let changed = {
                 let mut ctrl = c.borrow_mut();
+                let now = Instant::now();
+                if ctrl
+                    .track_peek_until
+                    .is_some_and(|deadline| now >= deadline)
+                {
+                    ctrl.track_peek_until = None;
+                }
+                let track_peek_active = ctrl.track_peek_until.is_some();
                 let mode = ctrl.position_mode.clone();
+                let game_mode = ctrl.game_mode.clone();
+                let smart_hide = ctrl.smart_hide;
+                let window_hidden = ctrl.window_hidden;
+                let manual_summon = ctrl.manual_summon;
+                let game_click_through = ctrl.game_click_through;
                 let interacting = ctrl.hovered || ctrl.expanded || ctrl.squishing || ctrl.treating;
-                let own_hwnd = island_native_hwnd(ctrl.window.as_ref());
+                let own_hwnd =
+                    island_native_hwnd(ctrl.window.as_ref(), ctrl.native_surface.as_ref());
                 let ctx = query_desktop_context(&mode, own_hwnd);
-                let visible = evaluate_smart_visibility(
+                ctrl.in_fullscreen_game = matches!(ctx, DesktopContext::FullscreenOrGame);
+                let decision = evaluate_game_visibility(
                     ctx,
+                    &game_mode,
+                    smart_hide,
+                    window_hidden,
+                    manual_summon,
+                    track_peek_active,
+                    game_click_through,
                     interacting,
                     &mut ctrl.peek_until,
-                    Instant::now(),
+                    now,
                 );
-                let want_hidden = !visible;
-                if ctrl.hidden_by_smart != want_hidden {
-                    ctrl.hidden_by_smart = want_hidden;
-                    true
-                } else {
-                    false
-                }
+                let want_hidden = !decision.visible;
+                let changed = ctrl.hidden_by_smart != want_hidden
+                    || ctrl.click_through_active != decision.click_through;
+                ctrl.hidden_by_smart = want_hidden;
+                ctrl.click_through_active = decision.click_through;
+                changed
             };
             if changed {
                 sink_clone(IslandAction::RefreshSmartVisibility);
@@ -616,6 +839,181 @@ fn sync_motion_timer(ctrl_rc: &Rc<RefCell<IslandController>>, is_playing: bool) 
     ctrl_rc.borrow_mut().motion_timer = Some(timer);
 }
 
+fn build_surface_layout(
+    mode: &str,
+    floating: bool,
+    body_w: f32,
+    body_h: f32,
+    click_through: bool,
+) -> IslandSurfaceLayout {
+    let ear = if floating { 0.0 } else { NOTCH_EAR_PX };
+    IslandSurfaceLayout {
+        namespace: "lyra-island".to_string(),
+        position_mode: mode.to_string(),
+        floating,
+        logical_w: (body_w + ear * 2.0).round().max(1.0) as u32,
+        logical_h: body_h.round().max(1.0) as u32,
+        ear_px: ear.round() as u32,
+        margin_x: 0,
+        margin_y: 0,
+        custom_input_rect: None,
+        click_through,
+    }
+}
+
+fn arm_manual_summon_auto_hide(ctrl_rc: &Rc<RefCell<IslandController>>, sink: &ActionSink) {
+    let timer = slint::Timer::default();
+    let ctrl_weak = Rc::downgrade(ctrl_rc);
+    let sink_clone = Rc::clone(sink);
+    timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(MANUAL_SUMMON_IDLE_HIDE_MS),
+        move || {
+            let Some(c) = ctrl_weak.upgrade() else {
+                return;
+            };
+            let should_dismiss = {
+                let Ok(mut ctrl) = c.try_borrow_mut() else {
+                    return;
+                };
+                if !ctrl.manual_summon
+                    || ctrl.hovered
+                    || ctrl.expanded
+                    || ctrl.squishing
+                    || ctrl.treating
+                {
+                    false
+                } else {
+                    ctrl.manual_summon = false;
+                    ctrl.summon_auto_hide_timer = None;
+                    true
+                }
+            };
+            if should_dismiss {
+                sink_clone(IslandAction::RefreshSmartVisibility);
+            }
+        },
+    );
+    if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+        ctrl.summon_auto_hide_timer = Some(timer);
+    }
+}
+
+/// Quick Peek Hotkey handler (`Alt + ~`, `Alt + X`, custom shortcut, or `lyra --toggle-island`).
+/// Works over Borderless/Wayland games AND even when the main window is open behind another app:
+/// - If already summoned -> dismiss immediately back to 0 KB RAM.
+/// - If hidden or click-through -> summon interactively and auto-hide 4.5 s after pointer leaves.
+/// - If already visible & interactive on the desktop -> toggle compact/expanded view.
+pub fn toggle_manual_summon(
+    ctrl_rc: &Rc<RefCell<IslandController>>,
+    s: &mut ShellState,
+    cmd_tx: &UnboundedSender<AppCommand>,
+    sink: &ActionSink,
+) {
+    if !s.config.island_enabled {
+        return;
+    }
+    enum Mode {
+        Dismiss,
+        SummonInteractive,
+        ToggleExpand(bool),
+    }
+    let action = {
+        let ctrl = ctrl_rc.borrow();
+        if ctrl.manual_summon {
+            Mode::Dismiss
+        } else if !ctrl.is_visible() || ctrl.click_through_active {
+            Mode::SummonInteractive
+        } else {
+            Mode::ToggleExpand(!ctrl.expanded)
+        }
+    };
+
+    match action {
+        Mode::Dismiss => {
+            {
+                let mut ctrl = ctrl_rc.borrow_mut();
+                ctrl.manual_summon = false;
+                ctrl.summon_auto_hide_timer = None;
+                ctrl.track_peek_until = None;
+                ctrl.track_peek_timer = None;
+            }
+            sync_island(ctrl_rc, s, cmd_tx, sink);
+        }
+        Mode::SummonInteractive => {
+            {
+                let mut ctrl = ctrl_rc.borrow_mut();
+                ctrl.manual_summon = true;
+                ctrl.hidden_by_smart = false;
+                ctrl.click_through_active = false;
+                ctrl.track_peek_until = None;
+                ctrl.track_peek_timer = None;
+            }
+            sync_island(ctrl_rc, s, cmd_tx, sink);
+            arm_manual_summon_auto_hide(ctrl_rc, sink);
+        }
+        Mode::ToggleExpand(expand) => {
+            animate_island_expand(ctrl_rc, expand);
+        }
+    }
+}
+
+/// Triggers a 3-second click-through compact HUD peek on track change / media key skip
+/// when Lyra Island is hidden behind an app or running in `"summon"` game mode.
+pub fn trigger_track_change_peek(
+    ctrl_rc: &Rc<RefCell<IslandController>>,
+    s: &mut ShellState,
+    cmd_tx: &UnboundedSender<AppCommand>,
+    sink: &ActionSink,
+) {
+    if !s.config.island_enabled || !s.config.island_track_peek || s.now_track.is_none() {
+        return;
+    }
+    let mode = s.config.island_position.clone();
+    let own_hwnd = {
+        let ctrl = ctrl_rc.borrow();
+        island_native_hwnd(ctrl.window.as_ref(), ctrl.native_surface.as_ref())
+    };
+    let ctx = query_desktop_context(&mode, own_hwnd);
+    let in_game = matches!(ctx, DesktopContext::FullscreenOrGame);
+    if in_game && s.config.island_game_mode == "hide" {
+        return;
+    }
+    if !s.window_hidden && !(in_game && s.config.island_game_mode == "summon") {
+        return;
+    }
+    {
+        let mut ctrl = ctrl_rc.borrow_mut();
+        ctrl.in_fullscreen_game = in_game;
+        if ctrl.is_visible() && !ctrl.click_through_active {
+            // Already visible & interactive; `sync_island` updates track metadata directly.
+            return;
+        }
+        ctrl.track_peek_until = Some(Instant::now() + Duration::from_millis(TRACK_PEEK_HOLD_MS));
+        ctrl.hidden_by_smart = false;
+        ctrl.click_through_active = true;
+    }
+
+    let timer = slint::Timer::default();
+    let ctrl_weak = Rc::downgrade(ctrl_rc);
+    let sink_clone = Rc::clone(sink);
+    timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(TRACK_PEEK_HOLD_MS + 80),
+        move || {
+            if let Some(c) = ctrl_weak.upgrade()
+                && let Ok(mut ctrl) = c.try_borrow_mut()
+            {
+                ctrl.track_peek_until = None;
+                ctrl.track_peek_timer = None;
+            }
+            sink_clone(IslandAction::RefreshSmartVisibility);
+        },
+    );
+    ctrl_rc.borrow_mut().track_peek_timer = Some(timer);
+    sync_island(ctrl_rc, s, cmd_tx, sink);
+}
+
 fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expanded: bool) {
     let (
         target_w,
@@ -628,6 +1026,7 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
         glass_opacity,
         start_w,
         start_h,
+        has_native_surface,
         win_weak,
     ) = {
         let mut ctrl = ctrl_rc.borrow_mut();
@@ -655,13 +1054,14 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
             ctrl.glass_opacity,
             ctrl.current_w,
             ctrl.current_h,
+            ctrl.native_surface.is_some(),
             win_weak,
         )
     };
 
-    // On Hyprland, one atomic resize+move Lua eval uses Hyprland's native GPU spring animation.
+    // On Hyprland fallback (non-layer-shell XDG window), use Hyprland's native GPU spring.
     #[cfg(target_os = "linux")]
-    if hyprland_socket_path().is_some() {
+    if !has_native_surface && hyprland_socket_path().is_some() {
         {
             let mut ctrl = ctrl_rc.borrow_mut();
             ctrl.current_w = target_w;
@@ -688,7 +1088,7 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
     #[cfg(not(target_os = "linux"))]
     let _ = (&island_theme, &blur_mode, &glass_style, glass_opacity);
 
-    // On Windows / X11, run a short 185 ms cubic-ease-out transition anchored to the snapped edge.
+    // Run a smooth 185 ms cubic-ease-out morph anchored cleanly to the snapped screen edge.
     let started = Instant::now();
     let timer = slint::Timer::default();
     let ctrl_weak = Rc::downgrade(ctrl_rc);
@@ -705,32 +1105,57 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
             let cur_w = start_w + (target_w - start_w) * eased;
             let cur_h = start_h + (target_h - start_h) * eased;
 
-            let scale = w.window().scale_factor().max(1.0);
-            #[cfg(target_os = "windows")]
-            let extra_w = if floating { 0.0 } else { WIN_NOTCH_EAR_PX * 2.0 };
-            #[cfg(not(target_os = "windows"))]
-            let extra_w = 0.0;
-            let pw = ((cur_w + extra_w) * scale).round() as u32;
-            let ph = (cur_h * scale).round() as u32;
-            let area = primary_work_area();
-            let (ax, ay) = compute_anchor_position(&mode, area, pw as i32, ph as i32, floating);
-            w.window().set_size(PhysicalSize::new(pw, ph));
-            w.window().set_position(PhysicalPosition::new(ax, ay));
-            #[cfg(target_os = "windows")]
-            apply_win32_notch_region(
-                w.window(),
-                pw as i32,
-                ph as i32,
-                scale,
-                is_top_position(&mode),
-                floating,
-            );
+            if has_native_surface {
+                let (handle, click_through) = {
+                    let ctrl = c.borrow();
+                    (ctrl.native_surface.clone(), ctrl.click_through_active)
+                };
+                let layout = build_surface_layout(&mode, floating, cur_w, cur_h, click_through);
+                if let Some(handle) = handle {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let scale = handle.scale_factor();
+                        let pw = (layout.logical_w as f32 * scale).round() as i32;
+                        let ph = (layout.logical_h as f32 * scale).round() as i32;
+                        let area = primary_work_area();
+                        let (ax, ay) = compute_anchor_position(&mode, area, pw, ph, floating);
+                        handle.set_position_physical(ax, ay);
+                    }
+                    handle.configure(&layout);
+                }
+            } else {
+                let scale = w.window().scale_factor().max(1.0);
+                #[cfg(target_os = "windows")]
+                let extra_w = if floating { 0.0 } else { WIN_NOTCH_EAR_PX * 2.0 };
+                #[cfg(not(target_os = "windows"))]
+                let extra_w = 0.0;
+                let pw = ((cur_w + extra_w) * scale).round() as u32;
+                let ph = (cur_h * scale).round() as u32;
+                let area = primary_work_area();
+                let (ax, ay) =
+                    compute_anchor_position(&mode, area, pw as i32, ph as i32, floating);
+                w.window().set_size(PhysicalSize::new(pw, ph));
+                w.window().set_position(PhysicalPosition::new(ax, ay));
+                #[cfg(target_os = "windows")]
+                apply_win32_notch_region(
+                    w.window(),
+                    pw as i32,
+                    ph as i32,
+                    scale,
+                    is_top_position(&mode),
+                    floating,
+                );
+            }
 
             let mut ctrl = c.borrow_mut();
             ctrl.current_w = cur_w;
             ctrl.current_h = cur_h;
             if t >= 1.0 {
                 ctrl.morph_timer = None;
+                if !target_expanded {
+                    drop(ctrl);
+                    crate::core::mem::trim_heap();
+                }
             }
         },
     );
@@ -745,33 +1170,65 @@ pub fn sync_island(
     cmd_tx: &UnboundedSender<AppCommand>,
     sink: &ActionSink,
 ) {
-    // Keep config mirrors fresh for Smart Auto-Hide & Hyprland IPC
+    // Keep config mirrors fresh for Smart Auto-Hide, Game Mode & Hyprland IPC
     {
         let mut ctrl = ctrl_rc.borrow_mut();
         ctrl.position_mode = s.config.island_position.clone();
         ctrl.island_theme = s.config.island_theme.clone();
         ctrl.island_floating = s.config.island_floating;
+        ctrl.smart_hide = s.config.island_smart_hide;
+        ctrl.window_hidden = s.window_hidden;
+        ctrl.game_mode = s.config.island_game_mode.clone();
+        ctrl.game_click_through = s.config.island_game_click_through;
         ctrl.blur_mode = s.config.island_blur_mode.clone();
         ctrl.glass_style = s.config.island_glass_style.clone();
         ctrl.glass_opacity = s.config.island_opacity;
+        if ctrl
+            .track_peek_until
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            ctrl.track_peek_until = None;
+        }
     }
 
     let monitor_smart = ctrl_rc.borrow().should_monitor_smart_hide(s);
     if monitor_smart {
         // Perform immediate check before first creation so Island doesn't flash over a fullscreen game
-        if ctrl_rc.borrow().smart_timer.is_none() {
+        if ctrl_rc.borrow().smart_timer.is_none() || ctrl_rc.borrow().manual_summon {
             let mut ctrl = ctrl_rc.borrow_mut();
             let mode = ctrl.position_mode.clone();
-            let own_hwnd = island_native_hwnd(ctrl.window.as_ref());
+            let game_mode = ctrl.game_mode.clone();
+            let smart_hide = ctrl.smart_hide;
+            let window_hidden = ctrl.window_hidden;
+            let manual_summon = ctrl.manual_summon;
+            let track_peek_active = ctrl
+                .track_peek_until
+                .is_some_and(|deadline| Instant::now() < deadline);
+            let game_click_through = ctrl.game_click_through;
+            let own_hwnd = island_native_hwnd(ctrl.window.as_ref(), ctrl.native_surface.as_ref());
             let ctx = query_desktop_context(&mode, own_hwnd);
-            let visible = evaluate_smart_visibility(ctx, false, &mut ctrl.peek_until, Instant::now());
-            ctrl.hidden_by_smart = !visible;
+            ctrl.in_fullscreen_game = matches!(ctx, DesktopContext::FullscreenOrGame);
+            let decision = evaluate_game_visibility(
+                ctx,
+                &game_mode,
+                smart_hide,
+                window_hidden,
+                manual_summon,
+                track_peek_active,
+                game_click_through,
+                false,
+                &mut ctrl.peek_until,
+                Instant::now(),
+            );
+            ctrl.hidden_by_smart = !decision.visible;
+            ctrl.click_through_active = decision.click_through;
         }
         ensure_smart_timer(ctrl_rc, sink);
     } else if ctrl_rc.borrow().smart_timer.is_some() {
         let mut ctrl = ctrl_rc.borrow_mut();
         ctrl.smart_timer = None;
         ctrl.hidden_by_smart = false;
+        ctrl.click_through_active = false;
         ctrl.peek_until = None;
     }
 
@@ -817,6 +1274,15 @@ pub fn sync_island(
     let glass_opacity = s.config.island_opacity;
     let blur_mode = s.config.island_blur_mode.as_str();
 
+    let mut pending_native_configure: Option<(
+        NativeIslandHandle,
+        IslandSurfaceLayout,
+        String,
+        bool,
+        bool,
+    )> = None;
+
+    let click_through = ctrl.click_through_active;
     let theme_changed = ctrl.last_dark_mode != Some(dark_mode)
         || ctrl.last_dynamic_color != Some(dynamic_color)
         || ctrl.last_island_theme != island_theme
@@ -824,7 +1290,8 @@ pub fn sync_island(
         || ctrl.last_island_position != island_pos
         || ctrl.last_glass_style != glass_style
         || (ctrl.last_glass_opacity - glass_opacity).abs() > 0.005
-        || ctrl.last_blur_mode != blur_mode;
+        || ctrl.last_blur_mode != blur_mode
+        || ctrl.last_click_through != Some(click_through);
     if theme_changed {
         ctrl.last_dark_mode = Some(dark_mode);
         ctrl.last_dynamic_color = Some(dynamic_color);
@@ -834,6 +1301,7 @@ pub fn sync_island(
         ctrl.last_glass_style = glass_style.to_string();
         ctrl.last_glass_opacity = glass_opacity;
         ctrl.last_blur_mode = blur_mode.to_string();
+        ctrl.last_click_through = Some(click_through);
         win.set_dark_mode(dark_mode);
         win.set_island_theme(SharedString::from(island_theme));
         win.set_island_floating(island_floating);
@@ -859,15 +1327,79 @@ pub fn sync_island(
             dynamic_color,
             island_theme,
         );
-        apply_island_backdrop(
-            win,
-            dark_mode,
-            blur_mode,
-            glass_style,
-            glass_opacity,
-            island_theme,
-            island_floating,
-        );
+        if let Some(handle) = ctrl.native_surface.clone() {
+            let ear_px = if island_floating { 0.0 } else { NOTCH_EAR_PX };
+            win.set_edge_pad_x(ear_px);
+            win.set_edge_tuck_top(0.0);
+            win.set_edge_tuck_bottom(0.0);
+            let layout = build_surface_layout(
+                island_pos,
+                island_floating,
+                ctrl.current_w,
+                ctrl.current_h,
+                click_through,
+            );
+            let blur_on = blur_mode != "off" && glass_style != "solid";
+            pending_native_configure = Some((
+                handle,
+                layout,
+                island_pos.to_string(),
+                island_floating,
+                blur_on,
+            ));
+        } else {
+            apply_island_backdrop(
+                win,
+                dark_mode,
+                blur_mode,
+                glass_style,
+                glass_opacity,
+                island_theme,
+                island_floating,
+            );
+            #[cfg(target_os = "windows")]
+            {
+                let ear_px = if island_floating { 0.0 } else { WIN_NOTCH_EAR_PX };
+                win.set_edge_pad_x(ear_px);
+                let scale = win.window().scale_factor().max(1.0);
+                let pw = ((ctrl.current_w + ear_px * 2.0) * scale).round() as u32;
+                let ph = (ctrl.current_h * scale).round() as u32;
+                let area = primary_work_area();
+                let (ax, ay) = compute_anchor_position(
+                    island_pos,
+                    area,
+                    pw as i32,
+                    ph as i32,
+                    island_floating,
+                );
+                win.window().set_size(PhysicalSize::new(pw, ph));
+                win.window().set_position(PhysicalPosition::new(ax, ay));
+                apply_win32_notch_region(
+                    win.window(),
+                    pw as i32,
+                    ph as i32,
+                    scale,
+                    is_top_position(island_pos),
+                    island_floating,
+                );
+            }
+            #[cfg(target_os = "linux")]
+            if hyprland_socket_path().is_some() {
+                let blur_on = blur_mode != "off" && glass_style != "solid";
+                let alpha = effective_glass_alpha(glass_style, glass_opacity);
+                let (tuck_top, tuck_bottom) = hyprland_apply_state(
+                    island_pos,
+                    ctrl.current_w.round() as i32,
+                    ctrl.current_h.round() as i32,
+                    blur_on,
+                    island_theme,
+                    island_floating,
+                    alpha,
+                );
+                win.set_edge_tuck_top(tuck_top as f32);
+                win.set_edge_tuck_bottom(tuck_bottom as f32);
+            }
+        }
     }
 
     let has_track = s.now_track.is_some();
@@ -982,6 +1514,24 @@ pub fn sync_island(
     }
     let is_playing = s.is_playing;
     drop(ctrl_guard);
+    if let Some((handle, layout, island_pos, island_floating, blur_on)) = pending_native_configure {
+        #[cfg(target_os = "windows")]
+        {
+            let scale = handle.scale_factor();
+            let pw = (layout.logical_w as f32 * scale).round() as i32;
+            let ph = (layout.logical_h as f32 * scale).round() as i32;
+            let area = primary_work_area();
+            let (ax, ay) = compute_anchor_position(&island_pos, area, pw, ph, island_floating);
+            handle.set_position_physical(ax, ay);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (&island_pos, island_floating);
+        handle.configure(&layout);
+        #[cfg(target_os = "linux")]
+        hyprland_apply_layer_blur(blur_on);
+        #[cfg(not(target_os = "linux"))]
+        let _ = blur_on;
+    }
     sync_motion_timer(ctrl_rc, is_playing);
 }
 
@@ -1065,9 +1615,21 @@ fn create_island_window(
     s: &ShellState,
     sink: &ActionSink,
 ) {
-    let Ok(win) = LyraIslandWindow::new() else {
+    let initial_click_through = ctrl_rc.borrow().click_through_active;
+    let initial_layout = build_surface_layout(
+        &s.config.island_position,
+        s.config.island_floating,
+        COMPACT_WIDTH,
+        COMPACT_HEIGHT,
+        initial_click_through,
+    );
+    let Ok((win, native_surface)) =
+        create_island_window_with_native_surface(&initial_layout, LyraIslandWindow::new)
+    else {
         return;
     };
+    let has_native_surface = native_surface.is_some();
+    win.set_transparent_surface(has_native_surface);
 
     let (cached_cover, cached_ambient) = {
         let c = ctrl_rc.borrow();
@@ -1096,13 +1658,16 @@ fn create_island_window(
     // Smooth hover-to-expand + graceful debounced collapse on the single persistent window
     {
         let ctrl_weak = Rc::downgrade(ctrl_rc);
+        let sink_hover = Rc::clone(sink);
         win.on_hover_changed(move |inside| {
             let Some(ctrl_rc) = ctrl_weak.upgrade() else {
                 return;
             };
             if inside {
                 let needs_expand = {
-                    let mut ctrl = ctrl_rc.borrow_mut();
+                    let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() else {
+                        return;
+                    };
                     let in_startup_guard = ctrl.opened_at.is_some_and(|t| {
                         t.elapsed() < Duration::from_millis(INITIAL_HOVER_GUARD_MS)
                     });
@@ -1111,6 +1676,7 @@ fn create_island_window(
                     } else {
                         ctrl.hovered = true;
                         ctrl.collapse_timer = None;
+                        ctrl.summon_auto_hide_timer = None;
                         !ctrl.expanded
                     }
                 };
@@ -1118,11 +1684,16 @@ fn create_island_window(
                     animate_island_expand(&ctrl_rc, true);
                 }
             } else {
-                let should_arm = {
-                    let mut ctrl = ctrl_rc.borrow_mut();
+                let (should_arm, is_manual_summon) = {
+                    let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() else {
+                        return;
+                    };
                     ctrl.hovered = false;
-                    ctrl.expanded
+                    (ctrl.expanded, ctrl.manual_summon)
                 };
+                if is_manual_summon {
+                    arm_manual_summon_auto_hide(&ctrl_rc, &sink_hover);
+                }
                 if should_arm {
                     let timer = slint::Timer::default();
                     let ctrl_timer = Rc::downgrade(&ctrl_rc);
@@ -1131,20 +1702,21 @@ fn create_island_window(
                         Duration::from_millis(COLLAPSE_GRACE_MS),
                         move || {
                             if let Some(c) = ctrl_timer.upgrade() {
-                                let can_collapse = {
-                                    let ctrl = c.borrow();
+                                let can_collapse = c.try_borrow().is_ok_and(|ctrl| {
                                     ctrl.expanded
                                         && !ctrl.hovered
                                         && !ctrl.squishing
                                         && !ctrl.treating
-                                };
+                                });
                                 if can_collapse {
                                     animate_island_expand(&c, false);
                                 }
                             }
                         },
                     );
-                    ctrl_rc.borrow_mut().collapse_timer = Some(timer);
+                    if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                        ctrl.collapse_timer = Some(timer);
+                    }
                 }
             }
         });
@@ -1187,7 +1759,7 @@ fn create_island_window(
             let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) else {
                 return;
             };
-            if c.borrow().treating {
+            if c.try_borrow().map_or(true, |ctrl| ctrl.treating) {
                 return;
             }
             match zone {
@@ -1196,7 +1768,9 @@ fn create_island_window(
                 _ => {
                     let now = Instant::now();
                     let level = {
-                        let mut ctrl = c.borrow_mut();
+                        let Ok(mut ctrl) = c.try_borrow_mut() else {
+                            return;
+                        };
                         let within = ctrl.last_pet_at.is_some_and(|t| {
                             now.duration_since(t) <= Duration::from_millis(PET_COMBO_WINDOW_MS)
                         });
@@ -1223,7 +1797,9 @@ fn create_island_window(
                 return;
             };
             let trigger = {
-                let mut ctrl = c.borrow_mut();
+                let Ok(mut ctrl) = c.try_borrow_mut() else {
+                    return;
+                };
                 if ctrl.treating {
                     None
                 } else {
@@ -1272,7 +1848,9 @@ fn create_island_window(
         win.on_kuro_squish_changed(move |px, py| {
             if let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) {
                 {
-                    let mut ctrl = c.borrow_mut();
+                    let Ok(mut ctrl) = c.try_borrow_mut() else {
+                        return;
+                    };
                     ctrl.squishing = true;
                     ctrl.reaction_timer = None;
                 }
@@ -1287,7 +1865,11 @@ fn create_island_window(
         let win_weak = win.as_weak();
         win.on_kuro_squish_released(move || {
             if let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) {
-                c.borrow_mut().squishing = false;
+                let Ok(mut ctrl) = c.try_borrow_mut() else {
+                    return;
+                };
+                ctrl.squishing = false;
+                drop(ctrl);
                 w.set_drag_pull_x(0.0);
                 w.set_drag_pull_y(0.0);
                 set_kuro_reaction(&c, &w, "pat", 1, 900);
@@ -1309,88 +1891,152 @@ fn create_island_window(
     win.window()
         .on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
 
-    // Size & register OS edge-spawn rules BEFORE mapping so returning from fullscreen
-    // ALWAYS slides in cleanly from the snapped screen edge (never from screen center!).
-    let scale = win.window().scale_factor().max(1.0);
-    #[cfg(target_os = "windows")]
-    let ear_pad_x = if s.config.island_floating {
-        0.0
-    } else {
-        WIN_NOTCH_EAR_PX
-    };
-    #[cfg(not(target_os = "windows"))]
-    let ear_pad_x = 0.0f32;
-    win.set_edge_pad_x(ear_pad_x);
+    if let Some(handle) = native_surface.as_ref() {
+        let ear_pad_x = if s.config.island_floating {
+            0.0
+        } else {
+            NOTCH_EAR_PX
+        };
+        win.set_edge_pad_x(ear_pad_x);
+        win.set_edge_tuck_top(0.0);
+        win.set_edge_tuck_bottom(0.0);
 
-    #[cfg(target_os = "linux")]
-    let (tuck_top, tuck_bottom) = {
-        let blur_on = s.config.island_blur_mode != "off" && s.config.island_glass_style != "solid";
-        let alpha = effective_glass_alpha(&s.config.island_glass_style, s.config.island_opacity);
-        hyprland_prepare_spawn_rule(
+        #[cfg(target_os = "linux")]
+        {
+            let blur_on =
+                s.config.island_blur_mode != "off" && s.config.island_glass_style != "solid";
+            hyprland_apply_layer_blur(blur_on);
+        }
+
+        #[cfg(target_os = "windows")]
+        let win_slide_coords = {
+            let scale = handle.scale_factor();
+            let pw = (initial_layout.logical_w as f32 * scale).round() as i32;
+            let ph = (initial_layout.logical_h as f32 * scale).round() as i32;
+            let work_area = primary_work_area();
+            let (ax, ay) = compute_anchor_position(
+                &s.config.island_position,
+                work_area,
+                pw,
+                ph,
+                s.config.island_floating,
+            );
+            let slide_start_y = if is_top_position(&s.config.island_position) {
+                work_area.y - ph
+            } else {
+                work_area.y + work_area.h
+            };
+            handle.set_position_physical(ax, slide_start_y);
+            (ax, slide_start_y, ay)
+        };
+
+        let _ = win.show();
+        handle.configure(&initial_layout);
+
+        #[cfg(target_os = "windows")]
+        start_win32_edge_slide_in(
+            ctrl_rc,
+            win.as_weak(),
+            win_slide_coords.0,
+            win_slide_coords.1,
+            win_slide_coords.2,
+        );
+    } else {
+        // Fallback path (Linux X11 / GNOME Wayland without wlr-layer-shell / macOS / Win32 fallback).
+        let scale = win.window().scale_factor().max(1.0);
+        #[cfg(target_os = "windows")]
+        let ear_pad_x = if s.config.island_floating {
+            0.0
+        } else {
+            WIN_NOTCH_EAR_PX
+        };
+        #[cfg(not(target_os = "windows"))]
+        let ear_pad_x = 0.0f32;
+        win.set_edge_pad_x(ear_pad_x);
+
+        #[cfg(target_os = "linux")]
+        let (tuck_top, tuck_bottom) = {
+            let blur_on =
+                s.config.island_blur_mode != "off" && s.config.island_glass_style != "solid";
+            let alpha =
+                effective_glass_alpha(&s.config.island_glass_style, s.config.island_opacity);
+            hyprland_prepare_spawn_rule(
+                &s.config.island_position,
+                COMPACT_WIDTH.round() as i32,
+                COMPACT_HEIGHT.round() as i32,
+                blur_on,
+                &s.config.island_theme,
+                s.config.island_floating,
+                alpha,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (tuck_top, tuck_bottom) = (0i32, 0i32);
+
+        win.set_edge_tuck_top(tuck_top as f32);
+        win.set_edge_tuck_bottom(tuck_bottom as f32);
+
+        let pw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * scale).round() as u32;
+        let ph = ((COMPACT_HEIGHT + (tuck_top + tuck_bottom) as f32) * scale).round() as u32;
+        win.window().set_size(PhysicalSize::new(pw, ph));
+
+        let work_area = primary_work_area();
+        let (ax, ay) = compute_anchor_position(
             &s.config.island_position,
-            COMPACT_WIDTH.round() as i32,
-            COMPACT_HEIGHT.round() as i32,
-            blur_on,
+            work_area,
+            pw as i32,
+            ph as i32,
+            s.config.island_floating,
+        );
+
+        #[cfg(target_os = "windows")]
+        let slide_start_y = if is_top_position(&s.config.island_position) {
+            work_area.y - ph as i32
+        } else {
+            work_area.y + work_area.h
+        };
+        #[cfg(target_os = "windows")]
+        win.window()
+            .set_position(PhysicalPosition::new(ax, slide_start_y));
+        #[cfg(not(target_os = "windows"))]
+        win.window().set_position(PhysicalPosition::new(ax, ay));
+
+        let _ = win.show();
+        apply_island_backdrop(
+            &win,
+            s.config.dark_mode,
+            &s.config.island_blur_mode,
+            &s.config.island_glass_style,
+            s.config.island_opacity,
             &s.config.island_theme,
             s.config.island_floating,
-            alpha,
-        )
-    };
-    #[cfg(not(target_os = "linux"))]
-    let (tuck_top, tuck_bottom) = (0i32, 0i32);
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let real_scale = win.window().scale_factor().max(1.0);
+            let rpw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * real_scale).round() as u32;
+            let rph = (COMPACT_HEIGHT * real_scale).round() as u32;
+            let (rax, ray) = compute_anchor_position(
+                &s.config.island_position,
+                work_area,
+                rpw as i32,
+                rph as i32,
+                s.config.island_floating,
+            );
+            win.window().set_size(PhysicalSize::new(rpw, rph));
+            apply_win32_notch_region(
+                win.window(),
+                rpw as i32,
+                rph as i32,
+                real_scale,
+                is_top_position(&s.config.island_position),
+                s.config.island_floating,
+            );
+            start_win32_edge_slide_in(ctrl_rc, win.as_weak(), rax, slide_start_y, ray);
+        }
 
-    win.set_edge_tuck_top(tuck_top as f32);
-    win.set_edge_tuck_bottom(tuck_bottom as f32);
-
-    let pw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * scale).round() as u32;
-    let ph = ((COMPACT_HEIGHT + (tuck_top + tuck_bottom) as f32) * scale).round() as u32;
-    win.window().set_size(PhysicalSize::new(pw, ph));
-
-    let work_area = primary_work_area();
-    let (ax, ay) = compute_anchor_position(
-        &s.config.island_position,
-        work_area,
-        pw as i32,
-        ph as i32,
-        s.config.island_floating,
-    );
-
-    // On Windows, tuck just off the snapped top/bottom screen edge before show(), then slide in.
-    #[cfg(target_os = "windows")]
-    let slide_start_y = if is_top_position(&s.config.island_position) {
-        work_area.y - ph as i32
-    } else {
-        work_area.y + work_area.h
-    };
-    #[cfg(target_os = "windows")]
-    win.window().set_position(PhysicalPosition::new(ax, slide_start_y));
-    #[cfg(not(target_os = "windows"))]
-    win.window().set_position(PhysicalPosition::new(ax, ay));
-
-    let _ = win.show();
-    apply_island_backdrop(
-        &win,
-        s.config.dark_mode,
-        &s.config.island_blur_mode,
-        &s.config.island_glass_style,
-        s.config.island_opacity,
-        &s.config.island_theme,
-        s.config.island_floating,
-    );
-    #[cfg(target_os = "windows")]
-    apply_win32_notch_region(
-        win.window(),
-        pw as i32,
-        ph as i32,
-        scale,
-        is_top_position(&s.config.island_position),
-        s.config.island_floating,
-    );
-
-    #[cfg(target_os = "windows")]
-    start_win32_edge_slide_in(ctrl_rc, win.as_weak(), ax, slide_start_y, ay);
-
-    schedule_hyprland_initial_snap(Rc::downgrade(ctrl_rc));
+        schedule_hyprland_initial_snap(Rc::downgrade(ctrl_rc));
+    }
 
     let mut ctrl_guard = ctrl_rc.borrow_mut();
     let ctrl = &mut *ctrl_guard;
@@ -1404,6 +2050,7 @@ fn create_island_window(
     ctrl.current_w = COMPACT_WIDTH;
     ctrl.current_h = COMPACT_HEIGHT;
     ctrl.expanded = false;
+    ctrl.native_surface = native_surface;
     ctrl.window = Some(win);
 }
 
@@ -1556,7 +2203,19 @@ fn start_win32_edge_slide_in(
             let t = (started.elapsed().as_secs_f32() * 1000.0 / 175.0).clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
             let cur_y = (start_y as f32 + (target_y - start_y) as f32 * eased).round() as i32;
-            w.window().set_position(PhysicalPosition::new(target_x, cur_y));
+            let used_native = {
+                let ctrl = c.borrow();
+                if let Some(handle) = ctrl.native_surface.as_ref() {
+                    handle.set_position_physical(target_x, cur_y);
+                    true
+                } else {
+                    false
+                }
+            };
+            if !used_native {
+                w.window()
+                    .set_position(PhysicalPosition::new(target_x, cur_y));
+            }
             if t >= 1.0 {
                 c.borrow_mut().morph_timer = None;
             }
@@ -1598,7 +2257,13 @@ fn apply_island_backdrop(
 }
 
 #[cfg(target_os = "windows")]
-fn island_native_hwnd(win: Option<&LyraIslandWindow>) -> Option<isize> {
+fn island_native_hwnd(
+    win: Option<&LyraIslandWindow>,
+    native_surface: Option<&NativeIslandHandle>,
+) -> Option<isize> {
+    if let Some(h) = native_surface.map(|s| s.hwnd()).filter(|&id| id != 0) {
+        return Some(h);
+    }
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let w = win?;
     let handle = w.window().window_handle();
@@ -1611,7 +2276,10 @@ fn island_native_hwnd(win: Option<&LyraIslandWindow>) -> Option<isize> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn island_native_hwnd(_win: Option<&LyraIslandWindow>) -> Option<isize> {
+fn island_native_hwnd(
+    _win: Option<&LyraIslandWindow>,
+    _native_surface: Option<&NativeIslandHandle>,
+) -> Option<isize> {
     None
 }
 
@@ -1643,8 +2311,13 @@ fn apply_win32_backdrop(
         fn SetLayeredWindowAttributes(hwnd: isize, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
     }
 
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: u32 = 1;
+    const DWMNCRP_USEWINDOWSTYLE: u32 = 0;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWCP_ROUND: u32 = 2;
@@ -1658,12 +2331,19 @@ fn apply_win32_backdrop(
     const WS_EX_LAYERED: i32 = 0x0008_0000;
     const LWA_ALPHA: u32 = 0x0000_0002;
 
-    let backdrop_val: u32 = if glass_style == "solid" || blur_mode == "off" {
+    // Docked Notch uses `SetWindowRgn` polygon clipping; DWM system backdrops ignore `SetWindowRgn`
+    // and paint a full sharp rectangle behind the notch, so disable DWM backdrop + NC border when docked.
+    let backdrop_val: u32 = if !floating || glass_style == "solid" || blur_mode == "off" {
         DWMSBT_NONE
     } else if blur_mode == "soft" {
         DWMSBT_MAINWINDOW
     } else {
         DWMSBT_TRANSIENTWINDOW
+    };
+    let ncrp_val: u32 = if !floating {
+        DWMNCRP_DISABLED
+    } else {
+        DWMNCRP_USEWINDOWSTYLE
     };
     let corner_val: u32 = if !floating {
         DWMWCP_DONOTROUND
@@ -1682,6 +2362,7 @@ fn apply_win32_backdrop(
     {
         let hwnd = h.hwnd.get();
         let dark_val: u32 = u32::from(dark_mode);
+        let border_none: u32 = DWMWA_COLOR_NONE;
         // SAFETY: Valid Win32 HWND + stack-allocated 4-byte `u32` DWM attribute values & standard
         // layered/toolwindow extended style updates.
         unsafe {
@@ -1691,6 +2372,18 @@ fn apply_win32_backdrop(
                 let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex);
             }
             let _ = SetLayeredWindowAttributes(hwnd, 0, alpha_u8, LWA_ALPHA);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&ncrp_val as *const u32).cast(),
+                4,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast(),
+                4,
+            );
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -1714,7 +2407,7 @@ fn apply_win32_backdrop(
 }
 
 #[cfg(target_os = "windows")]
-fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> DesktopContext {
+pub(crate) fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> DesktopContext {
     #[repr(C)]
     struct Point {
         x: i32,
@@ -1811,7 +2504,7 @@ fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> DesktopContext 
 }
 
 #[cfg(target_os = "linux")]
-fn query_desktop_context(mode: &str, _own_hwnd: Option<isize>) -> DesktopContext {
+pub(crate) fn query_desktop_context(mode: &str, _own_hwnd: Option<isize>) -> DesktopContext {
     let Some(sock) = hyprland_socket_path() else {
         return DesktopContext::Desktop;
     };
@@ -1883,7 +2576,7 @@ fn query_desktop_context(mode: &str, _own_hwnd: Option<isize>) -> DesktopContext
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn query_desktop_context(_mode: &str, _own_hwnd: Option<isize>) -> DesktopContext {
+pub(crate) fn query_desktop_context(_mode: &str, _own_hwnd: Option<isize>) -> DesktopContext {
     DesktopContext::Desktop
 }
 
@@ -1955,6 +2648,7 @@ fn apply_win32_notch_region(
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn CreatePolygonRgn(pptl: *const Point, c_point: i32, i_mode: i32) -> isize;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
     }
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -1972,10 +2666,21 @@ fn apply_win32_notch_region(
     };
     let hwnd = hwin.hwnd.get();
 
-    if floating || w <= 40 || h <= 20 {
-        // SAFETY: Passing NULL HRGN resets window clip region back to default DWM rounding.
+    if w <= 40 || h <= 20 {
         unsafe {
             let _ = SetWindowRgn(hwnd, 0, 1);
+        }
+        return;
+    }
+
+    if floating {
+        let diam = (40.0 * scale).round().clamp(16.0, h as f32) as i32;
+        // SAFETY: Valid Win32 HWND; applies smooth rounded pill region (works on Windows 10 & 11).
+        unsafe {
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
+            if rgn != 0 {
+                let _ = SetWindowRgn(hwnd, rgn, 1);
+            }
         }
         return;
     }
@@ -1984,7 +2689,7 @@ fn apply_win32_notch_region(
     let r = (20.0 * scale).round().min((h as f32) * 0.48).min(((w as f32) - ear * 2.0) * 0.35);
     let wf = w as f32;
     let hf = h as f32;
-    let segs = 10usize;
+    let segs = 28usize;
     let mut pts: Vec<Point> = Vec::with_capacity(segs * 4 + 8);
     let push_pt = |pts: &mut Vec<Point>, x: f32, y: f32| {
         pts.push(Point {
@@ -2131,6 +2836,39 @@ fn hyprland_docked_pos_and_size(
         base_y
     };
     (tx, ty, content_w, total_h, tuck_top, tuck_bottom)
+}
+
+/// Applies Hyprland GPU blur specifically to the `lyra-island` `zwlr_layer_shell_v1` surface
+/// with `ignore_alpha = 0.05` so Hyprland blurs ONLY the non-transparent concave notch pixels
+/// (zero rectangular blur bleed outside the curved ears!).
+#[cfg(target_os = "linux")]
+fn hyprland_apply_layer_blur(blur_on: bool) {
+    let Some(sock) = hyprland_socket_path() else {
+        return;
+    };
+    let clear_old = "if _G.__lyra_island_lrule then pcall(function() _G.__lyra_island_lrule:remove() end); _G.__lyra_island_lrule = nil end";
+    let lua_cmd = if blur_on {
+        format!(
+            "/eval {clear_old}; _G.__lyra_island_lrule = hl.layer_rule({{ name = \"lyra-island-blur\", match = {{ namespace = \"^lyra-island$\" }}, blur = true, ignore_alpha = 0.05 }})"
+        )
+    } else {
+        format!(
+            "/eval {clear_old}; _G.__lyra_island_lrule = hl.layer_rule({{ name = \"lyra-island-blur\", match = {{ namespace = \"^lyra-island$\" }}, blur = false }})"
+        )
+    };
+    if hyprland_ipc_query(&sock, &lua_cmd)
+        .unwrap_or_default()
+        .trim()
+        == "ok"
+    {
+        return;
+    }
+    let legacy = if blur_on {
+        "[[BATCH]]/keyword layerrule blur,lyra-island;/keyword layerrule ignorealpha 0.05,lyra-island"
+    } else {
+        "/keyword layerrule unset,lyra-island"
+    };
+    let _ = hyprland_ipc_query(&sock, legacy);
 }
 
 /// Registers a runtime Hyprland window rule for `^Lyra Island$` right BEFORE `win.show()`,
@@ -2378,7 +3116,7 @@ fn schedule_hyprland_initial_snap(ctrl_weak: std::rc::Weak<RefCell<IslandControl
 fn schedule_hyprland_initial_snap(_ctrl_weak: std::rc::Weak<RefCell<IslandController>>) {}
 
 #[cfg(target_os = "windows")]
-fn primary_work_area() -> ScreenRect {
+pub(crate) fn primary_work_area() -> ScreenRect {
     #[repr(C)]
     struct Rect {
         left: i32,
@@ -2423,7 +3161,7 @@ fn primary_work_area() -> ScreenRect {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn primary_work_area() -> ScreenRect {
+pub(crate) fn primary_work_area() -> ScreenRect {
     #[cfg(target_os = "linux")]
     if let Some(sock) = hyprland_socket_path()
         && let Some(rect) = hyprland_focused_work_area(&sock)
@@ -2438,13 +3176,117 @@ fn primary_work_area() -> ScreenRect {
     }
 }
 
+/// Returns the full monitor logical bounds (matching `zwlr_layer_shell_v1` `exclusive_zone = -1`
+/// coordinate space on Wayland, or work area on Windows/macOS).
+pub(crate) fn primary_overlay_bounds() -> ScreenRect {
+    #[cfg(target_os = "linux")]
+    if let Some(sock) = hyprland_socket_path()
+        && let Some((full, _work)) = hyprland_focused_monitor_bounds(&sock)
+    {
+        return full;
+    }
+    primary_work_area()
+}
+
+/// Zero-allocation numeric JSON field reader for tiny flat Hyprland IPC payloads
+/// (`j/activewindow`, `j/cursorpos`), avoiding repeated `serde_json::Value` heap trees.
+#[cfg(target_os = "linux")]
+fn extract_json_f32(raw: &str, key: &str) -> Option<f32> {
+    let mut needle = [0u8; 40];
+    let kb = key.as_bytes();
+    if kb.len() + 2 > needle.len() {
+        return None;
+    }
+    needle[0] = b'"';
+    needle[1..1 + kb.len()].copy_from_slice(kb);
+    needle[1 + kb.len()] = b'"';
+    let pat = std::str::from_utf8(&needle[..kb.len() + 2]).ok()?;
+    let idx = raw.find(pat)?;
+    let rest = raw[idx + pat.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let end = rest
+        .find(|c: char| !matches!(c, '0'..='9' | '-' | '+' | '.'))
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f32>().ok()
+}
+
+/// Ultra-lightweight single-query fullscreen game detector for the Desktop Pet
+/// (1 IPC call + zero JSON DOM allocations on Hyprland!).
+pub(crate) fn is_fullscreen_game_active(own_hwnd: Option<isize>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = own_hwnd;
+        let Some(sock) = hyprland_socket_path() else {
+            return false;
+        };
+        let Some(raw_win) = hyprland_ipc_query(&sock, "j/activewindow") else {
+            return false;
+        };
+        let fs = extract_json_f32(&raw_win, "fullscreen").unwrap_or(0.0);
+        let fs_client = extract_json_f32(&raw_win, "fullscreenClient").unwrap_or(0.0);
+        fs > 0.5 || fs_client > 0.5
+    }
+    #[cfg(target_os = "windows")]
+    {
+        matches!(
+            query_desktop_context("bottom_right", own_hwnd),
+            DesktopContext::FullscreenOrGame
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = own_hwnd;
+        false
+    }
+}
+
+/// Queries global pointer coordinates in logical screen coordinates (Hyprland `j/cursorpos`
+/// on Linux with zero JSON DOM allocation, Win32 `GetCursorPos` divided by `scale` on Windows).
+pub(crate) fn global_cursor_pos_logical(scale: f32) -> Option<(f32, f32)> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = scale;
+        let sock = hyprland_socket_path()?;
+        let raw = hyprland_ipc_query(&sock, "j/cursorpos")?;
+        let cx = extract_json_f32(&raw, "x")?;
+        let cy = extract_json_f32(&raw, "y")?;
+        Some((cx, cy))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(lp_point: *mut Point) -> i32;
+        }
+        let mut pt = Point { x: 0, y: 0 };
+        // SAFETY: Stack-allocated `Point` struct passed to standard Win32 `GetCursorPos`.
+        if unsafe { GetCursorPos(&mut pt as *mut Point) } != 0 {
+            let s = scale.max(1.0);
+            Some((pt.x as f32 / s, pt.y as f32 / s))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = scale;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
         DesktopContext, ScreenRect, active_lyric_view, compute_anchor_position,
-        cursor_near_snap_edge, evaluate_smart_visibility, render_rotated_vinyl_image,
+        cursor_near_snap_edge, evaluate_game_visibility, evaluate_smart_visibility,
+        render_rotated_vinyl_image,
     };
     use crate::lyrics::LyricsState;
     use crate::lyrics::lrc::LyricLine;
@@ -2534,7 +3376,7 @@ mod tests {
             &mut peek,
             t0 + Duration::from_millis(2100)
         ));
-        // Fullscreen game ALWAYS suppresses even when cursor hits edge or peek was active
+        // Fullscreen game ALWAYS suppresses in `"hide"` mode even when cursor hits edge
         peek = Some(t0 + Duration::from_secs(5));
         assert!(!evaluate_smart_visibility(
             DesktopContext::FullscreenOrGame,
@@ -2543,6 +3385,65 @@ mod tests {
             t0
         ));
         assert!(peek.is_none());
+
+        // Game Mode `"summon"`: hidden during gameplay, shows 3s click-through on track peek,
+        // and becomes interactive when manually summoned via Quick Peek hotkey!
+        let d_idle = evaluate_game_visibility(
+            DesktopContext::FullscreenOrGame,
+            "summon",
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            &mut peek,
+            t0,
+        );
+        assert!(!d_idle.visible);
+
+        let d_toast = evaluate_game_visibility(
+            DesktopContext::FullscreenOrGame,
+            "summon",
+            true,
+            true,
+            false,
+            true,
+            false,
+            false,
+            &mut peek,
+            t0,
+        );
+        assert!(d_toast.visible && d_toast.click_through);
+
+        let d_hotkey = evaluate_game_visibility(
+            DesktopContext::FullscreenOrGame,
+            "summon",
+            true,
+            false, // works even if main window was not minimized to tray!
+            true,
+            false,
+            false,
+            false,
+            &mut peek,
+            t0,
+        );
+        assert!(d_hotkey.visible && !d_hotkey.click_through);
+
+        // Game Mode `"always"`: stays visible over Borderless/Wayland games with optional click-through
+        let d_always_ct = evaluate_game_visibility(
+            DesktopContext::FullscreenOrGame,
+            "always",
+            true,
+            true,
+            false,
+            false,
+            true,
+            false,
+            &mut peek,
+            t0,
+        );
+        assert!(d_always_ct.visible && d_always_ct.click_through);
     }
 
     #[test]

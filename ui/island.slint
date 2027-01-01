@@ -111,14 +111,14 @@ component KuroNyanko inherits Rectangle {
             commands: "M 7 28 C 7 11 16.5 4 31 4 C 45.5 4 55 11 55 28";
         }
 
-        // Left ear
+        // Left & Right ears (combined into 2 Paths instead of 4 for slimmer codegen)
         Path {
             x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
             y: root.ear-y * 1px;
             width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
             fill: root.fur; stroke: root.fur-stroke; stroke-width: 1.1px;
-            commands: "M 13.5 23 L 10 7.2 C 9.7 4.9 12 4.3 14.2 6.0 L 24.8 14 Z";
+            commands: "M 13.5 23 L 10 7.2 C 9.7 4.9 12 4.3 14.2 6.0 L 24.8 14 Z M 48.5 23 L 52 7.2 C 52.3 4.9 50 4.3 47.8 6.0 L 37.2 14 Z";
             animate y { duration: 120ms; easing: ease-out; }
         }
         Path {
@@ -127,27 +127,7 @@ component KuroNyanko inherits Rectangle {
             width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
             fill: root.ear-pink;
-            commands: "M 15 19.5 L 12.6 10 L 21.2 15.2 Z";
-            animate y { duration: 120ms; easing: ease-out; }
-        }
-
-        // Right ear
-        Path {
-            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
-            y: root.ear-y * 1px;
-            width: parent.width; height: parent.height;
-            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
-            fill: root.fur; stroke: root.fur-stroke; stroke-width: 1.1px;
-            commands: "M 48.5 23 L 52 7.2 C 52.3 4.9 50 4.3 47.8 6.0 L 37.2 14 Z";
-            animate y { duration: 120ms; easing: ease-out; }
-        }
-        Path {
-            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
-            y: root.ear-y * 1px;
-            width: parent.width; height: parent.height;
-            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
-            fill: root.ear-pink;
-            commands: "M 47 19.5 L 49.4 10 L 40.8 15.2 Z";
+            commands: "M 15 19.5 L 12.6 10 L 21.2 15.2 Z M 47 19.5 L 49.4 10 L 40.8 15.2 Z";
             animate y { duration: 120ms; easing: ease-out; }
         }
 
@@ -159,7 +139,8 @@ component KuroNyanko inherits Rectangle {
             commands: "M 13.5 24 C 14.5 15.5 21.8 12.5 31 12.5 C 40.2 12.5 47.5 15.5 48.5 24 C 51.6 28 52 35.5 48 41 C 44 46.5 37.8 48.5 31 48.5 C 24.2 48.5 18 46.5 14 41 C 10 35.5 10.4 28 13.5 24 Z";
         }
 
-        if !root.compact && !root.mini : Rectangle {
+        Rectangle {
+            visible: !root.compact && !root.mini;
             x: 24px; y: 16.5px; width: 24px; height: 4px;
             border-radius: 99px; background: root.fur-hi; opacity: 0.72;
         }
@@ -199,7 +180,8 @@ component KuroNyanko inherits Rectangle {
             }
         }
 
-        if !root.compact && !root.mini : Path {
+        Path {
+            visible: !root.compact && !root.mini;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
             stroke: #727f9b; stroke-width: 0.9px;
@@ -228,8 +210,9 @@ component KuroNyanko inherits Rectangle {
             animate opacity { duration: 150ms; }
         }
 
-        // Open tracking anime eyes (scales cleanly across compact / mini / full!)
-        if !root.is-sleepy && !root.is-squinting && !root.is-squished : Rectangle {
+        // Open tracking anime eyes (`visible:` instead of separate `if` sub-trees)
+        Rectangle {
+            visible: !root.is-sleepy && !root.is-squinting && !root.is-squished;
             x: parent.width * 0.235;
             y: parent.height * 0.40;
             width: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 14.5px));
@@ -275,7 +258,8 @@ component KuroNyanko inherits Rectangle {
                 }
             }
         }
-        if !root.is-sleepy && !root.is-squinting && !root.is-squished : Rectangle {
+        Rectangle {
+            visible: !root.is-sleepy && !root.is-squinting && !root.is-squished;
             x: parent.width - parent.width * 0.235 - self.width;
             y: parent.height * 0.40;
             width: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 14.5px));
@@ -322,23 +306,18 @@ component KuroNyanko inherits Rectangle {
             }
         }
 
-        if root.is-squinting : Path {
+        // Closed / happy / squished eyes (single Path switching commands)
+        Path {
+            visible: root.is-sleepy || root.is-squinting || root.is-squished;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
-            stroke: #e8f7ff; stroke-width: 2.3px;
-            commands: "M 16.5 29.5 Q 21 23 25.5 29.5 M 36.5 29.5 Q 41 23 45.5 29.5";
-        }
-        if root.is-squished : Path {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
-            stroke: #fde047; stroke-width: 2.2px;
-            commands: "M 17 24 L 24 27.5 L 17 31 M 45 24 L 38 27.5 L 45 31";
-        }
-        if root.is-sleepy : Path {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
-            stroke: #94a3b8; stroke-width: 2.0px;
-            commands: "M 16.5 27.5 Q 21 31.5 25.5 27.5 M 36.5 27.5 Q 41 31.5 45.5 27.5";
+            stroke: root.is-squished ? #fde047 : (root.is-squinting ? #e8f7ff : #94a3b8);
+            stroke-width: root.is-squinting ? 2.3px : (root.is-squished ? 2.2px : 2.0px);
+            commands: root.is-squished
+                ? "M 17 24 L 24 27.5 L 17 31 M 45 24 L 38 27.5 L 45 31"
+                : (root.is-squinting
+                    ? "M 16.5 29.5 Q 21 23 25.5 29.5 M 36.5 29.5 Q 41 23 45.5 29.5"
+                    : "M 16.5 27.5 Q 21 31.5 25.5 27.5 M 36.5 27.5 Q 41 31.5 45.5 27.5");
         }
 
         // Pink nose
@@ -351,7 +330,8 @@ component KuroNyanko inherits Rectangle {
             background: root.is-booped ? #ff5c8a : #f48fb1;
         }
 
-        if root.is-squinting || root.treat-phase == 1 || root.treat-phase == 2 : Path {
+        Path {
+            visible: root.is-squinting || root.treat-phase == 1 || root.treat-phase == 2;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
             fill: #f48fb1; stroke: #e2d4dc; stroke-width: 1.1px;
@@ -359,7 +339,8 @@ component KuroNyanko inherits Rectangle {
                 ? "M 24.5 37 Q 31 46.5 37.5 37 Q 31 40 24.5 37 Z"
                 : "M 26.5 37.5 Q 28.7 41.4 31 38 Q 33.3 41.4 35.5 37.5 Q 31 44 26.5 37.5 Z";
         }
-        if root.is-booped || root.is-squished : Rectangle {
+        Rectangle {
+            visible: root.is-booped || root.is-squished;
             x: (parent.width - self.width) / 2;
             y: parent.height * 0.73;
             width: root.compact ? 2.5px : (root.mini ? 4px : 5.5px);
@@ -367,7 +348,8 @@ component KuroNyanko inherits Rectangle {
             border-radius: 99px;
             background: #f48fb1;
         }
-        if !root.is-squinting && root.treat-phase != 1 && root.treat-phase != 2 && !root.is-booped && !root.is-squished : Path {
+        Path {
+            visible: !root.is-squinting && root.treat-phase != 1 && root.treat-phase != 2 && !root.is-booped && !root.is-squished;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
             stroke: #d4c4cd; stroke-width: 1.3px;
@@ -376,7 +358,8 @@ component KuroNyanko inherits Rectangle {
     }
 
     // Interactive paws (full stage)
-    if !root.compact && !root.mini : Rectangle {
+    Rectangle {
+        visible: !root.compact && !root.mini;
         x: parent.width * 0.21;
         y: root.treat-phase == 1 || root.treat-phase == 2
             ? parent.height - 28px
@@ -385,7 +368,8 @@ component KuroNyanko inherits Rectangle {
         background: #232735; border-width: 1px; border-color: #434d68;
         animate y { duration: 150ms; easing: ease-out; }
     }
-    if !root.compact && !root.mini : Rectangle {
+    Rectangle {
+        visible: !root.compact && !root.mini;
         x: parent.width - parent.width * 0.21 - 14px;
         y: root.treat-phase == 1 || root.treat-phase == 2 ? parent.height - 28px : (root.is-squinting ? parent.height - 24px : parent.height - 18px);
         width: 14px; height: 8.5px; border-radius: 5px;
@@ -394,7 +378,8 @@ component KuroNyanko inherits Rectangle {
     }
 
     // Multi-phase salmon fish treat
-    if !root.compact && (root.treat-phase == 1 || root.treat-phase == 2) : Rectangle {
+    Rectangle {
+        visible: !root.compact && (root.treat-phase == 1 || root.treat-phase == 2);
         x: (parent.width - self.width) / 2;
         y: root.treat-phase == 1 ? parent.height - 28px : parent.height - 34px;
         width: root.treat-phase == 1 ? (root.mini ? 20px : 26px) : (root.mini ? 14px : 18px);
@@ -416,7 +401,8 @@ component KuroNyanko inherits Rectangle {
         }
     }
 
-    if !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3) : Rectangle {
+    Rectangle {
+        visible: !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3);
         x: root.treat-phase == 2 ? 28px : 20px;
         y: root.treat-phase == 2 ? 48px : 42px;
         width: 4px; height: 4px; border-radius: 99px;
@@ -424,7 +410,8 @@ component KuroNyanko inherits Rectangle {
         animate x { duration: 220ms; easing: ease-out; }
         animate y { duration: 220ms; easing: ease-out; }
     }
-    if !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3) : Rectangle {
+    Rectangle {
+        visible: !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3);
         x: root.treat-phase == 2 ? parent.width - 32px : parent.width - 24px;
         y: root.treat-phase == 2 ? 47px : 41px;
         width: 3.5px; height: 3.5px; border-radius: 99px;
@@ -433,12 +420,14 @@ component KuroNyanko inherits Rectangle {
         animate y { duration: 220ms; easing: ease-out; }
     }
 
-    if root.is-booped && !root.compact : Text {
+    Text {
+        visible: root.is-booped && !root.compact;
         x: parent.width - 18px; y: 2px;
         text: "!?"; font-size: 10.5px; font-weight: 800; color: #fbbf24;
     }
 
-    if (root.is-squinting || root.like-hovered) && !root.compact : Path {
+    Path {
+        visible: (root.is-squinting || root.like-hovered) && !root.compact;
         x: parent.width - 15px;
         y: root.treat-phase == 4 ? 1px : 5px;
         width: 11px; height: 11px;
@@ -447,7 +436,8 @@ component KuroNyanko inherits Rectangle {
         commands: "M 12 20 C 12 20 4 14.5 4 9 C 4 6 6.4 4 9 4 C 10.7 4 11.6 5 12 6 C 12.4 5 13.3 4 15 4 C 17.6 4 20 6 20 9 C 20 14.5 12 20 12 20 Z";
         animate y { duration: 320ms; easing: ease-out; }
     }
-    if (root.treat-phase == 4 || (root.is-squinting && root.pet-level >= 2)) && !root.compact && !root.mini : Path {
+    Path {
+        visible: (root.treat-phase == 4 || (root.is-squinting && root.pet-level >= 2)) && !root.compact && !root.mini;
         x: 6px;
         y: root.treat-phase == 4 ? 3px : 8px;
         width: 9.5px; height: 9.5px;
@@ -457,7 +447,8 @@ component KuroNyanko inherits Rectangle {
         animate y { duration: 360ms; easing: ease-out; }
     }
 
-    if root.is-sleepy && !root.compact : Text {
+    Text {
+        visible: root.is-sleepy && !root.compact;
         x: parent.width - 20px; y: 2px;
         text: "zZz"; font-size: 9px; font-weight: 700; color: #7dd3fc; opacity: 0.85;
     }
@@ -752,16 +743,19 @@ component SpinningVinylPlatter inherits Rectangle {
         border-color: platter-ta.has-hover ? root.accent-color : #ffffff24;
         clip: true;
 
-        // Concentric vinyl micro-grooves
-        if !root.compact : Rectangle {
+        // Concentric vinyl micro-grooves (`visible:` avoids 3 separate `if` sub-trees)
+        Rectangle {
+            visible: !root.compact;
             x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
             border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff12;
         }
-        if !root.compact : Rectangle {
+        Rectangle {
+            visible: !root.compact;
             x: 13px; y: 13px; width: parent.width - 26px; height: parent.height - 26px;
             border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff0e;
         }
-        if !root.compact : Rectangle {
+        Rectangle {
+            visible: !root.compact;
             x: 20px; y: 20px; width: parent.width - 40px; height: parent.height - 40px;
             border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff12;
         }
@@ -798,13 +792,16 @@ component SpinningVinylPlatter inherits Rectangle {
             border-color: root.accent-color.with-alpha(0.65);
             clip: true;
 
-            if root.has-vinyl-cover : Image {
+            Image {
+                visible: root.has-vinyl-cover;
                 width: 100%; height: 100%; source: root.vinyl-cover; image-fit: ImageFit.cover;
             }
-            if !root.has-vinyl-cover && root.has-cover : Image {
+            Image {
+                visible: !root.has-vinyl-cover && root.has-cover;
                 width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover;
             }
-            if !root.has-vinyl-cover && !root.has-cover : MusicNoteIcon {
+            MusicNoteIcon {
+                visible: !root.has-vinyl-cover && !root.has-cover;
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                 icon-size: root.compact ? 10px : 18px; tint: root.accent-color;
             }
@@ -822,7 +819,8 @@ component SpinningVinylPlatter inherits Rectangle {
             }
 
             // Expanded hover medallion over center label (keeps spinning vinyl grooves visible!)
-            if !root.compact : Rectangle {
+            Rectangle {
+                visible: !root.compact;
                 width: 100%;
                 height: 100%;
                 border-radius: 999px;
@@ -852,7 +850,8 @@ component SpinningVinylPlatter inherits Rectangle {
         }
 
         // Compact vinyl hover overlay
-        if root.compact : CoverOpenOverlay {
+        CoverOpenOverlay {
+            visible: root.compact;
             shown: platter-ta.has-hover;
             show-label: false;
             icon-size: 13px;
@@ -865,50 +864,54 @@ component SpinningVinylPlatter inherits Rectangle {
         }
     }
 
-    // Mechanical Tonearm Assembly (pivots smoothly onto vinyl when playing, parks off when paused!)
+    // Mechanical Tonearm Assembly (1 consolidated `if !root.compact` sub-tree!)
     if !root.compact : Rectangle {
-        x: parent.width - 22px;
-        y: 8px;
-        width: 18px;
-        height: 18px;
-        border-radius: 999px;
-        background: #2c242b;
-        border-width: 1.5px;
-        border-color: root.accent-color.with-alpha(0.8);
-
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 6px; height: 6px; border-radius: 99px;
-            background: root.accent-color;
-        }
-    }
-    // Pivoting arm shaft (rendered cleanly between gimbal base and stylus tip!)
-    if !root.compact : Path {
-        x: 0px;
-        y: 0px;
         width: parent.width;
         height: parent.height;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 132;
-        viewbox-height: 126;
-        stroke: #e7ddd3;
-        stroke-width: 2.2px;
-        commands: root.is-playing
-            ? "M 119 17 L 106 68 L 94 84"
-            : "M 119 17 L 122 66 L 118 82";
-    }
-    // Stylus cartridge head (glides smoothly onto record groove when playing!)
-    if !root.compact : Rectangle {
-        x: 112px - (root.arm-engaged * 23px);
-        y: 78px + (root.arm-engaged * 4px);
-        width: 11px;
-        height: 7px;
-        border-radius: 2.5px;
-        background: root.is-playing ? root.accent-color : #9ca3af;
-        border-width: 1px;
-        border-color: #18131a;
+        background: transparent;
+
+        Rectangle {
+            x: parent.width - 22px;
+            y: 8px;
+            width: 18px;
+            height: 18px;
+            border-radius: 999px;
+            background: #2c242b;
+            border-width: 1.5px;
+            border-color: root.accent-color.with-alpha(0.8);
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 6px; height: 6px; border-radius: 99px;
+                background: root.accent-color;
+            }
+        }
+        Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 132;
+            viewbox-height: 126;
+            stroke: #e7ddd3;
+            stroke-width: 2.2px;
+            commands: root.is-playing
+                ? "M 119 17 L 106 68 L 94 84"
+                : "M 119 17 L 122 66 L 118 82";
+        }
+        Rectangle {
+            x: 112px - (root.arm-engaged * 23px);
+            y: 78px + (root.arm-engaged * 4px);
+            width: 11px;
+            height: 7px;
+            border-radius: 2.5px;
+            background: root.is-playing ? root.accent-color : #9ca3af;
+            border-width: 1px;
+            border-color: #18131a;
+        }
     }
 }
 
@@ -990,13 +993,13 @@ export component IslandContent inherits Rectangle {
         ? root.theme-base
         : root.theme-base.mix(root.eff-accent, root.dark-mode ? 0.86 : 0.90)).with-alpha(root.eff-alpha);
 
-    property <length> r-outer: root.is-cyber
+    out property <length> r-outer: root.is-cyber
         ? (root.show-expanded ? 16px : 14px)
         : (root.is-minimal
             ? (root.show-expanded ? 18px : 15px)
             : (root.show-expanded ? 22px : 22px));
 
-    property <color> shell-rim: root.is-cyber
+    out property <color> shell-rim: root.is-cyber
         ? (root.dark-mode ? #38bdf844 : #0284c738)
         : (root.is-vinyl
             ? (root.dark-mode ? #fbbf2438 : #b453092e)
@@ -1117,8 +1120,8 @@ export component IslandContent inherits Rectangle {
             width: 30px; height: 30px; border-radius: 9px;
             background: root.dark-mode ? #23202ecc : #ece2d6cc;
             clip: true;
-            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-muted; }
+            Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-muted; }
             CoverOpenOverlay { shown: ny-c-cov.has-hover; show-label: false; icon-size: 13px; }
             ny-c-cov := TouchArea {
                 mouse-cursor: pointer;
@@ -1195,8 +1198,8 @@ export component IslandContent inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 26px; height: 26px; border-radius: 999px;
             background: root.eff-accent;
-            if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
-            if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
+            PauseIcon { visible: root.is-playing; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
+            PlayIcon { visible: !root.is-playing; x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
             TouchArea {
                 mouse-cursor: pointer;
                 changed has-hover => { root.h-play = self.has-hover; }
@@ -1225,8 +1228,8 @@ export component IslandContent inherits Rectangle {
             background: root.dark-mode ? #122033 : #d9ecf8;
             border-width: 1px; border-color: pd-c-cov.has-hover ? root.eff-accent : root.eff-accent.with-alpha(0.45);
             clip: true;
-            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.eff-accent; }
+            Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.eff-accent; }
             CoverOpenOverlay { shown: pd-c-cov.has-hover; show-label: false; icon-size: 13px; }
             pd-c-cov := TouchArea {
                 mouse-cursor: pointer;
@@ -1279,8 +1282,8 @@ export component IslandContent inherits Rectangle {
             width: 24px; height: 24px; border-radius: 999px;
             background: root.dark-mode ? #27272a : #e4e4e7;
             clip: true;
-            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 11px; tint: root.fg-muted; }
+            Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 11px; tint: root.fg-muted; }
             CoverOpenOverlay { shown: min-c-cov.has-hover; show-label: false; icon-size: 11px; }
             min-c-cov := TouchArea {
                 mouse-cursor: pointer;
@@ -1333,8 +1336,8 @@ export component IslandContent inherits Rectangle {
                 background: root.dark-mode ? #23202ecc : #ece2d6cc;
                 border-width: 1px; border-color: ny-cov.has-hover ? root.eff-accent : root.shell-rim;
                 clip: true;
-                if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-                if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 26px; tint: root.fg-muted; }
+                Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 26px; tint: root.fg-muted; }
                 CoverOpenOverlay {
                     shown: ny-cov.has-hover;
                     show-label: true;
@@ -1371,8 +1374,8 @@ export component IslandContent inherits Rectangle {
                     }
                     Rectangle {
                         y: (parent.height - self.height) / 2; width: 32px; height: 32px; border-radius: 999px; background: root.eff-accent;
-                        if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
-                        if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                        PauseIcon { visible: root.is-playing; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                        PlayIcon { visible: !root.is-playing; x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
                         TouchArea {
                             mouse-cursor: pointer;
                             changed has-hover => { root.h-play = self.has-hover; if self.has-hover { root.look-x = -0.6; root.look-y = 0.5; } }
@@ -1619,10 +1622,11 @@ export component IslandContent inherits Rectangle {
                         background: root.eff-accent;
                         HorizontalLayout {
                             alignment: center; spacing: 4px;
-                            VerticalLayout {
-                                alignment: center;
-                                if root.is-playing : PauseIcon { icon-size: 13px; tint: root.play-fg; }
-                                if !root.is-playing : PlayIcon { icon-size: 13px; tint: root.play-fg; }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 13px; height: 13px; background: transparent;
+                                PauseIcon { visible: root.is-playing; icon-size: 13px; tint: root.play-fg; }
+                                PlayIcon { visible: !root.is-playing; icon-size: 13px; tint: root.play-fg; }
                             }
                             Text {
                                 text: root.is-playing ? "Pause" : "Play";
@@ -1687,8 +1691,8 @@ export component IslandContent inherits Rectangle {
                 background: root.dark-mode ? #122033 : #d9ecf8;
                 border-width: 1px; border-color: pd-cov.has-hover ? root.eff-accent : root.shell-rim;
                 clip: true;
-                if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-                if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 24px; tint: root.eff-accent; }
+                Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 24px; tint: root.eff-accent; }
                 CoverOpenOverlay {
                     shown: pd-cov.has-hover;
                     show-label: true;
@@ -1792,8 +1796,8 @@ export component IslandContent inherits Rectangle {
                 }
                 Rectangle {
                     y: (parent.height - self.height) / 2; width: 34px; height: 28px; border-radius: 9px; background: root.eff-accent;
-                    if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
-                    if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                    PauseIcon { visible: root.is-playing; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                    PlayIcon { visible: !root.is-playing; x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
                     TouchArea {
                         mouse-cursor: pointer;
                         changed has-hover => { root.h-play = self.has-hover; }
@@ -1938,8 +1942,8 @@ export component IslandContent inherits Rectangle {
                     background: root.dark-mode ? #232329 : #e4e4e7;
                     border-width: 1px; border-color: min-cov.has-hover ? root.eff-accent : root.shell-rim;
                     clip: true;
-                    if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
-                    if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.fg-muted; }
+                    Image { visible: root.has-cover; width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                    MusicNoteIcon { visible: !root.has-cover; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.fg-muted; }
                     CoverOpenOverlay { shown: min-cov.has-hover; show-label: false; icon-size: 13px; }
                     min-cov := TouchArea {
                         mouse-cursor: pointer;
@@ -1976,8 +1980,8 @@ export component IslandContent inherits Rectangle {
                     y: (parent.height - self.height) / 2; size: 29px; dark-mode: root.dark-mode; active: true; active-rim: root.eff-accent.with-alpha(0.45);
                     hover-changed(h) => { root.h-play = h; }
                     clicked => { root.toggle-play(); }
-                    if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
-                    if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                    PauseIcon { visible: root.is-playing; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                    PlayIcon { visible: !root.is-playing; x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
                 }
                 IslandGlassBtn {
                     y: (parent.height - self.height) / 2; size: 26px; dark-mode: root.dark-mode;
@@ -2011,16 +2015,298 @@ export component IslandContent inherits Rectangle {
     }
 }
 
+/// Dynamic Island notch silhouette shared by both the live OS window
+/// (Wayland `Argb8888` layer-shell & Win32 `UpdateLayeredWindow`) and Settings Live Preview.
+/// Uses a disjoint `Rectangle` + clipped `BorderRectangle` for the entire center body so
+/// Slint's partial software renderer (`ReusedBuffer` / `SwappedBuffers`) never double-blends
+/// translucent `Path` fills over overlapping dirty rects (Kuro, live lyrics, progress ticks),
+/// paired with two non-overlapping 18x18 concave shoulder `Path`s fused flush to the edge.
+export component NotchShell inherits Rectangle {
+    in property <bool> island-floating: false;
+    in property <bool> is-top-snap: true;
+    in property <length> ear-size: 18px;
+    in property <length> corner-radius: 22px;
+    in property <color> fill-color: #13111ad1;
+    in property <color> rim-color: #ffffff1e;
+
+    property <float> w: max(2.0, self.width / 1px);
+    property <float> h: max(2.0, self.height / 1px);
+    property <float> e: Math.floor(clamp(root.ear-size / 1px, 0.0, min(self.w * 0.16, self.h * 0.46)));
+    property <length> ear-len: root.e * 1px;
+    property <float> r: clamp(
+        root.corner-radius / 1px,
+        4.0,
+        min((self.h - self.e) * 0.94, (self.w - self.e * 2.0) * 0.35)
+    );
+    property <length> r-len: root.r * 1px;
+
+    background: transparent;
+
+    if root.island-floating : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: root.corner-radius;
+        background: root.fill-color;
+        border-width: 1px;
+        border-color: root.rim-color;
+    }
+
+    // Center body fill (pure rounded Rectangle: zero overlap with ears, zero zeno mask per frame,
+    // and 100% immune to SoftwareRenderer partial-repaint double-blending behind animated content).
+    if !root.island-floating : Rectangle {
+        x: root.ear-len;
+        y: 0px;
+        width: max(0px, parent.width - root.ear-len * 2);
+        height: parent.height;
+        background: root.fill-color;
+        border-top-left-radius: root.is-top-snap ? 0px : root.r-len;
+        border-top-right-radius: root.is-top-snap ? 0px : root.r-len;
+        border-bottom-left-radius: root.is-top-snap ? root.r-len : 0px;
+        border-bottom-right-radius: root.is-top-snap ? root.r-len : 0px;
+    }
+
+    // Center body outer rim for top-docked notch (clips off screen-fused top edge & ear junctions).
+    if !root.island-floating && root.is-top-snap : Rectangle {
+        x: root.ear-len;
+        y: root.ear-len;
+        width: max(0px, parent.width - root.ear-len * 2);
+        height: max(0px, parent.height - root.ear-len);
+        background: transparent;
+        clip: true;
+
+        Rectangle {
+            x: 0px;
+            y: -root.ear-len;
+            width: parent.width;
+            height: root.height;
+            background: transparent;
+            border-width: 1px;
+            border-color: root.rim-color;
+            border-top-left-radius: 0px;
+            border-top-right-radius: 0px;
+            border-bottom-left-radius: root.r-len;
+            border-bottom-right-radius: root.r-len;
+        }
+    }
+
+    // Top-docked left & right concave outward-flaring shoulders (flush to y = 0).
+    if !root.island-floating && root.is-top-snap && root.e > 0.5 : Path {
+        x: 0px;
+        y: 0px;
+        width: root.ear-len;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e;
+        viewbox-height: root.e;
+        fill: root.fill-color;
+        MoveTo { x: 0; y: 0; }
+        LineTo { x: root.e; y: 0; }
+        LineTo { x: root.e; y: root.e; }
+        CubicTo {
+            control-1-x: root.e;
+            control-1-y: root.e * 0.44772;
+            control-2-x: root.e * 0.55228;
+            control-2-y: 0;
+            x: 0;
+            y: 0;
+        }
+        Close {}
+    }
+    if !root.island-floating && root.is-top-snap && root.e > 0.5 : Path {
+        x: parent.width - root.ear-len;
+        y: 0px;
+        width: root.ear-len;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e;
+        viewbox-height: root.e;
+        fill: root.fill-color;
+        MoveTo { x: 0; y: 0; }
+        LineTo { x: root.e; y: 0; }
+        CubicTo {
+            control-1-x: root.e * 0.44772;
+            control-1-y: 0;
+            control-2-x: 0;
+            control-2-y: root.e * 0.44772;
+            x: 0;
+            y: root.e;
+        }
+        LineTo { x: 0; y: 0; }
+        Close {}
+    }
+    if !root.island-floating && root.is-top-snap && root.e > 0.5 : Path {
+        x: 0px;
+        y: 0px;
+        width: root.ear-len + 1px;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e + 1.0;
+        viewbox-height: root.e;
+        stroke: root.rim-color;
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: 0.5; }
+        CubicTo {
+            control-1-x: root.e * 0.55228 + 0.5;
+            control-1-y: 0.5;
+            control-2-x: root.e + 0.5;
+            control-2-y: root.e * 0.44772;
+            x: root.e + 0.5;
+            y: root.e;
+        }
+    }
+    if !root.island-floating && root.is-top-snap && root.e > 0.5 : Path {
+        x: parent.width - root.ear-len - 1px;
+        y: 0px;
+        width: root.ear-len + 1px;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e + 1.0;
+        viewbox-height: root.e;
+        stroke: root.rim-color;
+        stroke-width: 1px;
+        MoveTo { x: root.e + 0.5; y: 0.5; }
+        CubicTo {
+            control-1-x: root.e * 0.44772 + 0.5;
+            control-1-y: 0.5;
+            control-2-x: 0.5;
+            control-2-y: root.e * 0.44772;
+            x: 0.5;
+            y: root.e;
+        }
+    }
+
+    // Center body outer rim for bottom-docked notch (clips off screen-fused bottom edge & ear junctions).
+    if !root.island-floating && !root.is-top-snap : Rectangle {
+        x: root.ear-len;
+        y: 0px;
+        width: max(0px, parent.width - root.ear-len * 2);
+        height: max(0px, parent.height - root.ear-len);
+        background: transparent;
+        clip: true;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.height;
+            background: transparent;
+            border-width: 1px;
+            border-color: root.rim-color;
+            border-top-left-radius: root.r-len;
+            border-top-right-radius: root.r-len;
+            border-bottom-left-radius: 0px;
+            border-bottom-right-radius: 0px;
+        }
+    }
+
+    // Bottom-docked left & right concave outward-flaring shoulders (flush to y = h).
+    if !root.island-floating && !root.is-top-snap && root.e > 0.5 : Path {
+        x: 0px;
+        y: parent.height - root.ear-len;
+        width: root.ear-len;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e;
+        viewbox-height: root.e;
+        fill: root.fill-color;
+        MoveTo { x: 0; y: root.e; }
+        LineTo { x: root.e; y: root.e; }
+        LineTo { x: root.e; y: 0; }
+        CubicTo {
+            control-1-x: root.e;
+            control-1-y: root.e * 0.55228;
+            control-2-x: root.e * 0.55228;
+            control-2-y: root.e;
+            x: 0;
+            y: root.e;
+        }
+        Close {}
+    }
+    if !root.island-floating && !root.is-top-snap && root.e > 0.5 : Path {
+        x: parent.width - root.ear-len;
+        y: parent.height - root.ear-len;
+        width: root.ear-len;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e;
+        viewbox-height: root.e;
+        fill: root.fill-color;
+        MoveTo { x: 0; y: root.e; }
+        LineTo { x: root.e; y: root.e; }
+        CubicTo {
+            control-1-x: root.e * 0.44772;
+            control-1-y: root.e;
+            control-2-x: 0;
+            control-2-y: root.e * 0.55228;
+            x: 0;
+            y: 0;
+        }
+        LineTo { x: 0; y: root.e; }
+        Close {}
+    }
+    if !root.island-floating && !root.is-top-snap && root.e > 0.5 : Path {
+        x: 0px;
+        y: parent.height - root.ear-len;
+        width: root.ear-len + 1px;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e + 1.0;
+        viewbox-height: root.e;
+        stroke: root.rim-color;
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: root.e - 0.5; }
+        CubicTo {
+            control-1-x: root.e * 0.55228 + 0.5;
+            control-1-y: root.e - 0.5;
+            control-2-x: root.e + 0.5;
+            control-2-y: root.e * 0.55228;
+            x: root.e + 0.5;
+            y: 0;
+        }
+    }
+    if !root.island-floating && !root.is-top-snap && root.e > 0.5 : Path {
+        x: parent.width - root.ear-len - 1px;
+        y: parent.height - root.ear-len;
+        width: root.ear-len + 1px;
+        height: root.ear-len;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.e + 1.0;
+        viewbox-height: root.e;
+        stroke: root.rim-color;
+        stroke-width: 1px;
+        MoveTo { x: root.e + 0.5; y: root.e - 0.5; }
+        CubicTo {
+            control-1-x: root.e * 0.44772 + 0.5;
+            control-1-y: root.e - 0.5;
+            control-2-x: 0.5;
+            control-2-y: root.e * 0.55228;
+            x: 0.5;
+            y: 0;
+        }
+    }
+}
+
 /// Borderless, always-on-top frosted-glass Dynamic Island OS window.
-/// Always uses full-bleed `surface.glass-bg` on `Window.background` (never `transparent`)
-/// so Wayland `softbuffer` (`Xrgb8888`) NEVER displays black corner triangles!
-/// Docked Notch mode uses OS edge-tuck padding (`edge-tuck-top`/`bottom`) on Linux Hyprland
-/// and native Win32 `SetWindowRgn` concave flare ears (`edge-pad-x`) on Windows.
+/// On native per-pixel transparent surfaces (Wayland `zwlr_layer_shell_v1` `Argb8888`
+/// and Windows `UpdateLayeredWindow`), `transparent-surface` is `true` and `NotchShell`
+/// draws the exact anti-aliased concave notch or floating pill directly over `transparent`.
+/// On opaque fallback backends (X11 / macOS), falls back to full-bleed `surface.glass-bg`.
 export component LyraIslandWindow inherits Window {
     title: "Lyra Island";
     no-frame: true;
     always-on-top: true;
 
+    in-out property <bool> transparent-surface: false;
     in-out property <bool> dark-mode: true;
     in-out property <string> island-theme: "nyanko";
     in-out property <string> glass-style: "frosted";
@@ -2070,13 +2356,26 @@ export component LyraIslandWindow inherits Window {
     callback kuro-squish-released();
     callback feed-treat();
 
-    preferred-width: 364px;
+    preferred-width: 400px;
     preferred-height: 46px;
     min-width: 320px;
     min-height: 44px;
-    max-width: 560px;
+    max-width: 600px;
     max-height: 224px;
-    background: surface.glass-bg;
+    background: root.transparent-surface ? transparent : surface.glass-bg;
+
+    if root.transparent-surface : NotchShell {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        island-floating: root.island-floating;
+        is-top-snap: root.is-top-snap;
+        ear-size: root.edge-pad-x;
+        corner-radius: surface.r-outer;
+        fill-color: surface.glass-bg;
+        rim-color: surface.shell-rim;
+    }
 
     surface := IslandContent {
         x: root.edge-pad-x;

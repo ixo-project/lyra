@@ -1,58 +1,75 @@
-# Lyra
+<p align="center">
+  <img src="packaging/icons/lyra_256.png" width="112" height="112" alt="Lyra app icon" />
+</p>
 
-Ultra-lightweight, cross-platform desktop YouTube Music client built with **Rust** and **Slint** (`renderer-software`).
+<h1 align="center">Lyra</h1>
 
-Lyra gives everyday listeners a clean desktop interface without the memory footprint of Electron wrappers or GPU-heavy Rust GUIs. It targets **<= 75 MB RSS** during active playback with the window open (and **<= 30 MB RSS** when minimized to tray in Phase 4).
+<p align="center">
+  Lightweight cross-platform desktop YouTube Music client built with <strong>Rust</strong> and <strong>Slint</strong> (<code>renderer-software</code>).
+</p>
+
+<p align="center">
+  Clean desktop GUI without Electron RAM overhead or heavy GPU shader bloat.<br />
+  Measured Windows Task Manager footprint: ~16 MB playing open / ~3.5 MB playing in tray.
+</p>
+
+---
 
 ## Features
 
-- **Cross-platform GUI:** Linux, Windows, and macOS via Slint software renderer (zero GPU shader or driver bloat).
-- **Cozy Cat Cafe theme:** Dark (Espresso Mocha) and Light (Oat-Milk Latte) frosted-glass palettes with translucent window backdrop support and custom vector icons.
-- **Full YouTube Music catalog:** Pure-Rust InnerTube (`WEB_REMIX`) client for Home mixes, Explore, Search, collections, and Up Next radio autoplay without spawning `yt-dlp` for browsing.
-- **Fast playback & 403 resilience:** Direct InnerTube `/player` fast-path (`VISIONOS` -> `IOS_PRODUCER` with `visitorData`) plus `VISIONOS` HLS `itag=234` ADTS AAC streaming, pre-warmed segment-0 prefetch, single-flight 4h TTL cache, and automatic `yt-dlp` fallback for cipher/auth-restricted tracks.
-- **Low-memory audio engine:** Bounded streaming ring buffer (`512 KB`, strictly `<= 2 MB`), 1-segment HLS lookahead, `symphonia` decoding, `cpal` output, drag-to-seek, and instant PCM flush on seek/stop/track switch.
-- **Spicy Lyrics stage:** Full-stage immersive synced lyrics view with `256x256` cover art, static album-art ambient tint, distance-based dimming, smooth auto-scroll, instrumental break markers (`...`), `150 ms` timing lead, and click-to-seek. Sources: LRCLIB (`+/-3 s` duration match) -> InnerTube `ANDROID_MUSIC` timed lyrics -> plain fallback -> `"No lyrics found"`.
-- **Queue & autoplay:** Shuffle preserving original order, repeat (`off` / `all` / `one`), remove/clear upcoming, and automatic radio expansion when `<= 2` tracks remain.
-- **OS media controls:** Linux MPRIS (Waybar/Hyprland/`playerctl`), Windows SMTC, and macOS Now Playing via `souvlaki`.
-- **Tight memory budget:** Single shared `reqwest` (`rustls-tls`) client, 32-entry thumbnail LRU (`<= 96x96` list, `<= 256x256` cover), off-screen `VecModel` clearing, Tokio limited to 2 worker + 2 blocking threads, and Linux glibc `mallopt`/`malloc_trim` hints.
+- **Cross-platform native GUI:** Runs on Linux, Windows, and macOS using Slint's software renderer with dark and light frosted-glass themes, dynamic album-art tinting, customizable navigation (`Left Sidebar`, `Slim Rail`, `Top Bar`), and selectable app icons (`IXO Kuro`, `IXO Ginger`, `Classic`).
+- **Full YouTube Music catalog:** Pure-Rust InnerTube (`WEB_REMIX`) client for Home mixes, Explore, Bento Search with live suggestions, Liked Music, playlists, history, and Up Next radio autoplay without spawning `yt-dlp` for browsing.
+- **Fast streaming playback:** Direct InnerTube `/player` fast-path (`VISIONOS` / `IOS_PRODUCER` with `visitorData`) plus HLS AAC streaming, bounded `<= 2 MB` streaming ring buffer, `symphonia` decoding, `cpal` output, drag-to-seek, and automatic `yt-dlp` fallback for restricted tracks.
+- **Lyra Island & Game Overlay:** Always-on-top per-pixel transparent Dynamic Island (`zwlr_layer_shell_v1` on Linux Wayland, `UpdateLayeredWindow` on Windows) with **Docked Notch** (flush to the screen edge with curved shoulders) and **Floating Pill** modes, **4 themes** (`Nyanko Cozy`, `Vinyl Turntable`, `Pulse Deck`, `Lyric Cinema`), live glass/transparency preview, Smart Auto-Hide, 3-mode game behavior (`Hide in games`, `Summon in games`, `Always on top`), **Quick Peek Hotkey** (`Alt + ~`, `Alt + X`, custom bind, or `lyra --toggle-island`), and 3-second click-through track HUD peeks.
+- **Standalone Nyanko Desktop Pet:** Optional full-body pure-vector cat companion (`Kuro`, `Ginger`, `Mochi`) that roams across the full screen edge, climbs onto and perches on top of a bottom-docked Lyra Island, lets you pick it up and drop it with gravity and landing physics, playfully climbs partway up screen edges, vibes to your music, and naps when paused (`0 KB` RAM and `0%` CPU when turned off).
+- **Auto-Duck Volume:** Automatically lowers music volume smoothly during voice calls, active microphones, or external video playback (Linux PipeWire/PulseAudio + ALSA mic fallback, Windows native WASAPI, macOS `pmset`) and restores smoothly after a short silence hold.
+- **Spicy Lyrics & Romaji:** Full-stage synced lyrics with LRCLIB (`+/-3 s` duration match) and InnerTube fallback, click-to-seek, centered active line tracking, and optional Romanization / Romaji for Japanese, Korean, Chinese, Cyrillic, and Thai tracks.
+- **Account Login, Library & Playlist Transfer:** Isolated `lyra-login` native OS WebView helper (exits immediately after saving `0600` cookies so the main `lyra` binary links zero GTK/WebKit), multi-channel switching, Like/Unlike sync, playlist rename/edit/cover upload, and a built-in Spotify / Apple Music / CSV Playlist Transfer Studio.
+- **Offline Downloads:** Background `yt-dlp` + `ffmpeg` downloader saving `.m4a` files with embedded metadata and cover art for offline playback.
+- **Desktop Integrations & Silent Auto-Updater:** Linux MPRIS / Windows SMTC / macOS Now Playing (`souvlaki`), Discord Rich Presence, native system tray (`zbus` SNI on Linux, `tray-icon` on Windows/macOS), single-instance window focus, and built-in GitHub Releases auto-updater (silent Inno Setup upgrades on Windows, atomic swap + live AUR `lyra-bin` awareness on Linux).
+
+## Install
+
+### Windows
+Download **`lyra-setup-x86_64.exe`** (silent-update-ready installer) or the portable `.zip` from [GitHub Releases](https://github.com/ryhndastra/lyra/releases).
+
+### Arch Linux (AUR)
+```bash
+paru -S lyra-bin
+# or
+yay -S lyra-bin
+```
+
+### Debian / Ubuntu, Fedora, AppImage & Tarball
+Prebuilt `.deb`, `.rpm`, `.AppImage`, and `.tar.gz` packages are attached to each release on [GitHub Releases](https://github.com/ryhndastra/lyra/releases).
 
 ## Keyboard Shortcuts
 
-| Key | Action |
+| Shortcut | Action |
 |---|---|
 | `Space` | Play / Pause |
 | `Left` / `Right` | Seek `-5 s` / `+5 s` |
 | `M` | Mute / Unmute |
 | `Q` | Toggle Queue drawer |
 | `L` | Toggle full-stage Spicy Lyrics |
-| `Esc` | Close drawer or exit Lyrics stage |
+| `Ctrl + ,` | Open / Close Settings |
+| `Alt + ~` / `Alt + X` | Quick Peek Lyra Island over games/apps (customizable; on Hyprland bind `lyra --toggle-island`) |
+| `Esc` | Close modal, menu, drawer, or exit Lyrics stage |
 
-## Current Status
+## Build from Source
 
-- **Phase 0 (Init & Docs):** Done
-- **Phase 1 (Core Playback MVP):** Done
-- **Phase 2 (Queue, Autoplay & Synced Lyrics):** Done
-- **Phase 3 (Account Login, Library & Offline Downloads):** In progress / Next
-- **Phase 4 (Desktop Integration & Hardening):** `souvlaki` MPRIS/SMTC/Now Playing done; `tray-icon` + hide-to-tray cache eviction next
+### Prerequisites
+- Rust toolchain (edition 2024)
+- Optional runtime tools: `yt-dlp` (fallback stream resolver & offline downloads) and `ffmpeg` (offline download muxing & cover art)
+- Linux build headers: `alsa-lib`, `dbus`, `fontconfig` (and `webkit2gtk-4.1` only if building the separate `crates/lyra-login` helper)
 
-See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the full checklist.
-
-## Prerequisites
-
-- Rust toolchain (edition 2024; tested locally on `rustc 1.100`)
-- `yt-dlp` (fallback stream resolution & upcoming offline downloads)
-- `ffmpeg` (upcoming offline download metadata & cover art)
-- Linux dev headers: `alsa-lib`, `dbus` (for `cpal` and `souvlaki` MPRIS)
-
-## Build & Run
-
+### Commands
 ```bash
-cargo build --release
+cargo build --workspace --release
 ./target/release/lyra
 ```
 
-Or check/test during development:
-
+For development checks and unit tests:
 ```bash
 cargo clippy --all-targets -- -D warnings
 cargo test
@@ -60,13 +77,11 @@ cargo test
 
 ## Security & Privacy
 
-Lyra never asks for your Google password. Optional YouTube cookie authentication uses user-provided `cookies.txt` (Netscape format) or local browser cookie import (`yt-dlp --cookies-from-browser`). On Unix, config and cookie settings are saved with restrictive `0600` permissions.
+Lyra never asks for your Google password directly. Optional account authentication runs either through the short-lived isolated `lyra-login` OS WebView process on Google's real sign-in page, user-provided `cookies.txt`, pasted `Cookie:` header, or local browser cookie import (`yt-dlp --cookies-from-browser`). On Unix, config and cookie files are stored with `0600` permissions.
 
 ## Documentation
 
-- [`AGENTS.md`](AGENTS.md): Persistent rules, memory invariants, and conventions
-- [`docs/PRD.md`](docs/PRD.md): Product requirements, targets, and non-goals
+- [`docs/PRD.md`](docs/PRD.md): Product requirements, RAM targets, and scope
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Tech stack, thread model, memory budget, and ADRs
 - [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md): Modules, data models, pipelines, and storage layout
-- [`docs/ROADMAP.md`](docs/ROADMAP.md): Phased checklist and current progress
-- [`docs/SESSION.md`](docs/SESSION.md): Working context and handoff notes
+- [`docs/ROADMAP.md`](docs/ROADMAP.md): Implementation milestones and progress

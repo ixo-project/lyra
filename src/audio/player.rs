@@ -91,6 +91,7 @@ pub struct AudioEngine {
     paused: Arc<AtomicBool>,
     gain_bits: Arc<AtomicU32>,
     volume: Arc<AtomicU32>,
+    duck_factor: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     active_stream: Arc<Mutex<Option<Arc<StreamShared>>>>,
     cancel_hls: Arc<AtomicBool>,
@@ -106,6 +107,7 @@ impl AudioEngine {
         let paused = Arc::new(AtomicBool::new(false));
         let vol_clamped = initial_volume.clamp(0.0, 1.0);
         let volume = Arc::new(AtomicU32::new(vol_clamped.to_bits()));
+        let duck_factor = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let muted = Arc::new(AtomicBool::new(false));
         let gain_bits = Arc::new(AtomicU32::new(vol_clamped.to_bits()));
         let active_stream = Arc::new(Mutex::new(None));
@@ -139,6 +141,7 @@ impl AudioEngine {
             paused,
             gain_bits,
             volume,
+            duck_factor,
             muted,
             active_stream,
             cancel_hls,
@@ -188,11 +191,19 @@ impl AudioEngine {
         let _ = self.cmd_tx.send(cmd);
     }
 
+    pub fn set_duck_factor(&self, factor: f32) {
+        let clamped = factor.clamp(0.05, 1.0);
+        self.duck_factor.store(clamped.to_bits(), Ordering::Relaxed);
+        self.update_effective_gain();
+    }
+
     fn update_effective_gain(&self) {
         let gain = if self.muted.load(Ordering::Relaxed) {
             0.0f32
         } else {
-            f32::from_bits(self.volume.load(Ordering::Relaxed))
+            let vol = f32::from_bits(self.volume.load(Ordering::Relaxed));
+            let duck = f32::from_bits(self.duck_factor.load(Ordering::Relaxed));
+            (vol * duck).clamp(0.0, 1.0)
         };
         self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
     }
@@ -271,6 +282,13 @@ fn open_cpal_output(
         eprintln!("cpal stream error: {err}");
     };
 
+    let sr_f = (sample_rate.max(8_000)) as f32;
+    // Silky click-free exponential smoothing per audio frame (~120 ms attack down, ~420 ms release up)
+    let attack_alpha = 1.0 - (-1.0 / (sr_f * 0.12)).exp();
+    let release_alpha = 1.0 - (-1.0 / (sr_f * 0.42)).exp();
+    let mut smooth_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+    let ch_count = channels.max(1);
+
     let stream = match sample_format {
         cpal::SampleFormat::F32 => device.build_output_stream(
             &config,
@@ -285,11 +303,26 @@ fn open_cpal_output(
                     out.fill(0.0);
                     return;
                 }
-                let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
                 let read = pcm_cons.pop_slice(out);
-                played_cb.fetch_add((read / channels.max(1)) as u64, Ordering::Relaxed);
-                for sample in &mut out[..read] {
-                    *sample *= gain;
+                played_cb.fetch_add((read / ch_count) as u64, Ordering::Relaxed);
+                if (smooth_gain - target_gain).abs() < 0.0005 {
+                    smooth_gain = target_gain;
+                    for sample in &mut out[..read] {
+                        *sample *= smooth_gain;
+                    }
+                } else {
+                    let alpha = if target_gain < smooth_gain {
+                        attack_alpha
+                    } else {
+                        release_alpha
+                    };
+                    for frame in out[..read].chunks_mut(ch_count) {
+                        smooth_gain += (target_gain - smooth_gain) * alpha;
+                        for sample in frame {
+                            *sample *= smooth_gain;
+                        }
+                    }
                 }
                 if read < out.len() {
                     out[read..].fill(0.0);
@@ -311,20 +344,32 @@ fn open_cpal_output(
                     out.fill(0);
                     return;
                 }
-                let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                let alpha = if target_gain < smooth_gain {
+                    attack_alpha
+                } else {
+                    release_alpha
+                };
                 let mut got = 0usize;
-                for slot in out.iter_mut() {
-                    let s = match pcm_cons.try_pop() {
-                        Some(v) => {
-                            got += 1;
-                            v
-                        }
-                        None => 0.0,
-                    };
-                    let scaled = (s * gain).clamp(-1.0, 1.0);
-                    *slot = (scaled * i16::MAX as f32) as i16;
+                for frame in out.chunks_mut(ch_count) {
+                    if (smooth_gain - target_gain).abs() < 0.0005 {
+                        smooth_gain = target_gain;
+                    } else {
+                        smooth_gain += (target_gain - smooth_gain) * alpha;
+                    }
+                    for slot in frame {
+                        let s = match pcm_cons.try_pop() {
+                            Some(v) => {
+                                got += 1;
+                                v
+                            }
+                            None => 0.0,
+                        };
+                        let scaled = (s * smooth_gain).clamp(-1.0, 1.0);
+                        *slot = (scaled * i16::MAX as f32) as i16;
+                    }
                 }
-                played_cb.fetch_add((got / channels.max(1)) as u64, Ordering::Relaxed);
+                played_cb.fetch_add((got / ch_count) as u64, Ordering::Relaxed);
             },
             err_fn,
             None,
@@ -342,20 +387,32 @@ fn open_cpal_output(
                     out.fill(u16::MAX / 2);
                     return;
                 }
-                let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+                let alpha = if target_gain < smooth_gain {
+                    attack_alpha
+                } else {
+                    release_alpha
+                };
                 let mut got = 0usize;
-                for slot in out.iter_mut() {
-                    let s = match pcm_cons.try_pop() {
-                        Some(v) => {
-                            got += 1;
-                            v
-                        }
-                        None => 0.0,
-                    };
-                    let scaled = (s * gain).clamp(-1.0, 1.0) * 0.5 + 0.5;
-                    *slot = (scaled * u16::MAX as f32) as u16;
+                for frame in out.chunks_mut(ch_count) {
+                    if (smooth_gain - target_gain).abs() < 0.0005 {
+                        smooth_gain = target_gain;
+                    } else {
+                        smooth_gain += (target_gain - smooth_gain) * alpha;
+                    }
+                    for slot in frame {
+                        let s = match pcm_cons.try_pop() {
+                            Some(v) => {
+                                got += 1;
+                                v
+                            }
+                            None => 0.0,
+                        };
+                        let scaled = (s * smooth_gain).clamp(-1.0, 1.0) * 0.5 + 0.5;
+                        *slot = (scaled * u16::MAX as f32) as u16;
+                    }
                 }
-                played_cb.fetch_add((got / channels.max(1)) as u64, Ordering::Relaxed);
+                played_cb.fetch_add((got / ch_count) as u64, Ordering::Relaxed);
             },
             err_fn,
             None,

@@ -9,6 +9,9 @@ export component WhatsNewModal inherits Rectangle {
     in property <string> version-label: "0.1.1";
     in property <string> current-version: "0.1.1";
     in property <bool> is-update-available: false;
+    in property <bool> is-ready-to-restart: false;
+    in property <string> action-label: "Update now";
+    in property <string> method-label: "Silent in-place update";
     in property <bool> is-updating: false;
     in property <float> download-progress: 0.0;
     in property <string> status-note: "";
@@ -68,9 +71,11 @@ export component WhatsNewModal inherits Rectangle {
                         spacing: 3px;
 
                         Text {
-                            text: root.is-update-available
-                                ? ("Lyra " + root.version-label + " is ready")
-                                : ("What's New in Lyra " + root.version-label);
+                            text: root.is-ready-to-restart
+                                ? "Lyra update installed"
+                                : (root.is-update-available
+                                    ? ("Lyra " + root.version-label + " is ready")
+                                    : ("What's New in Lyra " + root.version-label));
                             font-size: 18px;
                             font-weight: 800;
                             color: Theme.text-primary;
@@ -78,9 +83,11 @@ export component WhatsNewModal inherits Rectangle {
                         }
 
                         Text {
-                            text: root.is-update-available
-                                ? ("Current version: " + root.current-version + "  •  Silent in-place update")
-                                : "Built by IXO Project  •  Ultra-lightweight Rust + Slint";
+                            text: root.is-ready-to-restart
+                                ? ("Current version: " + root.current-version + "  •  " + root.method-label)
+                                : (root.is-update-available
+                                    ? ("Current version: " + root.current-version + "  •  " + root.method-label)
+                                    : "Built by IXO Project  •  Lightweight Rust + Slint");
                             font-size: 12px;
                             color: Theme.text-muted;
                             overflow: elide;
@@ -280,10 +287,11 @@ export component WhatsNewModal inherits Rectangle {
 
                             VerticalLayout {
                                 alignment: center;
-                                DownloadIcon { tint: Theme.play-circle-fg; icon-size: 13px; }
+                                if root.is-ready-to-restart : RefreshIcon { tint: Theme.play-circle-fg; icon-size: 13px; }
+                                if !root.is-ready-to-restart : DownloadIcon { tint: Theme.play-circle-fg; icon-size: 13px; }
                             }
                             Text {
-                                text: root.is-updating ? "Updating..." : "Update now";
+                                text: root.is-updating ? "Updating..." : root.action-label;
                                 font-size: 12px;
                                 font-weight: 700;
                                 color: Theme.play-circle-fg;

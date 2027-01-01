@@ -70,6 +70,8 @@ jobs:
           sed -i -E "0,/^version = \".*\"/s//version = \"${VER}\"/" crates/lyra-login/Cargo.toml
 
       - name: Build release binaries
+        env:
+          RUSTFLAGS: "-C force-unwind-tables=no"
         run: cargo build --workspace --release
 
       - name: Verify main lyra links zero GTK or WebKit

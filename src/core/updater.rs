@@ -20,16 +20,18 @@ pub const LATEST_MANIFEST_URL: &str =
 pub const GITHUB_RELEASES_API_URL: &str =
     "https://api.github.com/repos/ryhndastra/lyra/releases?per_page=8";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/ryhndastra/lyra/releases";
+#[cfg(target_os = "linux")]
+const AUR_RPC_INFO_URL: &str = "https://aur.archlinux.org/rpc/v5/info";
 
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "Interactive Nyanko Floating Island (\"Lyra Island\"): always-on-top Dynamic Island when minimized to tray (0 KB RAM when main window is open) with interactive Kuro cat, live synced lyrics, and hover-to-expand controls.",
-    "4 radically different living Island themes in Settings > Lyra Island: Nyanko Cozy, Vinyl Turntable (real 33 1/3 RPM spinning platter & pivoting tonearm), Pulse Deck (living 14-bar audio wave spectrum), and Lyric Cinema (2-line editorial hero lyrics).",
-    "Docked Notch vs Floating Mode + Island Glass Studio: fuse flush to the screen edge (with concave S-curve flare ears on Windows) or detach as a floating pill, with Live Interactive Preview, Solid/Frosted/Clear glass, 40%-100% transparency, and native blur (Windows 11 Mica/Acrylic & Hyprland).",
-    "Smart Auto-Hide & Edge-Slide Spawn: auto-shows on empty desktop, hides behind regular apps with screen-edge hover peek, and 100% suppresses during fullscreen games/videos — always sliding cleanly from the snapped edge.",
-    "Zero-clutter app restore directly from Lyra Island: hover cover art / vinyl center label for a frosted Open overlay, or click the track title to restore Lyra without visiting the tray.",
-    "Larger full-bleed IXO Kuro app icon (~92% fill) with automatic Windows shell icon cache refresh, buttery smooth non-bleeding Settings scrolling, and cleaner Update channel layout in Settings > About.",
+    "Native per-pixel transparent Lyra Island on Linux Wayland (zwlr_layer_shell_v1) and Windows (UpdateLayeredWindow): Docked Notch fuses flush against the screen edge with clean curved shoulders and zero box artifacts.",
+    "Game Overlay & Quick Peek Hotkey (Settings > Lyra Island): choose Hide in games, Summon in games, or Always on top, bind Alt + ~ / Alt + X (or a custom shortcut / Hyprland lyra --toggle-island bind), and get 3-second click-through track HUD peeks.",
+    "Standalone Nyanko Desktop Pet (Settings > Desktop Pet): roams across the full screen edge, detects and climbs onto bottom-docked Lyra Island, supports pick-up/drag with expressive falling and landing physics, playfully climbs partway up screen edges, and idles at ~0.0% CPU.",
+    "Auto-Duck Volume (Settings > Playback): smoothly lowers music during voice calls, active microphones, or external videos (PipeWire/PulseAudio, Windows WASAPI, macOS pmset) and restores cleanly after silence.",
+    "Selectable App Icon (Settings > Appearance): switch window, live tray, and mascot icons between IXO Kuro, IXO Ginger, and Classic with lazy previews.",
+    "Linux / Arch AUR updater fix: verifies live AUR RPC versions before suggesting paru/yay and automatically shows a Restart Lyra prompt when /usr/bin/lyra is updated on disk.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,12 +83,62 @@ pub struct MacosPlatformAsset {
     pub dmg_url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateDeliveryMode {
+    /// Windows installer/portable zip, Linux AppImage, or user-local binary swap.
+    SilentInPlace,
+    /// Linux system package manager where the target version is verified ready in the repo.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SystemPackageReady { command: String },
+    /// Linux system package install where the release must be fetched from GitHub
+    /// (for example a dev pre-release while AUR `lyra-bin` tracks stable, an AUR sync delay,
+    /// or a manually installed `.deb`/`.rpm` package).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SystemPackageManualDownload { notice: String },
+    /// macOS `.dmg` download and open flow.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MacosDmg,
+}
+
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
     pub version: String,
     pub release_url: String,
     pub notes_lines: Vec<String>,
     pub manifest: UpdateManifest,
+    pub delivery: UpdateDeliveryMode,
+}
+
+impl UpdateInfo {
+    pub fn action_label(&self) -> &'static str {
+        match &self.delivery {
+            UpdateDeliveryMode::SilentInPlace => "Update now",
+            UpdateDeliveryMode::SystemPackageReady { command } => {
+                if command.starts_with("paru ") {
+                    "Copy paru command"
+                } else if command.starts_with("yay ") {
+                    "Copy yay command"
+                } else {
+                    "Copy update command"
+                }
+            }
+            UpdateDeliveryMode::SystemPackageManualDownload { .. } => "Open GitHub Release",
+            UpdateDeliveryMode::MacosDmg => "Download DMG",
+        }
+    }
+
+    pub fn method_label(&self) -> String {
+        match &self.delivery {
+            UpdateDeliveryMode::SilentInPlace => "Silent in-place update".to_string(),
+            UpdateDeliveryMode::SystemPackageReady { command } => {
+                format!("Package manager ({command})")
+            }
+            UpdateDeliveryMode::SystemPackageManualDownload { .. } => {
+                "Manual download from GitHub Releases".to_string()
+            }
+            UpdateDeliveryMode::MacosDmg => "macOS DMG installer".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -97,13 +149,16 @@ pub enum UpdateCheckResult {
 
 #[derive(Debug, Clone)]
 pub enum InstallOutcome {
-    /// Installer or replacement binary was launched; Lyra should save session & quit now.
-    Restarting(String),
-    /// Installed via a read-only system package manager (AUR/pacman/apt/dnf).
+    /// Installer or replacement binary is ready; Lyra should save session, drop its
+    /// single-instance lock, quit, and (when `relaunch_exe` is `Some`) spawn the new binary.
+    Restarting {
+        message: String,
+        relaunch_exe: Option<std::path::PathBuf>,
+    },
+    /// Installed via a read-only system package manager (AUR/pacman).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemPackage { command: String, notice: String },
-    /// Downloaded artifact opened/revealed for manual completion (e.g. macOS DMG).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Downloaded or opened an external release URL for manual completion.
     OpenedExternal(String),
 }
 
@@ -296,11 +351,13 @@ pub async fn check_for_update(
                 } else {
                     parse_release_notes(&manifest.notes)
                 };
+                let delivery = resolve_delivery_mode(http, &latest_ver).await;
                 return Ok(UpdateCheckResult::Available(Box::new(UpdateInfo {
                     version: latest_ver,
                     release_url: manifest.release_url.clone(),
                     notes_lines,
                     manifest,
+                    delivery,
                 })));
             }
             return Ok(UpdateCheckResult::UpToDate {
@@ -371,6 +428,7 @@ pub async fn check_for_update(
         manifest.notes.as_str()
     };
     let notes_lines = parse_release_notes(notes_source);
+    let delivery = resolve_delivery_mode(http, &latest_ver).await;
 
     Ok(UpdateCheckResult::Available(Box::new(UpdateInfo {
         version: latest_ver,
@@ -381,6 +439,7 @@ pub async fn check_for_update(
         },
         notes_lines,
         manifest,
+        delivery,
     })))
 }
 
@@ -598,10 +657,13 @@ where
             .spawn()
             .map_err(|e| format!("Could not launch silent updater: {e}"))?;
 
-        return Ok(InstallOutcome::Restarting(format!(
-            "Installing Lyra {} silently in the background...",
-            info.version
-        )));
+        return Ok(InstallOutcome::Restarting {
+            message: format!(
+                "Installing Lyra {} silently in the background...",
+                info.version
+            ),
+            relaunch_exe: None,
+        });
     }
 
     // Portable zip silent in-place self-swap (waits for current PID exit, replaces exe, relaunches).
@@ -637,41 +699,375 @@ where
             .spawn()
             .map_err(|e| format!("Could not launch silent portable updater: {e}"))?;
 
-        return Ok(InstallOutcome::Restarting(format!(
-            "Updating portable Lyra {} silently...",
-            info.version
-        )));
+        return Ok(InstallOutcome::Restarting {
+            message: format!("Updating portable Lyra {} silently...", info.version),
+            relaunch_exe: None,
+        });
     }
 
     Err("No compatible Windows update asset found.".to_string())
 }
 
+/// Returns a short platform-aware hint shown under the Update channel toggle in Settings.
+pub fn update_channel_hint() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        match detect_linux_install_kind() {
+            LinuxInstallKind::ArchAur { .. } => {
+                "AUR lyra-bin tracks Stable releases. Dev pre-releases are downloaded from GitHub."
+            }
+            LinuxInstallKind::DebianPackage | LinuxInstallKind::RpmPackage => {
+                "System package installs update from GitHub Releases; AppImage updates in-place."
+            }
+            _ => "Stable tracks official releases; Dev includes pre-release test builds.",
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "Stable tracks official releases; Dev includes pre-release test builds."
+    }
+}
+
+/// Returns a platform-aware default status description in Settings > About.
+pub fn default_update_summary() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Windows updates install silently in the background with no setup wizard."
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match detect_linux_install_kind() {
+            LinuxInstallKind::ArchAur { helper, .. } => match helper {
+                "paru" => "Installed via Arch AUR (lyra-bin). Upgrade stable releases with paru -Syu lyra-bin.",
+                _ => "Installed via Arch AUR (lyra-bin). Upgrade stable releases with yay -Syu lyra-bin.",
+            },
+            LinuxInstallKind::AppImage(_) | LinuxInstallKind::UserLocal(_) => {
+                "Updates replace this binary in-place and restart Lyra automatically."
+            }
+            _ => "Installed as a Linux system package. Download new packages from GitHub Releases.",
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Updates download the latest macOS DMG installer from GitHub Releases."
+    }
+}
+
+/// Returns `true` when Lyra is running from a read-only Linux system package (`/usr/bin/lyra`)
+/// whose on-disk binary may be upgraded externally by `paru`/`pacman`/`dpkg`/`rpm`.
 #[cfg(target_os = "linux")]
-fn detect_linux_system_update_command() -> String {
-    let has = |bin: &str| {
-        std::process::Command::new("which")
-            .arg(bin)
+pub fn is_system_package_install() -> bool {
+    matches!(
+        detect_linux_install_kind(),
+        LinuxInstallKind::ArchAur { .. }
+            | LinuxInstallKind::DebianPackage
+            | LinuxInstallKind::RpmPackage
+            | LinuxInstallKind::ReadOnlySystem
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutableFingerprint {
+    pub path: std::path::PathBuf,
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(target_os = "linux")]
+impl ExecutableFingerprint {
+    pub fn capture_current() -> Option<Self> {
+        let raw = std::env::current_exe().ok()?;
+        let cleaned = strip_deleted_suffix(&raw);
+        Self::capture_path(&cleaned)
+    }
+
+    pub fn capture_path(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+
+    /// Detects whether an external package manager (`paru`/`pacman`/`dpkg`/`rpm`) replaced the
+    /// running executable on disk while Lyra stayed open.
+    pub fn is_replaced_on_disk(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(link) = std::fs::read_link("/proc/self/exe")
+            && link.to_string_lossy().ends_with(" (deleted)")
+            && self.path.is_file()
+        {
+            return true;
+        }
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            return false;
+        };
+        meta.dev() != self.dev
+            || meta.ino() != self.ino
+            || meta.len() != self.len
+            || meta.modified().ok() != self.modified
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn strip_deleted_suffix(path: &Path) -> std::path::PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(trimmed) = s.strip_suffix(" (deleted)") {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinuxInstallKind {
+    AppImage(std::path::PathBuf),
+    UserLocal(std::path::PathBuf),
+    ArchAur {
+        helper: &'static str,
+        package_name: String,
+    },
+    DebianPackage,
+    RpmPackage,
+    ReadOnlySystem,
+}
+
+#[cfg(target_os = "linux")]
+fn has_bin(bin: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(bin)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "linux")]
+fn detect_arch_package_owner(exe_path: &Path) -> String {
+    if let Ok(out) = std::process::Command::new("pacman")
+        .args(["-Qqo", &exe_path.to_string_lossy()])
+        .output()
+        && out.status.success()
+    {
+        let pkg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !pkg.is_empty() {
+            return pkg;
+        }
+    }
+    "lyra-bin".to_string()
+}
+
+#[cfg(target_os = "linux")]
+pub fn detect_linux_install_kind() -> LinuxInstallKind {
+    if let Ok(appimage_env) = std::env::var("APPIMAGE")
+        && !appimage_env.trim().is_empty()
+    {
+        let target = std::path::PathBuf::from(appimage_env);
+        if target.parent().is_some_and(is_dir_writable) {
+            return LinuxInstallKind::AppImage(target);
+        }
+    }
+
+    if let Ok(raw_exe) = std::env::current_exe() {
+        let exe_path = strip_deleted_suffix(&raw_exe);
+        let writable = exe_path.parent().is_some_and(is_dir_writable);
+        if !exe_path.starts_with("/usr/") && writable {
+            return LinuxInstallKind::UserLocal(exe_path);
+        }
+        if Path::new("/etc/arch-release").exists() {
+            let helper = if has_bin("paru") { "paru" } else { "yay" };
+            let package_name = detect_arch_package_owner(&exe_path);
+            return LinuxInstallKind::ArchAur {
+                helper,
+                package_name,
+            };
+        }
+        if std::process::Command::new("dpkg")
+            .args(["-S", &exe_path.to_string_lossy()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
-    };
-    if Path::new("/etc/arch-release").exists() {
-        if has("paru") {
-            return "paru -Syu lyra-bin".to_string();
+            || has_bin("apt")
+        {
+            return LinuxInstallKind::DebianPackage;
         }
-        if has("yay") {
-            return "yay -Syu lyra-bin".to_string();
+        if std::process::Command::new("rpm")
+            .args(["-qf", &exe_path.to_string_lossy()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+            || has_bin("dnf")
+        {
+            return LinuxInstallKind::RpmPackage;
         }
-        return "yay -Syu lyra-bin".to_string();
     }
-    if has("apt") {
-        return "sudo apt update && sudo apt install --only-upgrade lyra".to_string();
+
+    LinuxInstallKind::ReadOnlySystem
+}
+
+/// Strips the trailing Arch `pkgrel` suffix (`-1`, `-2`, ...) from an AUR `Version` string.
+pub fn normalize_aur_pkgver(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((ver, rel)) = trimmed.rsplit_once('-')
+        && !ver.is_empty()
+        && !rel.is_empty()
+        && rel.bytes().all(|b| b.is_ascii_digit())
+    {
+        return ver.to_string();
     }
-    if has("dnf") {
-        return "sudo dnf upgrade lyra".to_string();
+    trimmed.to_string()
+}
+
+/// Returns `true` when the AUR package version `aur_raw_ver` (e.g. `"0.1.1-1"`) already
+/// satisfies or exceeds `target_ver` (e.g. `"0.1.1"` or `"0.2.0-nyanko.20270101"`).
+pub fn aur_has_version(aur_raw_ver: &str, target_ver: &str) -> bool {
+    let aur_ver = normalize_aur_pkgver(aur_raw_ver);
+    let target_clean = target_ver
+        .trim()
+        .trim_start_matches('v')
+        .trim_start_matches('V');
+    if aur_ver.is_empty() || target_clean.is_empty() {
+        return false;
     }
-    format!("Visit {}", RELEASES_PAGE_URL)
+    if aur_ver == target_clean {
+        return true;
+    }
+    let aur_compact: String = aur_ver
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let target_compact: String = target_clean
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if aur_compact.eq_ignore_ascii_case(&target_compact) {
+        return true;
+    }
+    !is_newer_version(&aur_ver, target_clean)
+}
+
+/// Decides how an Arch AUR install should apply `target_ver` given the live AUR RPC version
+/// (if reachable). Never recommends `paru -Syu lyra-bin` when AUR does not carry `target_ver`.
+pub fn resolve_arch_aur_delivery(
+    helper: &str,
+    package_name: &str,
+    target_ver: &str,
+    aur_live_ver: Option<&str>,
+) -> UpdateDeliveryMode {
+    let cmd = format!("{helper} -Syu {package_name}");
+    let is_prerelease = target_ver.contains('-');
+
+    if let Some(raw_aur) = aur_live_ver {
+        let aur_clean = normalize_aur_pkgver(raw_aur);
+        if aur_has_version(raw_aur, target_ver) {
+            return UpdateDeliveryMode::SystemPackageReady { command: cmd };
+        }
+        let notice = if is_prerelease {
+            format!(
+                "Lyra {target_ver} is a dev pre-release and is not published to AUR {package_name} (currently {aur_clean}). Switch to Stable channel to follow AUR, or download the AppImage/tarball from GitHub Releases."
+            )
+        } else {
+            format!(
+                "Lyra {target_ver} is on GitHub Releases, while AUR {package_name} is still at {aur_clean}. Wait a few minutes for AUR to sync before running `{cmd}`, or download from GitHub Releases."
+            )
+        };
+        return UpdateDeliveryMode::SystemPackageManualDownload { notice };
+    }
+
+    if is_prerelease {
+        return UpdateDeliveryMode::SystemPackageManualDownload {
+            notice: format!(
+                "Lyra {target_ver} is a dev pre-release and AUR {package_name} tracks Stable releases only. Switch to Stable channel, or download the AppImage/tarball from GitHub Releases."
+            ),
+        };
+    }
+
+    UpdateDeliveryMode::SystemPackageReady { command: cmd }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+struct AurRpcResponse {
+    #[serde(default)]
+    results: Vec<AurRpcResult>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+struct AurRpcResult {
+    #[serde(rename = "Version", default)]
+    version: String,
+}
+
+#[cfg(target_os = "linux")]
+async fn fetch_aur_package_version(http: &reqwest::Client, pkg_name: &str) -> Option<String> {
+    let url = format!("{AUR_RPC_INFO_URL}?arg[]={pkg_name}");
+    let resp = http
+        .get(url)
+        .header(reqwest::header::USER_AGENT, format!("Lyra/{CURRENT_VERSION}"))
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: AurRpcResponse = resp.json().await.ok()?;
+    let ver = body.results.into_iter().next()?.version;
+    (!ver.trim().is_empty()).then_some(ver)
+}
+
+async fn resolve_delivery_mode(http: &reqwest::Client, target_ver: &str) -> UpdateDeliveryMode {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (http, target_ver);
+        UpdateDeliveryMode::SilentInPlace
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (http, target_ver);
+        UpdateDeliveryMode::MacosDmg
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match detect_linux_install_kind() {
+            LinuxInstallKind::AppImage(_) | LinuxInstallKind::UserLocal(_) => {
+                UpdateDeliveryMode::SilentInPlace
+            }
+            LinuxInstallKind::ArchAur {
+                helper,
+                package_name,
+            } => {
+                let aur_ver = fetch_aur_package_version(http, &package_name).await;
+                resolve_arch_aur_delivery(helper, &package_name, target_ver, aur_ver.as_deref())
+            }
+            LinuxInstallKind::DebianPackage => UpdateDeliveryMode::SystemPackageManualDownload {
+                notice: format!(
+                    "Lyra {target_ver} is available on GitHub Releases. Download the new .deb package (or AppImage) to upgrade."
+                ),
+            },
+            LinuxInstallKind::RpmPackage => UpdateDeliveryMode::SystemPackageManualDownload {
+                notice: format!(
+                    "Lyra {target_ver} is available on GitHub Releases. Download the new .rpm package (or AppImage) to upgrade."
+                ),
+            },
+            LinuxInstallKind::ReadOnlySystem => UpdateDeliveryMode::SystemPackageManualDownload {
+                notice: format!(
+                    "Lyra {target_ver} is available on GitHub Releases. Update your system installation from {RELEASES_PAGE_URL}."
+                ),
+            },
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -696,6 +1092,27 @@ where
 {
     use std::os::unix::fs::PermissionsExt;
 
+    match &info.delivery {
+        UpdateDeliveryMode::SystemPackageReady { command } => {
+            return Ok(InstallOutcome::SystemPackage {
+                command: command.clone(),
+                notice: format!(
+                    "Command copied: {command}. Run it in your terminal, then Lyra will prompt to restart once upgraded."
+                ),
+            });
+        }
+        UpdateDeliveryMode::SystemPackageManualDownload { notice } => {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&info.release_url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            return Ok(InstallOutcome::OpenedExternal(notice.clone()));
+        }
+        _ => {}
+    }
+
     let linux = info
         .manifest
         .platforms
@@ -703,7 +1120,7 @@ where
         .as_ref()
         .ok_or_else(|| "No Linux package found in this release.".to_string())?;
 
-    // 1) AppImage atomic self-replacement.
+    // 1) AppImage atomic self-replacement (caller relaunches AFTER dropping SingleInstanceGuard).
     if let Ok(appimage_env) = std::env::var("APPIMAGE")
         && !appimage_env.trim().is_empty()
         && !linux.appimage_url.is_empty()
@@ -715,37 +1132,49 @@ where
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| format!("chmod failed: {e}"))?;
             std::fs::rename(&tmp, &target).map_err(|e| format!("Replace AppImage failed: {e}"))?;
-            let _ = std::process::Command::new(&target)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            return Ok(InstallOutcome::Restarting(format!(
-                "Updated AppImage to Lyra {} — restarting...",
-                info.version
-            )));
+            return Ok(InstallOutcome::Restarting {
+                message: format!("Updated AppImage to Lyra {}. Restarting...", info.version),
+                relaunch_exe: Some(target),
+            });
         }
     }
 
-    let exe_path =
-        std::env::current_exe().map_err(|e| format!("Could not resolve executable path: {e}"))?;
+    let exe_path = strip_deleted_suffix(
+        &std::env::current_exe().map_err(|e| format!("Could not resolve executable path: {e}"))?,
+    );
     let exe_dir = exe_path
         .parent()
         .ok_or_else(|| "Invalid executable directory".to_string())?;
 
-    // 2) System-managed package (/usr/bin/lyra from AUR / .deb / .rpm): never fight pacman/apt!
+    // 2) System-managed package fallback (/usr/bin/lyra): never fight pacman/apt/rpm.
     if exe_path.starts_with("/usr/") || !is_dir_writable(exe_dir) {
-        let cmd = detect_linux_system_update_command();
-        return Ok(InstallOutcome::SystemPackage {
-            command: cmd.clone(),
-            notice: format!(
-                "Lyra {} is available! Managed by your OS package manager — run: {cmd}",
+        let delivery = resolve_delivery_mode(http, &info.version).await;
+        return match delivery {
+            UpdateDeliveryMode::SystemPackageReady { command } => {
+                Ok(InstallOutcome::SystemPackage {
+                    command: command.clone(),
+                    notice: format!(
+                        "Command copied: {command}. Run it in your terminal, then Lyra will prompt to restart once upgraded."
+                    ),
+                })
+            }
+            UpdateDeliveryMode::SystemPackageManualDownload { notice } => {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(&info.release_url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                Ok(InstallOutcome::OpenedExternal(notice))
+            }
+            _ => Ok(InstallOutcome::OpenedExternal(format!(
+                "Open {RELEASES_PAGE_URL} to download Lyra {}.",
                 info.version
-            ),
-        });
+            ))),
+        };
     }
 
-    // 3) User-local install (`~/.local/bin` or extracted tarball): atomic binary swap + restart.
+    // 3) User-local install (`~/.local/bin` or extracted tarball): atomic binary swap + clean restart.
     if !linux.tarball_url.is_empty() {
         let stage = std::env::temp_dir().join(format!("lyra-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&stage);
@@ -792,23 +1221,16 @@ where
         }
         let _ = std::fs::remove_dir_all(&stage);
 
-        let _ = std::process::Command::new(&exe_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-
-        return Ok(InstallOutcome::Restarting(format!(
-            "Updated to Lyra {} — restarting...",
-            info.version
-        )));
+        return Ok(InstallOutcome::Restarting {
+            message: format!("Updated to Lyra {}. Restarting...", info.version),
+            relaunch_exe: Some(exe_path),
+        });
     }
 
-    let cmd = detect_linux_system_update_command();
-    Ok(InstallOutcome::SystemPackage {
-        command: cmd.clone(),
-        notice: format!("Update available: {cmd}"),
-    })
+    Ok(InstallOutcome::OpenedExternal(format!(
+        "Open {} to download Lyra {}.",
+        info.release_url, info.version
+    )))
 }
 
 #[cfg(target_os = "macos")]
@@ -898,5 +1320,55 @@ mod tests {
                 "Added Suggested songs to playlists".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn resolves_arch_aur_delivery_without_recommending_paru_when_version_is_absent() {
+        assert_eq!(normalize_aur_pkgver("0.1.1-1"), "0.1.1");
+        assert_eq!(normalize_aur_pkgver("0.2.0-2"), "0.2.0");
+        assert!(aur_has_version("0.1.1-1", "0.1.1"));
+        assert!(aur_has_version("0.2.0-1", "0.2.0"));
+        assert!(!aur_has_version("0.1.1-1", "0.2.0-nyanko.20270101"));
+        assert!(!aur_has_version("0.1.1-1", "0.2.0"));
+
+        // Dev pre-release while AUR lyra-bin is on stable 0.1.1 -> NEVER recommend paru!
+        let dev = resolve_arch_aur_delivery("paru", "lyra-bin", "0.2.0-nyanko.20270101", Some("0.1.1-1"));
+        assert!(matches!(dev, UpdateDeliveryMode::SystemPackageManualDownload { .. }));
+
+        // Dev pre-release even if AUR RPC fails -> still NEVER recommend paru!
+        let dev_offline = resolve_arch_aur_delivery("paru", "lyra-bin", "0.2.0-nyanko.20270101", None);
+        assert!(matches!(dev_offline, UpdateDeliveryMode::SystemPackageManualDownload { .. }));
+
+        // Stable release synced on AUR -> ready for paru!
+        let stable_ready = resolve_arch_aur_delivery("paru", "lyra-bin", "0.2.0", Some("0.2.0-1"));
+        assert_eq!(
+            stable_ready,
+            UpdateDeliveryMode::SystemPackageReady {
+                command: "paru -Syu lyra-bin".to_string()
+            }
+        );
+
+        // Stable release not yet synced to AUR -> warn instead of sending user into nothing-to-do loop!
+        let stable_lag = resolve_arch_aur_delivery("paru", "lyra-bin", "0.2.0", Some("0.1.1-1"));
+        assert!(matches!(stable_lag, UpdateDeliveryMode::SystemPackageManualDownload { .. }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn executable_fingerprint_detects_atomic_on_disk_replacement() {
+        let dir = std::env::temp_dir().join(format!("lyra-fp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let bin = dir.join("lyra");
+        let staged = dir.join("lyra.new");
+        std::fs::write(&bin, b"v0.1.1").expect("write old bin");
+        let fp = ExecutableFingerprint::capture_path(&bin).expect("capture fingerprint");
+        assert!(!fp.is_replaced_on_disk());
+
+        std::fs::write(&staged, b"v0.2.0-upgraded").expect("write new bin");
+        std::fs::rename(&staged, &bin).expect("atomic replace");
+        assert!(fp.is_replaced_on_disk());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

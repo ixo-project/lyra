@@ -3,7 +3,6 @@ use std::sync::Arc;
 use image::imageops::FilterType;
 use tokio::runtime::Handle;
 
-const CAT_MASCOT_PNG: &[u8] = include_bytes!("../../ui/assets/cat_mascot.png");
 const TRAY_ICON_PX: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,23 +28,30 @@ pub fn rgba_to_argb_be(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-fn decode_tray_rgba() -> (u32, u32, Vec<u8>) {
-    if let Ok(img) = image::load_from_memory(CAT_MASCOT_PNG) {
+fn decode_tray_rgba(pack: &str) -> (u32, u32, Vec<u8>) {
+    let bytes = crate::ui::cat_assets::icon_png_bytes(pack);
+    if let Ok(img) = image::load_from_memory(bytes) {
         let resized = img.resize_exact(TRAY_ICON_PX, TRAY_ICON_PX, FilterType::Lanczos3);
         let rgba = resized.to_rgba8();
         let (w, h) = rgba.dimensions();
         return (w, h, rgba.into_raw());
     }
-    (TRAY_ICON_PX, TRAY_ICON_PX, vec![0; (TRAY_ICON_PX * TRAY_ICON_PX * 4) as usize])
+    (
+        TRAY_ICON_PX,
+        TRAY_ICON_PX,
+        vec![0; (TRAY_ICON_PX * TRAY_ICON_PX * 4) as usize],
+    )
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
     use std::collections::HashMap;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use tokio::runtime::Handle;
+    use tokio::sync::mpsc::{self, UnboundedSender};
+    use zbus::object_server::SignalEmitter;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
     use super::{TrayAction, decode_tray_rgba, rgba_to_argb_be};
@@ -58,7 +64,7 @@ mod platform {
     type DbusMenuLayout = (u32, DbusMenuNode);
 
     struct StatusNotifierItem {
-        pixmap: Vec<SniPixmap>,
+        pixmap: Arc<Mutex<Vec<SniPixmap>>>,
         on_action: ActionFn,
     }
 
@@ -91,8 +97,14 @@ mod platform {
 
         #[zbus(property)]
         fn icon_pixmap(&self) -> Vec<SniPixmap> {
-            self.pixmap.clone()
+            self.pixmap
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
         }
+
+        #[zbus(signal)]
+        async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {
@@ -272,6 +284,7 @@ mod platform {
 
     pub struct PlatformTray {
         available: Arc<AtomicBool>,
+        icon_tx: UnboundedSender<String>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -282,16 +295,18 @@ mod platform {
     }
 
     impl PlatformTray {
-        pub fn spawn(rt: &Handle, on_action: ActionFn) -> Self {
+        pub fn spawn(rt: &Handle, icon_pack: &str, on_action: ActionFn) -> Self {
             let available = Arc::new(AtomicBool::new(false));
             let avail_bg = Arc::clone(&available);
-            let (w, h, rgba) = decode_tray_rgba();
-            let pixmap = vec![(w as i32, h as i32, rgba_to_argb_be(&rgba))];
+            let (w, h, rgba) = decode_tray_rgba(icon_pack);
+            let pixmap = Arc::new(Mutex::new(vec![(w as i32, h as i32, rgba_to_argb_be(&rgba))]));
+            let pixmap_bg = Arc::clone(&pixmap);
+            let (icon_tx, mut icon_rx) = mpsc::unbounded_channel::<String>();
 
             let task = rt.spawn(async move {
                 let service_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
                 let sni = StatusNotifierItem {
-                    pixmap,
+                    pixmap: pixmap_bg,
                     on_action: Arc::clone(&on_action),
                 };
                 let menu = DbusMenu { on_action };
@@ -335,12 +350,32 @@ mod platform {
                     }
                 }
 
-                // Keep D-Bus connection alive until the process exits.
-                std::future::pending::<()>().await;
+                // Keep D-Bus connection alive and apply live tray icon pack updates.
+                while let Some(pack) = icon_rx.recv().await {
+                    let (nw, nh, nrgba) = decode_tray_rgba(&pack);
+                    if let Ok(mut guard) = pixmap.lock() {
+                        *guard = vec![(nw as i32, nh as i32, rgba_to_argb_be(&nrgba))];
+                    }
+                    if let Ok(iface_ref) = conn
+                        .object_server()
+                        .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
+                        .await
+                    {
+                        let _ = StatusNotifierItem::new_icon(iface_ref.signal_emitter()).await;
+                    }
+                }
                 drop(conn);
             });
 
-            Self { available, task }
+            Self {
+                available,
+                icon_tx,
+                task,
+            }
+        }
+
+        pub fn set_icon_pack(&self, pack: &str) {
+            let _ = self.icon_tx.send(pack.to_string());
         }
 
         pub fn is_available(&self) -> bool {
@@ -363,14 +398,14 @@ mod platform {
     type ActionFn = Arc<dyn Fn(TrayAction) + Send + Sync>;
 
     pub struct PlatformTray {
-        _tray: Option<TrayIcon>,
+        tray: Option<TrayIcon>,
     }
 
     impl PlatformTray {
-        pub fn spawn(_rt: &Handle, on_action: ActionFn) -> Self {
-            let (w, h, rgba) = decode_tray_rgba();
+        pub fn spawn(_rt: &Handle, icon_pack: &str, on_action: ActionFn) -> Self {
+            let (w, h, rgba) = decode_tray_rgba(icon_pack);
             let Ok(icon) = Icon::from_rgba(rgba, w, h) else {
-                return Self { _tray: None };
+                return Self { tray: None };
             };
 
             let item_toggle = MenuItem::new("Show / Hide Lyra", true, None);
@@ -442,11 +477,20 @@ mod platform {
                     });
             }
 
-            Self { _tray: tray }
+            Self { tray }
+        }
+
+        pub fn set_icon_pack(&self, pack: &str) {
+            if let Some(tray) = self.tray.as_ref() {
+                let (w, h, rgba) = decode_tray_rgba(pack);
+                if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
+                    let _ = tray.set_icon(Some(icon));
+                }
+            }
         }
 
         pub fn is_available(&self) -> bool {
-            self._tray.is_some()
+            self.tray.is_some()
         }
     }
 }
@@ -459,9 +503,14 @@ mod platform {
 
     pub struct PlatformTray;
     impl PlatformTray {
-        pub fn spawn(_rt: &Handle, _on_action: Arc<dyn Fn(TrayAction) + Send + Sync>) -> Self {
+        pub fn spawn(
+            _rt: &Handle,
+            _icon_pack: &str,
+            _on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
+        ) -> Self {
             Self
         }
+        pub fn set_icon_pack(&self, _pack: &str) {}
         pub fn is_available(&self) -> bool {
             false
         }
@@ -476,13 +525,17 @@ pub struct TrayBridge {
 }
 
 impl TrayBridge {
-    pub fn spawn<F>(rt: &Handle, on_action: F) -> Self
+    pub fn spawn<F>(rt: &Handle, icon_pack: &str, on_action: F) -> Self
     where
         F: Fn(TrayAction) + Send + Sync + 'static,
     {
         Self {
-            inner: platform::PlatformTray::spawn(rt, Arc::new(on_action)),
+            inner: platform::PlatformTray::spawn(rt, icon_pack, Arc::new(on_action)),
         }
+    }
+
+    pub fn set_icon_pack(&self, pack: &str) {
+        self.inner.set_icon_pack(pack);
     }
 
     pub fn is_available(&self) -> bool {

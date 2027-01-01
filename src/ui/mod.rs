@@ -1,6 +1,8 @@
 mod callbacks;
-mod cat_assets;
+pub mod cat_assets;
 mod island;
+mod island_platform;
+mod pet;
 mod settings_callbacks;
 pub mod state;
 pub mod thumbnails;
@@ -27,8 +29,11 @@ use crate::core::session::{SavedSession, StartupCache};
 use crate::core::{AppCommand, UiEvent, spawn_core};
 use crate::innertube::{SearchFilter, ShelfCard, Track};
 use crate::integrations::discord_rpc::{DiscordRpcBridge, DiscordRpcConfig};
+use crate::integrations::hotkey::{
+    GlobalHotkeyBridge, format_hotkey_label, format_hyprland_bind,
+};
 use crate::integrations::media_controls::{MediaAction, MediaControlsBridge};
-use crate::integrations::single_instance::SingleInstanceGuard;
+use crate::integrations::single_instance::{InstanceCommand, SingleInstanceGuard};
 use crate::integrations::tray::{TrayAction, TrayBridge};
 use crate::lyrics::{
     LYRIC_TIMING_LEAD_MS, LyricLine, LyricsState, active_line_index, active_line_progress,
@@ -36,7 +41,9 @@ use crate::lyrics::{
 use crate::ui::callbacks::wire_callbacks;
 use crate::ui::island::{
     ActionSink as IslandActionSink, IslandAction, IslandController, sync_island,
+    toggle_manual_summon, trigger_track_change_peek,
 };
+use crate::ui::pet::{DesktopPetController, PetAction, PetActionSink, sync_desktop_pet};
 use crate::ui::state::{
     CARD_SHELF_FETCH_WINDOW, COLLECTION_PAGE_SIZE, DOWNLOADS_PAGE_SIZE, EXPLORE_CARD_SHELF_LIMIT,
     HOME_CARD_SHELF_LIMIT, INSPECT_LIST_PAGE_SIZE, LISTEN_PAGE_SIZE, MAX_HOME_CARD_SHELVES,
@@ -467,7 +474,7 @@ impl UiModels {
             inspect_master_rows: Rc::new(VecModel::default()),
             inspect_candidates: Rc::new(VecModel::default()),
             spotify_playlists: Rc::new(VecModel::default()),
-            settings_tab_vis: Rc::new(VecModel::from(vec![true; 12])),
+            settings_tab_vis: Rc::new(VecModel::from(vec![true; 13])),
             whats_new_notes: Rc::new(VecModel::default()),
         });
         app.set_mood_labels(ModelRc::from(m.mood_labels.clone()));
@@ -601,6 +608,7 @@ pub fn run(
     initial_config: AppConfig,
     mut instance_guard: SingleInstanceGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let _ = island_platform::install_platform();
     let app = AppWindow::new()?;
     let mut initial_state = ShellState::new(initial_config.clone());
     if let Some(saved) = SavedSession::load() {
@@ -620,6 +628,7 @@ pub fn run(
     app.set_glass_mode(initial_config.glass_mode);
     app.set_sidebar_collapsed(initial_config.sidebar_collapsed);
     app.set_nav_layout(SharedString::from(&initial_config.nav_layout));
+    app.set_app_icon_pack(SharedString::from(&initial_config.app_icon_pack));
     app.set_dynamic_color(initial_config.dynamic_color);
     app.set_cat_icons(initial_config.cat_icons);
     app.set_hq_thumbnails(initial_config.hq_thumbnails);
@@ -632,6 +641,9 @@ pub fn run(
     app.set_cookies_file(SharedString::from(&initial_config.cookies_file));
     app.set_autoplay_enabled(initial_config.autoplay_enabled);
     app.set_prefer_hls(initial_config.prefer_hls);
+    app.set_auto_duck_enabled(initial_config.auto_duck_enabled);
+    app.set_auto_duck_level(initial_config.auto_duck_level);
+    app.set_auto_duck_mode(SharedString::from(&initial_config.auto_duck_mode));
     app.set_lyrics_autoscroll(initial_config.lyrics_autoscroll);
     app.set_lyrics_show_instrumental(initial_config.lyrics_show_instrumental);
     app.set_lyrics_romanize(initial_config.lyrics_romanize);
@@ -639,15 +651,39 @@ pub fn run(
     app.set_island_enabled(initial_config.island_enabled);
     app.set_island_floating(initial_config.island_floating);
     app.set_island_smart_hide(initial_config.island_smart_hide);
+    app.set_island_game_mode(SharedString::from(&initial_config.island_game_mode));
+    app.set_island_hotkey(SharedString::from(&initial_config.island_hotkey));
+    app.set_island_hotkey_label(SharedString::from(format_hotkey_label(
+        &initial_config.island_hotkey,
+    )));
+    app.set_island_hyprland_bind(SharedString::from(format_hyprland_bind(
+        &initial_config.island_hotkey,
+    )));
+    app.set_island_show_linux_bind(cfg!(target_os = "linux"));
+    app.set_island_track_peek(initial_config.island_track_peek);
+    app.set_island_game_click_through(initial_config.island_game_click_through);
     app.set_island_auto_hide_paused(initial_config.island_auto_hide_paused);
     app.set_island_position(SharedString::from(&initial_config.island_position));
     app.set_island_theme(SharedString::from(&initial_config.island_theme));
     app.set_island_glass_style(SharedString::from(&initial_config.island_glass_style));
     app.set_island_opacity(initial_config.island_opacity);
     app.set_island_blur_mode(SharedString::from(&initial_config.island_blur_mode));
+    app.set_pet_enabled(initial_config.pet_enabled);
+    app.set_pet_coat(SharedString::from(&initial_config.pet_coat));
+    app.set_pet_mode(SharedString::from(&initial_config.pet_mode));
+    app.set_pet_corner(SharedString::from(&initial_config.pet_corner));
+    app.set_pet_size(SharedString::from(&initial_config.pet_size));
+    app.set_pet_hide_in_games(initial_config.pet_hide_in_games);
+    app.set_pet_click_through(initial_config.pet_click_through);
     app.set_app_version(SharedString::from(crate::core::updater::CURRENT_VERSION));
     app.set_auto_check_updates(initial_config.auto_check_updates);
     app.set_update_channel(SharedString::from(&initial_config.update_channel));
+    app.set_update_channel_hint(SharedString::from(
+        crate::core::updater::update_channel_hint(),
+    ));
+    app.set_update_default_summary(SharedString::from(
+        crate::core::updater::default_update_summary(),
+    ));
     app.set_discord_rpc_enabled(initial_config.discord_rpc_enabled);
     app.set_discord_show_paused(initial_config.discord_show_paused);
     app.set_discord_hide_details(initial_config.discord_hide_details);
@@ -661,7 +697,7 @@ pub fn run(
     app.set_volume_ratio(initial_config.volume);
 
     let initial_scale = app.window().scale_factor().max(1.0);
-    cat_assets::load_cat_assets(&app, initial_scale);
+    cat_assets::load_cat_assets(&app, initial_scale, &initial_config.app_icon_pack);
 
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
     let drain_scheduled = Arc::new(AtomicBool::new(false));
@@ -701,8 +737,12 @@ pub fn run(
     let ui_tx_instance = ui_tx.clone();
     let weak_for_instance = app.as_weak();
     let sched_instance = Arc::clone(&drain_scheduled);
-    instance_guard.start_listener(move || {
-        let _ = ui_tx_instance.send(UiEvent::ActivateWindow);
+    instance_guard.start_listener(move |cmd| {
+        let ev = match cmd {
+            InstanceCommand::ShowWindow => UiEvent::ActivateWindow,
+            InstanceCommand::ToggleIsland => UiEvent::ToggleIslandHotkey,
+        };
+        let _ = ui_tx_instance.send(ev);
         if !sched_instance.swap(true, Ordering::AcqRel) {
             let weak = weak_for_instance.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -713,20 +753,43 @@ pub fn run(
         }
     });
 
+    let ui_tx_hotkey = ui_tx.clone();
+    let weak_for_hotkey = app.as_weak();
+    let sched_hotkey = Arc::clone(&drain_scheduled);
+    let hotkey_bridge = Rc::new(RefCell::new(GlobalHotkeyBridge::new(
+        &initial_config.island_hotkey,
+        initial_config.island_enabled,
+        move || {
+            let _ = ui_tx_hotkey.send(UiEvent::ToggleIslandHotkey);
+            if !sched_hotkey.swap(true, Ordering::AcqRel) {
+                let weak = weak_for_hotkey.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.invoke_drain_ui_events();
+                    }
+                });
+            }
+        },
+    )));
+
     let ui_tx_tray = ui_tx.clone();
     let weak_for_tray = app.as_weak();
     let sched_tray = Arc::clone(&drain_scheduled);
-    let tray_bridge = Rc::new(TrayBridge::spawn(rt, move |action| {
-        let _ = ui_tx_tray.send(UiEvent::TrayControl(action));
-        if !sched_tray.swap(true, Ordering::AcqRel) {
-            let weak = weak_for_tray.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(app) = weak.upgrade() {
-                    app.invoke_drain_ui_events();
-                }
-            });
-        }
-    }));
+    let tray_bridge = Rc::new(TrayBridge::spawn(
+        rt,
+        &initial_config.app_icon_pack,
+        move |action| {
+            let _ = ui_tx_tray.send(UiEvent::TrayControl(action));
+            if !sched_tray.swap(true, Ordering::AcqRel) {
+                let weak = weak_for_tray.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.invoke_drain_ui_events();
+                    }
+                });
+            }
+        },
+    ));
 
     let weak_for_events = app.as_weak();
     let sched_events = Arc::clone(&drain_scheduled);
@@ -743,6 +806,55 @@ pub fn run(
     });
 
     let island = Rc::new(RefCell::new(IslandController::new()));
+    let desktop_pet = Rc::new(RefCell::new(DesktopPetController::new(Rc::downgrade(
+        &island,
+    ))));
+    let pet_sink: PetActionSink = {
+        let weak = app.as_weak();
+        let state = Rc::clone(&state);
+        let media = Rc::clone(&media_controls);
+        let discord = Rc::clone(&discord_rpc);
+        let pet_ref = Rc::clone(&desktop_pet);
+        let tx = cmd_tx.clone();
+        let self_slot: Rc<RefCell<Option<PetActionSink>>> = Rc::new(RefCell::new(None));
+        let slot_cb = Rc::clone(&self_slot);
+        let sink: PetActionSink = Rc::new(move |action: PetAction| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let sink_clone = slot_cb.borrow().clone();
+            match action {
+                PetAction::TogglePlay => {
+                    let mut s = state.borrow_mut();
+                    let _ = apply_media_action(&mut s, &tx, MediaAction::Toggle);
+                    sync_media_controls(&s, &mut media.borrow_mut(), true);
+                    sync_discord_rpc(&s, &mut discord.borrow_mut());
+                    if let Some(sk) = sink_clone.as_ref() {
+                        sync_desktop_pet(&pet_ref, &s, sk);
+                    }
+                    app.set_is_playing(s.is_playing);
+                }
+                PetAction::NextTrack => {
+                    let mut s = state.borrow_mut();
+                    let _ = apply_media_action(&mut s, &tx, MediaAction::Next);
+                    sync_media_controls(&s, &mut media.borrow_mut(), true);
+                    sync_discord_rpc(&s, &mut discord.borrow_mut());
+                    if let Some(sk) = sink_clone.as_ref() {
+                        sync_desktop_pet(&pet_ref, &s, sk);
+                    }
+                    app.set_is_playing(s.is_playing);
+                }
+                PetAction::RefreshVisibility => {
+                    let s = state.borrow();
+                    if let Some(sk) = sink_clone.as_ref() {
+                        sync_desktop_pet(&pet_ref, &s, sk);
+                    }
+                }
+            }
+        });
+        *self_slot.borrow_mut() = Some(Rc::clone(&sink));
+        sink
+    };
     let island_sink: IslandActionSink = {
         let weak = app.as_weak();
         let state = Rc::clone(&state);
@@ -916,6 +1028,8 @@ pub fn run(
         let discord = Rc::clone(&discord_rpc);
         let island = Rc::clone(&island);
         let island_sink = Rc::clone(&island_sink);
+        let desktop_pet = Rc::clone(&desktop_pet);
+        let pet_sink = Rc::clone(&pet_sink);
         let ui_rx = Rc::clone(&ui_rx);
         let sched = Arc::clone(&drain_scheduled);
         let thumb_armed = Rc::clone(&thumb_flush_armed);
@@ -928,6 +1042,12 @@ pub fn run(
             let mut sync_kind = UiSyncKind::None;
             let mut tray_actions = Vec::new();
             let mut activate_window = false;
+            let mut toggle_island_hotkey = false;
+            let prev_track_id = state
+                .borrow()
+                .now_track
+                .as_ref()
+                .map(|t| t.video_id.clone());
             {
                 let mut rx = ui_rx.borrow_mut();
                 while let Ok(ev) = rx.try_recv() {
@@ -937,6 +1057,10 @@ pub fn run(
                     }
                     if matches!(ev, UiEvent::ActivateWindow) {
                         activate_window = true;
+                        continue;
+                    }
+                    if matches!(ev, UiEvent::ToggleIslandHotkey) {
+                        toggle_island_hotkey = true;
                         continue;
                     }
                     let kind = apply_ui_event(
@@ -949,6 +1073,12 @@ pub fn run(
                     );
                     sync_kind = sync_kind.merge(kind);
                 }
+            }
+
+            if toggle_island_hotkey {
+                let mut s = state.borrow_mut();
+                toggle_manual_summon(&island, &mut s, &tx, &island_sink);
+                sync_audio_tick_interval(&mut s, &app, &tx, island.borrow().is_visible());
             }
 
             if activate_window {
@@ -1012,6 +1142,7 @@ pub fn run(
                     }
                     TrayAction::Quit => {
                         island.borrow_mut().destroy();
+                        desktop_pet.borrow_mut().destroy();
                         SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
                         let _ = tx.send(AppCommand::AudioStop);
                         let _ = slint::quit_event_loop();
@@ -1019,6 +1150,13 @@ pub fn run(
                     }
                 }
             }
+
+            let next_track_id = state
+                .borrow()
+                .now_track
+                .as_ref()
+                .map(|t| t.video_id.clone());
+            let track_changed = next_track_id.is_some() && next_track_id != prev_track_id;
 
             if state.borrow().window_hidden {
                 let mut s = state.borrow_mut();
@@ -1028,9 +1166,28 @@ pub fn run(
                 }
                 sync_media_controls(&s, &mut media.borrow_mut(), sync_kind == UiSyncKind::Full);
                 sync_discord_rpc(&s, &mut discord.borrow_mut());
-                sync_island(&island, &mut s, &tx, &island_sink);
+                if track_changed {
+                    trigger_track_change_peek(&island, &mut s, &tx, &island_sink);
+                } else {
+                    sync_island(&island, &mut s, &tx, &island_sink);
+                }
+                sync_desktop_pet(&desktop_pet, &s, &pet_sink);
                 sync_audio_tick_interval(&mut s, &app, &tx, island.borrow().is_visible());
                 return;
+            }
+
+            if track_changed {
+                let mut s = state.borrow_mut();
+                trigger_track_change_peek(&island, &mut s, &tx, &island_sink);
+                sync_desktop_pet(&desktop_pet, &s, &pet_sink);
+            } else {
+                let mut s = state.borrow_mut();
+                if island.borrow().is_visible() {
+                    sync_island(&island, &mut s, &tx, &island_sink);
+                }
+                if s.config.pet_enabled || desktop_pet.borrow().is_visible() {
+                    sync_desktop_pet(&desktop_pet, &s, &pet_sink);
+                }
             }
 
             match sync_kind {
@@ -1120,6 +1277,12 @@ pub fn run(
         Rc::clone(&models),
         Rc::clone(&media_controls),
         Rc::clone(&discord_rpc),
+        Rc::clone(&hotkey_bridge),
+        Rc::clone(&island),
+        Rc::clone(&island_sink),
+        Rc::clone(&desktop_pet),
+        Rc::clone(&pet_sink),
+        Rc::clone(&tray_bridge),
         cmd_tx.clone(),
     );
     sync_ui(
@@ -1131,6 +1294,7 @@ pub fn run(
         &app,
         &cmd_tx,
     );
+    sync_desktop_pet(&desktop_pet, &state.borrow(), &pet_sink);
 
     let _ = cmd_tx.send(AppCommand::LoadHome { mood_params: None });
 
@@ -1184,6 +1348,62 @@ pub fn run(
         });
     }
 
+    // On Linux system-package installs (/usr/bin/lyra via AUR/dpkg/rpm), poll the binary's
+    // inode/mtime every 4 seconds (one stat + readlink, 0% CPU) so when `paru -Syu lyra-bin`
+    // replaces the executable on disk while Lyra is running, a Restart Lyra popup appears.
+    #[cfg(target_os = "linux")]
+    let _pkg_watch_timer: Option<slint::Timer> = if crate::core::updater::is_system_package_install()
+        && let Some(fp) = crate::core::updater::ExecutableFingerprint::capture_current()
+    {
+        let timer = slint::Timer::default();
+        let weak_pw = app.as_weak();
+        let state_pw = Rc::clone(&state);
+        let img_pw = Rc::clone(&img_cache);
+        let models_pw = Rc::clone(&models);
+        let media_pw = Rc::clone(&media_controls);
+        let discord_pw = Rc::clone(&discord_rpc);
+        let tx_pw = cmd_tx.clone();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(4),
+            move || {
+                if state_pw.borrow().update_ready_to_restart {
+                    return;
+                }
+                if !fp.is_replaced_on_disk() {
+                    return;
+                }
+                if let Some(app) = weak_pw.upgrade() {
+                    {
+                        let mut s = state_pw.borrow_mut();
+                        s.update_ready_to_restart = true;
+                        s.restart_after_exit = Some(fp.path.clone());
+                        s.update_status_note =
+                            "Lyra was updated on disk. Restart Lyra to switch to the new build."
+                                .to_string();
+                        s.status_notice = s.update_status_note.clone();
+                        s.whats_new_for_update = true;
+                        if !s.window_hidden {
+                            s.whats_new_open = true;
+                        }
+                    }
+                    sync_ui(
+                        &mut state_pw.borrow_mut(),
+                        &mut img_pw.borrow_mut(),
+                        &models_pw,
+                        &mut media_pw.borrow_mut(),
+                        &mut discord_pw.borrow_mut(),
+                        &app,
+                        &tx_pw,
+                    );
+                }
+            },
+        );
+        Some(timer)
+    } else {
+        None
+    };
+
     // On Windows, SMTC requires the native Win32 HWND which is only created after `show()`
     // and the event loop begins running. Attach lazily via a short single-shot timer.
     #[cfg(target_os = "windows")]
@@ -1226,9 +1446,19 @@ pub fn run(
     }
 
     slint::run_event_loop_until_quit()?;
+    desktop_pet.borrow_mut().destroy();
+    island.borrow_mut().destroy();
     SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
+    drop(hotkey_bridge);
     drop(tray_bridge);
     drop(instance_guard);
+    if let Some(exec_path) = state.borrow_mut().restart_after_exit.take() {
+        let _ = std::process::Command::new(exec_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
     Ok(())
 }
 
@@ -2108,7 +2338,14 @@ fn apply_ui_event(
             UiSyncKind::None
         }
         UiEvent::MediaControl(action) => apply_media_action(s, cmd_tx, action),
-        UiEvent::TrayControl(_) | UiEvent::ActivateWindow => UiSyncKind::None,
+        UiEvent::AutoDuckStatus { active, source } => {
+            app.set_auto_duck_active(active);
+            app.set_auto_duck_source(SharedString::from(source));
+            UiSyncKind::None
+        }
+        UiEvent::TrayControl(_) | UiEvent::ActivateWindow | UiEvent::ToggleIslandHotkey => {
+            UiSyncKind::None
+        }
         UiEvent::ConfigSaved(res) => {
             match res {
                 Ok(()) => app.set_settings_saved_note(SharedString::from("Saved to config.toml")),
@@ -2130,15 +2367,29 @@ fn apply_ui_event(
                 }
                 Ok(crate::core::updater::UpdateCheckResult::Available(info)) => {
                     let ver = info.version.clone();
-                    s.update_status_note = format!("Lyra {ver} is ready to install.");
+                    let manual_download_only = matches!(
+                        info.delivery,
+                        crate::core::updater::UpdateDeliveryMode::SystemPackageManualDownload { .. }
+                    );
+                    s.update_status_note = match &info.delivery {
+                        crate::core::updater::UpdateDeliveryMode::SystemPackageReady {
+                            command,
+                        } => format!(
+                            "Lyra {ver} is available in your package repository. Run: {command}"
+                        ),
+                        crate::core::updater::UpdateDeliveryMode::SystemPackageManualDownload {
+                            notice,
+                        } => notice.clone(),
+                        _ => format!("Lyra {ver} is ready to install."),
+                    };
                     s.pending_update = Some(*info);
                     s.whats_new_for_update = true;
-                    // Open What's New immediately on update discovery (manual or background check).
-                    // Clicking "Later" dismisses the modal and leaves the Sidebar/TopBar sparkle button.
-                    if !s.window_hidden {
+                    // Open What's New automatically when the update can be applied directly
+                    // (or when the user manually clicked Check Updates). Avoid nagging on every
+                    // launch when an Arch AUR install is tracking a GitHub-only dev pre-release.
+                    if !s.window_hidden && (manual || !manual_download_only) {
                         s.whats_new_open = true;
                     }
-                    let _ = manual;
                 }
                 Err(err) => {
                     s.update_status_note = format!("Update check failed: {err}");
@@ -2157,15 +2408,19 @@ fn apply_ui_event(
         UiEvent::UpdateInstallFinished(res) => {
             s.update_installing = false;
             match res {
-                Ok(crate::core::updater::InstallOutcome::Restarting(msg)) => {
-                    s.update_status_note = msg;
+                Ok(crate::core::updater::InstallOutcome::Restarting {
+                    message,
+                    relaunch_exe,
+                }) => {
+                    s.update_status_note = message;
+                    s.restart_after_exit = relaunch_exe;
                     SavedSession::save_or_clear(s.snapshot_session().as_ref());
                     let _ = cmd_tx.send(AppCommand::AudioStop);
                     let _ = slint::quit_event_loop();
                 }
                 Ok(crate::core::updater::InstallOutcome::SystemPackage { notice, .. }) => {
-                    s.update_status_note = format!("{notice} (command copied to clipboard)");
-                    s.status_notice = s.update_status_note.clone();
+                    s.update_status_note = notice.clone();
+                    s.status_notice = notice;
                     s.whats_new_open = false;
                 }
                 Ok(crate::core::updater::InstallOutcome::OpenedExternal(msg)) => {
@@ -2355,10 +2610,8 @@ fn hide_window_to_tray(
     s.romanized_lines.clear();
     s.romanize_loading = false;
     if !s.config.island_enabled {
-        if s.lyrics_state == LyricsState::Loading {
-            s.lyrics_state = LyricsState::Idle;
-            s.lyrics_loaded_video_id.clear();
-        }
+        s.lyrics_state = LyricsState::Idle;
+        s.lyrics_loaded_video_id.clear();
         let _ = cmd_tx.send(AppCommand::CancelLyrics);
     }
     s.last_active_lyric_idx = None;
@@ -2366,6 +2619,7 @@ fn hide_window_to_tray(
     s.playlist_menu_id = None;
     s.rename_playlist_id = None;
     s.whats_new_open = false;
+    app.set_tray_hidden(true);
     app.set_settings_open(false);
     app.set_whats_new_open(false);
     app.set_suggestions_open(false);
@@ -2391,12 +2645,17 @@ fn hide_window_to_tray(
     app.set_cat_vibing(Image::default());
     app.set_cat_empty(Image::default());
     app.set_cat_error(Image::default());
+    cat_assets::clear_icon_pack_previews(app);
     island.borrow_mut().on_entered_tray();
     sync_island(island, s, cmd_tx, island_sink);
     sync_audio_tick_interval(s, app, cmd_tx, island.borrow().is_visible());
     crate::core::mem::trim_heap_now();
-    // Run one more trim after the OS window surface unmaps its software framebuffer.
+    // Run follow-up trims after the OS window surface unmaps its software framebuffer and
+    // any transient tray Island/Pet initialization pages settle.
     slint::Timer::single_shot(Duration::from_millis(120), || {
+        crate::core::mem::trim_heap_now();
+    });
+    slint::Timer::single_shot(Duration::from_millis(450), || {
         crate::core::mem::trim_heap_now();
     });
 }
@@ -2435,8 +2694,10 @@ fn focus_window_platform(_app: &AppWindow) {}
 
 fn restore_window_from_tray(s: &mut ShellState, app: &AppWindow) {
     s.window_hidden = false;
+    app.set_app_entered(true);
+    app.set_tray_hidden(false);
     let scale = app.window().scale_factor().max(1.0);
-    cat_assets::load_cat_assets(app, scale);
+    cat_assets::load_cat_assets(app, scale, &s.config.app_icon_pack);
     reload_cached_account_avatar(app, s.is_authenticated);
     app.window().set_minimized(false);
     let _ = app.show();
@@ -2914,19 +3175,61 @@ fn sync_ui_inner(
         app.set_update_channel(SharedString::from(&s.config.update_channel));
         app.set_update_checking(s.update_checking);
         app.set_update_installing(s.update_installing);
+        app.set_update_ready_to_restart(s.update_ready_to_restart);
         app.set_update_download_progress(s.update_download_progress);
-        app.set_update_available(s.pending_update.is_some());
+        app.set_update_available(s.pending_update.is_some() || s.update_ready_to_restart);
         app.set_update_latest_version(SharedString::from(
             s.pending_update
                 .as_ref()
                 .map(|u| u.version.as_str())
-                .unwrap_or(""),
+                .unwrap_or(if s.update_ready_to_restart {
+                    "Ready to restart"
+                } else {
+                    ""
+                }),
         ));
+        let action_label = if s.update_ready_to_restart {
+            "Restart Lyra"
+        } else if let Some(upd) = &s.pending_update {
+            upd.action_label()
+        } else {
+            "Update now"
+        };
+        app.set_update_action_label(SharedString::from(action_label));
+        let method_label = if s.update_ready_to_restart {
+            "Updated on disk, ready to restart".to_string()
+        } else if let Some(upd) = &s.pending_update {
+            upd.method_label()
+        } else {
+            "Silent in-place update".to_string()
+        };
+        app.set_update_method_label(SharedString::from(method_label));
         app.set_update_status_note(SharedString::from(&s.update_status_note));
         app.set_whats_new_open(s.whats_new_open);
         app.set_rename_playlist_open(s.rename_playlist_id.is_some());
         if s.whats_new_open {
-            if s.whats_new_for_update
+            if s.update_ready_to_restart {
+                app.set_whats_new_for_update(true);
+                let label = s
+                    .pending_update
+                    .as_ref()
+                    .map(|u| u.version.as_str())
+                    .unwrap_or("update");
+                app.set_whats_new_version(SharedString::from(label));
+                let lines: Vec<SharedString> = if let Some(upd) = &s.pending_update {
+                    upd.notes_lines.iter().map(SharedString::from).collect()
+                } else {
+                    vec![
+                        SharedString::from(
+                            "A new Lyra binary was installed on disk by your package manager.",
+                        ),
+                        SharedString::from(
+                            "Click Restart Lyra to save your current playback queue and launch the updated version.",
+                        ),
+                    ]
+                };
+                sync_vec_model(&models.whats_new_notes, &lines);
+            } else if s.whats_new_for_update
                 && let Some(upd) = &s.pending_update
             {
                 app.set_whats_new_for_update(true);

@@ -1,13 +1,19 @@
 //! Cross-platform single-instance lock & activation bridge with zero external dependencies.
 //!
 //! - **Unix (Linux / macOS):** per-user Unix domain socket (`0600`) in `runtime_dir` (or config dir).
-//! - **Windows:** Win32 per-session Named Mutex + Auto-Reset Named Event (`Local\...`), zero
-//!   network sockets (no Windows Firewall prompts), zero idle CPU (`WaitForSingleObject`), and
+//! - **Windows:** Win32 per-session Named Mutex + Auto-Reset Named Events (`Local\...`), zero
+//!   network sockets (no Windows Firewall prompts), zero idle CPU (`WaitForMultipleObjects`), and
 //!   automatic kernel cleanup if the primary process terminates unexpectedly.
 
 use std::sync::Arc;
 
-pub type ActivateCallback = Arc<dyn Fn() + Send + Sync>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceCommand {
+    ShowWindow,
+    ToggleIsland,
+}
+
+pub type InstanceCallback = Arc<dyn Fn(InstanceCommand) + Send + Sync>;
 
 #[cfg(unix)]
 mod platform {
@@ -23,7 +29,7 @@ mod platform {
 
     use directories::ProjectDirs;
 
-    use super::ActivateCallback;
+    use super::{InstanceCallback, InstanceCommand};
 
     fn socket_path_for(instance_id: &str) -> PathBuf {
         if instance_id == "lyra" {
@@ -39,19 +45,24 @@ mod platform {
         std::env::temp_dir().join(format!("{instance_id}-instance.sock"))
     }
 
-    fn notify_existing(path: &Path) -> bool {
+    fn send_command_to_path(path: &Path, payload: &[u8]) -> bool {
         let Ok(mut stream) = UnixStream::connect(path) else {
             return false;
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        if stream.write_all(b"SHOW\n").is_err() {
+        if stream.write_all(payload).is_err() {
             return false;
         }
         let _ = stream.flush();
         let mut ack = [0u8; 8];
         let _ = stream.read(&mut ack);
         true
+    }
+
+    pub fn send_toggle_island(instance_id: &str) -> bool {
+        let path = socket_path_for(instance_id);
+        send_command_to_path(&path, b"TOGGLE_ISLAND\n")
     }
 
     pub struct PlatformGuard {
@@ -64,7 +75,7 @@ mod platform {
     impl PlatformGuard {
         pub fn acquire_or_notify(instance_id: &str) -> Option<Self> {
             let path = socket_path_for(instance_id);
-            if notify_existing(&path) {
+            if send_command_to_path(&path, b"SHOW\n") {
                 return None;
             }
 
@@ -76,7 +87,7 @@ mod platform {
             let listener = match UnixListener::bind(&path) {
                 Ok(l) => l,
                 Err(err) if err.kind() == ErrorKind::AddrInUse => {
-                    if notify_existing(&path) {
+                    if send_command_to_path(&path, b"SHOW\n") {
                         return None;
                     }
                     return Some(Self::noop());
@@ -103,7 +114,7 @@ mod platform {
             }
         }
 
-        pub fn start_listener(&mut self, on_activate: ActivateCallback) {
+        pub fn start_listener(&mut self, on_command: InstanceCallback) {
             let Some(listener) = self.listener.take() else {
                 return;
             };
@@ -119,11 +130,16 @@ mod platform {
                         if let Ok(mut stream) = incoming {
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-                            let mut buf = [0u8; 16];
+                            let mut buf = [0u8; 32];
                             let n = stream.read(&mut buf).unwrap_or(0);
-                            if n > 0 && buf[..n].starts_with(b"SHOW") {
-                                let _ = stream.write_all(b"OK\n");
-                                on_activate();
+                            if n > 0 {
+                                if buf[..n].starts_with(b"TOGGLE_ISLAND") {
+                                    let _ = stream.write_all(b"OK\n");
+                                    on_command(InstanceCommand::ToggleIsland);
+                                } else if buf[..n].starts_with(b"SHOW") {
+                                    let _ = stream.write_all(b"OK\n");
+                                    on_command(InstanceCommand::ShowWindow);
+                                }
                             }
                         }
                     }
@@ -157,11 +173,12 @@ mod platform {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::{self, JoinHandle};
 
-    use super::ActivateCallback;
+    use super::{InstanceCallback, InstanceCommand};
 
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const INFINITE: u32 = 0xFFFF_FFFF;
     const WAIT_OBJECT_0: u32 = 0;
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
     const ASFW_ANY: u32 = 0xFFFF_FFFF;
     const SW_RESTORE: i32 = 9;
     const SW_SHOW: i32 = 5;
@@ -179,8 +196,18 @@ mod platform {
             b_initial_state: i32,
             lp_name: *const u16,
         ) -> *mut c_void;
+        fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
         fn SetEvent(h_event: *mut c_void) -> i32;
-        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn WaitForMultipleObjects(
+            n_count: u32,
+            lp_handles: *const *mut c_void,
+            b_wait_all: i32,
+            dw_milliseconds: u32,
+        ) -> u32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
         fn GetLastError() -> u32;
     }
@@ -215,9 +242,25 @@ mod platform {
         }
     }
 
+    pub fn send_toggle_island(instance_id: &str) -> bool {
+        let island_event_name =
+            wide_null(&format!("Local\\ixo-{instance_id}-single-instance-island"));
+        // SAFETY: Opens existing named auto-reset event created by the primary process and signals it.
+        unsafe {
+            let h = OpenEventW(EVENT_MODIFY_STATE, 0, island_event_name.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            let ok = SetEvent(h) != 0;
+            CloseHandle(h);
+            ok
+        }
+    }
+
     pub struct PlatformGuard {
         mutex: usize,
         event: usize,
+        island_event: usize,
         shutting_down: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
@@ -226,6 +269,8 @@ mod platform {
         pub fn acquire_or_notify(instance_id: &str) -> Option<Self> {
             let mutex_name = wide_null(&format!("Local\\ixo-{instance_id}-single-instance-mutex"));
             let event_name = wide_null(&format!("Local\\ixo-{instance_id}-single-instance-wake"));
+            let island_event_name =
+                wide_null(&format!("Local\\ixo-{instance_id}-single-instance-island"));
 
             // SAFETY: `mutex_name` is NUL-terminated UTF-16; returns a valid kernel handle or null.
             let mutex = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
@@ -235,9 +280,10 @@ mod platform {
             // SAFETY: `GetLastError` is thread-local and called immediately after `CreateMutexW`.
             let last_err = unsafe { GetLastError() };
 
-            // SAFETY: `event_name` is NUL-terminated UTF-16; creates or opens the shared
-            // per-session auto-reset wake event.
+            // SAFETY: NUL-terminated UTF-16 names for per-session auto-reset events.
             let event = unsafe { CreateEventW(ptr::null(), 0, 0, event_name.as_ptr()) };
+            let island_event =
+                unsafe { CreateEventW(ptr::null(), 0, 0, island_event_name.as_ptr()) };
 
             if last_err == ERROR_ALREADY_EXISTS {
                 // SAFETY: Grant foreground activation permission to the running primary process,
@@ -248,6 +294,9 @@ mod platform {
                         SetEvent(event);
                         CloseHandle(event);
                     }
+                    if !island_event.is_null() {
+                        CloseHandle(island_event);
+                    }
                     CloseHandle(mutex);
                 }
                 return None;
@@ -256,6 +305,7 @@ mod platform {
             Some(Self {
                 mutex: mutex as usize,
                 event: event as usize,
+                island_event: island_event as usize,
                 shutting_down: Arc::new(AtomicBool::new(false)),
                 thread: None,
             })
@@ -265,31 +315,37 @@ mod platform {
             Self {
                 mutex: 0,
                 event: 0,
+                island_event: 0,
                 shutting_down: Arc::new(AtomicBool::new(false)),
                 thread: None,
             }
         }
 
-        pub fn start_listener(&mut self, on_activate: ActivateCallback) {
+        pub fn start_listener(&mut self, on_command: InstanceCallback) {
             if self.event == 0 {
                 return;
             }
             let event_raw = self.event;
+            let island_raw = self.island_event;
             let shutting_down = Arc::clone(&self.shutting_down);
             self.thread = thread::Builder::new()
                 .name("lyra-instance".to_string())
                 .stack_size(256 * 1024)
                 .spawn(move || {
+                    let handles = [event_raw as *mut c_void, island_raw as *mut c_void];
+                    let count = if island_raw != 0 { 2 } else { 1 };
                     while !shutting_down.load(Ordering::Acquire) {
-                        // SAFETY: `event_raw` is a valid Win32 event handle owned by
-                        // `PlatformGuard` and remains open until this thread is joined in `Drop`.
-                        let wait =
-                            unsafe { WaitForSingleObject(event_raw as *mut c_void, INFINITE) };
+                        // SAFETY: Valid Win32 event handles owned by `PlatformGuard` until joined in `Drop`.
+                        let wait = unsafe {
+                            WaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE)
+                        };
                         if shutting_down.load(Ordering::Acquire) {
                             break;
                         }
                         if wait == WAIT_OBJECT_0 {
-                            on_activate();
+                            on_command(InstanceCommand::ShowWindow);
+                        } else if count == 2 && wait == WAIT_OBJECT_0 + 1 {
+                            on_command(InstanceCommand::ToggleIsland);
                         } else {
                             break;
                         }
@@ -312,6 +368,13 @@ mod platform {
             if let Some(handle) = self.thread.take() {
                 let _ = handle.join();
             }
+            if self.island_event != 0 {
+                // SAFETY: Waiter thread has exited; closing owned event handle once.
+                unsafe {
+                    CloseHandle(self.island_event as *mut c_void);
+                }
+                self.island_event = 0;
+            }
             if self.event != 0 {
                 // SAFETY: Waiter thread has exited; closing owned event handle once.
                 unsafe {
@@ -332,7 +395,11 @@ mod platform {
 
 #[cfg(not(any(unix, target_os = "windows")))]
 mod platform {
-    use super::ActivateCallback;
+    use super::InstanceCallback;
+
+    pub fn send_toggle_island(_instance_id: &str) -> bool {
+        false
+    }
 
     pub struct PlatformGuard;
 
@@ -341,7 +408,7 @@ mod platform {
             Some(Self)
         }
 
-        pub fn start_listener(&mut self, _on_activate: ActivateCallback) {}
+        pub fn start_listener(&mut self, _on_command: InstanceCallback) {}
     }
 }
 
@@ -361,12 +428,22 @@ impl SingleInstanceGuard {
         platform::PlatformGuard::acquire_or_notify(instance_id).map(|inner| Self { inner })
     }
 
-    /// Starts listening for activation requests from secondary launches.
-    pub fn start_listener<F>(&mut self, on_activate: F)
+    /// Sends a fast `< 1 ms` Quick Peek / Toggle Island signal to a running `lyra` instance
+    /// without starting a second GUI process.
+    pub fn send_toggle_island() -> bool {
+        Self::send_toggle_island_with_id("lyra")
+    }
+
+    pub(crate) fn send_toggle_island_with_id(instance_id: &str) -> bool {
+        platform::send_toggle_island(instance_id)
+    }
+
+    /// Starts listening for activation & IPC commands from secondary launches.
+    pub fn start_listener<F>(&mut self, on_command: F)
     where
-        F: Fn() + Send + Sync + 'static,
+        F: Fn(InstanceCommand) + Send + Sync + 'static,
     {
-        self.inner.start_listener(Arc::new(on_activate));
+        self.inner.start_listener(Arc::new(on_command));
     }
 }
 
@@ -380,7 +457,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::SingleInstanceGuard;
+    use super::{InstanceCommand, SingleInstanceGuard};
 
     #[test]
     fn secondary_launch_notifies_primary_and_releases_on_drop() {
@@ -394,9 +471,19 @@ mod tests {
             .expect("primary instance should acquire lock");
 
         let (tx, rx) = mpsc::channel();
-        primary.start_listener(move || {
-            let _ = tx.send(());
+        primary.start_listener(move |cmd| {
+            let _ = tx.send(cmd);
         });
+
+        assert!(
+            SingleInstanceGuard::send_toggle_island_with_id(&id),
+            "toggle-island CLI command should reach running primary"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("primary should receive ToggleIsland command"),
+            InstanceCommand::ToggleIsland
+        );
 
         let secondary = SingleInstanceGuard::acquire_or_notify_with_id(&id);
         assert!(
@@ -404,8 +491,11 @@ mod tests {
             "secondary launch must detect running primary and exit"
         );
 
-        rx.recv_timeout(Duration::from_secs(2))
-            .expect("primary should receive activation signal from secondary");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("primary should receive ShowWindow activation signal"),
+            InstanceCommand::ShowWindow
+        );
 
         drop(primary);
 

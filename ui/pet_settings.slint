@@ -1,0 +1,386 @@
+import { Theme } from "theme.slint";
+import { SettingSwitchRow } from "components.slint";
+import { NyankoPetSprite } from "pet.slint";
+
+component PetDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+/// Dedicated Standalone Desktop Pet settings tab (`Settings > Desktop Pet`).
+/// Mounted lazily ONLY when this tab is open -> 0 KB RAM otherwise.
+export component PetSettingsPane inherits VerticalLayout {
+    in property <bool> pet-enabled: false;
+    in property <string> pet-coat: "kuro";
+    in property <string> pet-mode: "roam";
+    in property <string> pet-corner: "bottom_right";
+    in property <string> pet-size: "medium";
+    in property <bool> pet-hide-in-games: true;
+    in property <bool> pet-click-through: false;
+    in property <int> preview-step: 0;
+    in property <bool> is-playing: false;
+
+    callback toggle-pet-enabled();
+    callback set-pet-coat(string);
+    callback set-pet-mode(string);
+    callback set-pet-corner(string);
+    callback set-pet-size(string);
+    callback toggle-pet-hide-in-games();
+    callback toggle-pet-click-through();
+
+    property <string> preview-state: "vibe";
+    property <string> preview-reaction: "";
+    property <bool> preview-facing-right: true;
+
+    spacing: 14px;
+
+    // 1. Master Enable Toggle
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            SettingSwitchRow {
+                title: "Nyanko Desktop Pet (Standalone Companion)";
+                description: "Roams across the full screen edge, climbs onto Lyra Island, clings playfully to screen edges, and lets you pick it up and drop it with expressive cat physics (0 KB RAM when off).";
+                checked: root.pet-enabled;
+                toggled => { root.toggle-pet-enabled(); }
+            }
+        }
+    }
+
+    // 2. Live Interactive Companion Preview Stage
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Live Companion Preview";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Click Nyanko to pat, drag on desktop to pick up and drop, or preview poses below.";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                // Mood preview pills: Vibe | Walk | Climb | Fall | Sleep
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-canvas;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 3px;
+
+                        for st in [
+                            { id: "vibe", label: "Vibe" },
+                            { id: "walk", label: "Walk" },
+                            { id: "climb_right", label: "Climb" },
+                            { id: "fall", label: "Fall" },
+                            { id: "sleep", label: "Sleep" },
+                        ] : Rectangle {
+                            width: 52px;
+                            border-radius: 7px;
+                            background: root.preview-state == st.id ? Theme.bg-active : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.preview-reaction = "";
+                                    root.preview-state = st.id;
+                                    if st.id == "walk" {
+                                        root.preview-facing-right = !root.preview-facing-right;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: st.label;
+                                font-size: 11px;
+                                font-weight: root.preview-state == st.id ? 700 : 500;
+                                color: root.preview-state == st.id ? Theme.accent : Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Simulated desktop floor preview canvas
+            Rectangle {
+                height: 156px;
+                border-radius: Theme.radius-md;
+                background: Theme.dark-mode
+                    ? @linear-gradient(135deg, #151728 0%, #261f38 55%, #463042 100%)
+                    : @linear-gradient(135deg, #e0f2fe 0%, #f5f3ff 55%, #ffedd5 100%);
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                clip: true;
+
+                // Subtle bottom desktop taskbar strip
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - 14px;
+                    width: parent.width;
+                    height: 14px;
+                    background: Theme.dark-mode ? #0b0d14aa : #ffffff88;
+                }
+
+                NyankoPetSprite {
+                    property <length> px-size: root.pet-size == "small"
+                        ? 92px
+                        : (root.pet-size == "large" ? 132px : 112px);
+                    x: root.preview-state == "climb_right"
+                        ? parent.width - self.width
+                        : (parent.width - self.width) / 2;
+                    y: root.preview-state == "climb_right" || root.preview-state == "fall" || root.preview-state == "held"
+                        ? (parent.height - self.height) / 2 - 4px
+                        : parent.height - 12px - self.height;
+                    width: self.px-size;
+                    height: self.px-size;
+                    coat-style: root.pet-coat;
+                    pet-state: root.preview-state;
+                    reaction: root.preview-reaction;
+                    facing-right: root.preview-facing-right;
+                    is-playing: root.preview-state == "vibe" || root.is-playing;
+                    anim-step: root.preview-step;
+                    click-through: false;
+                    show-quick-bar: true;
+                    accent-color: Theme.accent;
+                    pet-clicked => {
+                        root.preview-reaction = root.preview-reaction == "pet" ? "" : "pet";
+                    }
+                    feed-treat => {
+                        root.preview-reaction = root.preview-reaction == "treat" ? "" : "treat";
+                    }
+                    toggle-play => {
+                        root.preview-reaction = "";
+                        root.preview-state = root.preview-state == "vibe" ? "sleep" : "vibe";
+                    }
+                    next-track => {
+                        root.preview-reaction = "";
+                        root.preview-facing-right = !root.preview-facing-right;
+                    }
+                    drag-started(gx, gy) => {
+                        root.preview-reaction = "";
+                        root.preview-state = "held";
+                    }
+                    drag-ended => {
+                        root.preview-state = "fall";
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Appearance (Coat & Size)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Cat Coat Style"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for c in [
+                        { id: "kuro", label: "Kuro", desc: "Sleek black cat with cyan eyes" },
+                        { id: "ginger", label: "Ginger", desc: "Warm cafe orange tabby" },
+                        { id: "mochi", label: "Mochi", desc: "Soft cream cat with sky eyes" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.pet-coat == c.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.pet-coat == c.id ? 2px : 1px;
+                        border-color: root.pet-coat == c.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-pet-coat(c.id); }
+                        }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 2px;
+                            Text {
+                                text: c.label;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.pet-coat == c.id ? Theme.accent : Theme.text-primary;
+                            }
+                            Text {
+                                text: c.desc;
+                                font-size: 10.5px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            PetDivider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Companion Size"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for sz in [
+                        { id: "small", label: "Compact (88px)" },
+                        { id: "medium", label: "Standard (112px)" },
+                        { id: "large", label: "Large (136px)" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: root.pet-size == sz.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.pet-size == sz.id ? 2px : 1px;
+                        border-color: root.pet-size == sz.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-pet-size(sz.id); }
+                        }
+                        Text {
+                            text: sz.label;
+                            font-size: 11.5px;
+                            font-weight: root.pet-size == sz.id ? 700 : 500;
+                            color: root.pet-size == sz.id ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Behavior, Corner Anchor & Distraction Controls
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Behavior Mode"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for m in [
+                        { id: "roam", label: "Roam Full Edge", desc: "Explores left to right, climbs onto Lyra Island, playfully climbs corners, and naps." },
+                        { id: "corner", label: "Corner Companion", desc: "Stays cozy in one corner without walking across open windows." },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.pet-mode == m.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.pet-mode == m.id ? 2px : 1px;
+                        border-color: root.pet-mode == m.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-pet-mode(m.id); }
+                        }
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 2px;
+                            Text {
+                                text: m.label;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.pet-mode == m.id ? Theme.accent : Theme.text-primary;
+                            }
+                            Text {
+                                text: m.desc;
+                                font-size: 10.5px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.pet-mode == "corner" : PetDivider {}
+
+            if root.pet-mode == "corner" : VerticalLayout {
+                spacing: 8px;
+                Text { text: "Corner Position"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for pos in [
+                        { id: "bottom_right", label: "Bottom Right" },
+                        { id: "bottom_left", label: "Bottom Left" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        background: root.pet-corner == pos.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.pet-corner == pos.id ? 2px : 1px;
+                        border-color: root.pet-corner == pos.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-pet-corner(pos.id); }
+                        }
+                        Text {
+                            text: pos.label;
+                            font-size: 12px;
+                            font-weight: root.pet-corner == pos.id ? 700 : 500;
+                            color: root.pet-corner == pos.id ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            PetDivider {}
+
+            SettingSwitchRow {
+                title: "Hide in fullscreen games and videos";
+                description: "Automatically hides the desktop pet during fullscreen games and videos so it never blocks HUD elements.";
+                checked: root.pet-hide-in-games;
+                toggled => { root.toggle-pet-hide-in-games(); }
+            }
+
+            PetDivider {}
+
+            SettingSwitchRow {
+                title: "Click-through mode";
+                description: "Keep the cat visible while letting mouse clicks pass straight through to windows underneath.";
+                checked: root.pet-click-through;
+                toggled => { root.toggle-pet-click-through(); }
+            }
+        }
+    }
+}

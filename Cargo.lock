@@ -3374,10 +3374,12 @@ dependencies = [
 
 [[package]]
 name = "lyra"
-version = "0.2.0-nyanko.20270101"
+version = "0.2.0-nyanko.20270101.2"
 dependencies = [
  "cpal",
  "directories",
+ "i-slint-backend-winit",
+ "i-slint-core",
  "image",
  "lru",
  "raw-window-handle",
@@ -3391,13 +3393,15 @@ dependencies = [
  "symphonia",
  "tokio",
  "tray-icon",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "winresource",
  "zbus",
 ]
 
 [[package]]
 name = "lyra-login"
-version = "0.2.0-nyanko.20270101"
+version = "0.2.0-nyanko.20270101.2"
 dependencies = [
  "tao",
  "wry",

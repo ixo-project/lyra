@@ -13,12 +13,12 @@ use crate::lyrics::LyricsState;
 use crate::ui::callbacks::UiCtx;
 use crate::ui::{AppWindow, dispatch_refresh};
 
-const SETTINGS_TABS: [(&str, &str); 12] = [
-    ("playback", "playback autoplay radio hls stream audio"),
+const SETTINGS_TABS: [(&str, &str); 13] = [
+    ("playback", "playback autoplay radio hls stream audio auto duck volume ducking mic discord call voice meeting"),
     ("lyrics", "lyrics autoscroll synced instrumental dots romaji pinyin romanize"),
     ("themes", "themes dark light mode night paper color"),
-    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons sharp hd thumbnails smooth scroll scrolling low end device"),
-    ("island", "island dynamic floating docked notch nyanko kuro theme preset cyber pulse deck vinyl turntable spin minimal cinema preview glass solid frosted clear transparency opacity blur mica acrylic smart auto hide game fullscreen peek snap position"),
+    ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons app icon pack kuro ginger classic mascot sharp hd thumbnails smooth scroll scrolling low end device"),
+    ("island", "island dynamic floating docked notch nyanko kuro theme preset cyber pulse deck vinyl turntable spin minimal cinema preview glass solid frosted clear transparency opacity blur mica acrylic smart auto hide game fullscreen overlay hotkey shortcut alt tilde click through track peek snap position"),
     ("account", "account google login sign in channel youtube cookies browser"),
     ("connections", "connections spotify apple music playlist transfer import export csv m3u"),
     ("discord", "discord rpc rich presence paused hide details logo status app name client id"),
@@ -26,6 +26,7 @@ const SETTINGS_TABS: [(&str, &str); 12] = [
     ("downloads", "downloads yt-dlp ffmpeg offline m4a path"),
     ("shortcuts", "keyboard shortcuts hotkey space seek mute queue lyrics"),
     ("about", "about version lyra rust slint info update whats new changelog channel"),
+    ("pet", "desktop pet nyanko companion cat roam corner sleep vibe click through kuro ginger mochi"),
 ];
 
 pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
@@ -41,6 +42,8 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             for idx in 0..SETTINGS_TABS.len() {
                 c.models.settings_tab_vis.set_row_data(idx, true);
             }
+            let scale = app.window().scale_factor().max(1.0);
+            crate::ui::cat_assets::load_icon_pack_previews(&app, scale);
             app.set_settings_open(true);
             c.sync(&app);
         }
@@ -49,18 +52,66 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let preview_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
     let preview_spin: Rc<std::cell::Cell<f32>> = Rc::new(std::cell::Cell::new(0.0));
     let preview_wave: Rc<std::cell::Cell<i32>> = Rc::new(std::cell::Cell::new(0));
+    let pet_preview_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
+    let pet_preview_step: Rc<std::cell::Cell<i32>> = Rc::new(std::cell::Cell::new(0));
 
     let weak = app.as_weak();
     let c = ctx.clone();
     let pt_close = Rc::clone(&preview_timer);
+    let pet_pt_close = Rc::clone(&pet_preview_timer);
     app.on_close_settings_modal(move || {
         *pt_close.borrow_mut() = None;
+        *pet_pt_close.borrow_mut() = None;
         if let Some(app) = weak.upgrade() {
             app.set_has_island_preview_vinyl_cover(false);
             app.set_island_preview_vinyl_cover(Image::default());
+            crate::ui::cat_assets::clear_icon_pack_previews(&app);
             app.set_settings_open(false);
             c.sync(&app);
+            crate::core::mem::trim_heap_now();
+            slint::Timer::single_shot(Duration::from_millis(160), || {
+                crate::core::mem::trim_heap_now();
+            });
         }
+    });
+
+    let weak = app.as_weak();
+    let pet_pt = Rc::clone(&pet_preview_timer);
+    let pet_step_ref = Rc::clone(&pet_preview_step);
+    app.on_pet_preview_active(move |active| {
+        if !active {
+            *pet_pt.borrow_mut() = None;
+            return;
+        }
+        if pet_pt.borrow().is_some() {
+            return;
+        }
+        let timer = slint::Timer::default();
+        let w_tick = weak.clone();
+        let st_tick = Rc::clone(&pet_step_ref);
+        let pt_self = Rc::downgrade(&pet_pt);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(220),
+            move || {
+                let Some(app) = w_tick.upgrade() else {
+                    if let Some(slot) = pt_self.upgrade() {
+                        *slot.borrow_mut() = None;
+                    }
+                    return;
+                };
+                if !app.get_settings_open() || app.get_settings_tab() != "pet" {
+                    if let Some(slot) = pt_self.upgrade() {
+                        *slot.borrow_mut() = None;
+                    }
+                    return;
+                }
+                let next = st_tick.get().wrapping_add(1);
+                st_tick.set(next);
+                app.set_pet_preview_step(next);
+            },
+        );
+        *pet_pt.borrow_mut() = Some(timer);
     });
 
     let weak = app.as_weak();
@@ -311,6 +362,45 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_toggle_auto_duck_enabled(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.auto_duck_enabled = !s.config.auto_duck_enabled;
+            app.set_auto_duck_enabled(s.config.auto_duck_enabled);
+            if !s.config.auto_duck_enabled {
+                app.set_auto_duck_active(false);
+                app.set_auto_duck_source(SharedString::from(""));
+            }
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_auto_duck_level(move |level| {
+        if let Some(app) = weak.upgrade() {
+            let clamped = crate::core::config::clamp_auto_duck_level(level);
+            let mut s = c.state.borrow_mut();
+            s.config.auto_duck_level = clamped;
+            app.set_auto_duck_level(clamped);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_auto_duck_mode(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_auto_duck_mode(&mode);
+            let mut s = c.state.borrow_mut();
+            s.config.auto_duck_mode = normalized.clone();
+            app.set_auto_duck_mode(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_toggle_lyrics_autoscroll(move || {
         if let Some(app) = weak.upgrade() {
             let mut s = c.state.borrow_mut();
@@ -372,12 +462,36 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_set_app_icon_pack(move |pack| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_app_icon_pack(&pack);
+            {
+                let mut s = c.state.borrow_mut();
+                s.config.app_icon_pack = normalized.clone();
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
+            app.set_app_icon_pack(SharedString::from(&normalized));
+            let scale = app.window().scale_factor().max(1.0);
+            crate::ui::cat_assets::load_cat_assets(&app, scale, &normalized);
+            c.tray.set_icon_pack(&normalized);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_toggle_island_enabled(move || {
         if let Some(app) = weak.upgrade() {
-            let mut s = c.state.borrow_mut();
-            s.config.island_enabled = !s.config.island_enabled;
-            app.set_island_enabled(s.config.island_enabled);
-            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            let (enabled, spec) = {
+                let mut s = c.state.borrow_mut();
+                s.config.island_enabled = !s.config.island_enabled;
+                app.set_island_enabled(s.config.island_enabled);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                (s.config.island_enabled, s.config.island_hotkey.clone())
+            };
+            c.hotkey.borrow_mut().sync(&spec, enabled);
+            if !enabled {
+                c.island.borrow_mut().destroy();
+            }
         }
     });
 
@@ -399,6 +513,128 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             let mut s = c.state.borrow_mut();
             s.config.island_smart_hide = !s.config.island_smart_hide;
             app.set_island_smart_hide(s.config.island_smart_hide);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_island_game_mode(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_island_game_mode(&mode);
+            let mut s = c.state.borrow_mut();
+            s.config.island_game_mode = normalized.clone();
+            app.set_island_game_mode(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_island_hotkey(move |spec| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::integrations::hotkey::normalize_island_hotkey(&spec);
+            let enabled = {
+                let mut s = c.state.borrow_mut();
+                s.config.island_hotkey = normalized.clone();
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                s.config.island_enabled
+            };
+            app.set_island_hotkey(SharedString::from(&normalized));
+            app.set_island_hotkey_label(SharedString::from(
+                crate::integrations::hotkey::format_hotkey_label(&normalized),
+            ));
+            app.set_island_hyprland_bind(SharedString::from(
+                crate::integrations::hotkey::format_hyprland_bind(&normalized),
+            ));
+            c.hotkey.borrow_mut().sync(&normalized, enabled);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_capture_island_hotkey(move |key_text, alt, ctrl, shift, meta| {
+        if let Some(app) = weak.upgrade() {
+            if let Some(normalized) = crate::integrations::hotkey::capture_slint_key_combo(
+                key_text.as_str(),
+                alt,
+                ctrl,
+                shift,
+                meta,
+            ) {
+                let enabled = {
+                    let mut s = c.state.borrow_mut();
+                    s.config.island_hotkey = normalized.clone();
+                    let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                    s.config.island_enabled
+                };
+                app.set_island_hotkey(SharedString::from(&normalized));
+                app.set_island_hotkey_label(SharedString::from(
+                    crate::integrations::hotkey::format_hotkey_label(&normalized),
+                ));
+                app.set_island_hyprland_bind(SharedString::from(
+                    crate::integrations::hotkey::format_hyprland_bind(&normalized),
+                ));
+                c.hotkey.borrow_mut().sync(&normalized, enabled);
+            } else {
+                c.state.borrow_mut().status_notice =
+                    "Use a modifier + key (or F1-F12). Alt+F4 and Alt+Tab are reserved."
+                        .to_string();
+                c.sync(&app);
+            }
+        }
+    });
+
+    let c = ctx.clone();
+    app.on_copy_island_hyprland_bind(move || {
+        let bind = crate::integrations::hotkey::format_hyprland_bind(
+            &c.state.borrow().config.island_hotkey,
+        );
+        let _ = c.cmd_tx.send(AppCommand::CopyToClipboard {
+            text: bind,
+            label: "Hyprland bind".to_string(),
+        });
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_test_island_peek(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            if !s.config.island_enabled {
+                s.config.island_enabled = true;
+                app.set_island_enabled(true);
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+                let spec = s.config.island_hotkey.clone();
+                c.hotkey.borrow_mut().sync(&spec, true);
+            }
+            crate::ui::island::toggle_manual_summon(
+                &c.island,
+                &mut s,
+                &c.cmd_tx,
+                &c.island_sink,
+            );
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_island_track_peek(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.island_track_peek = !s.config.island_track_peek;
+            app.set_island_track_peek(s.config.island_track_peek);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_island_game_click_through(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.island_game_click_through = !s.config.island_game_click_through;
+            app.set_island_game_click_through(s.config.island_game_click_through);
             let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
         }
     });
@@ -471,6 +707,94 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             s.config.island_blur_mode = normalized.clone();
             app.set_island_blur_mode(SharedString::from(&normalized));
             let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_pet_enabled(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.pet_enabled = !s.config.pet_enabled;
+            app.set_pet_enabled(s.config.pet_enabled);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_pet_coat(move |coat| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_pet_coat(&coat);
+            let mut s = c.state.borrow_mut();
+            s.config.pet_coat = normalized.clone();
+            app.set_pet_coat(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_pet_mode(move |mode| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_pet_mode(&mode);
+            let mut s = c.state.borrow_mut();
+            s.config.pet_mode = normalized.clone();
+            app.set_pet_mode(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_pet_corner(move |corner| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_pet_corner(&corner);
+            let mut s = c.state.borrow_mut();
+            s.config.pet_corner = normalized.clone();
+            app.set_pet_corner(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_pet_size(move |sz| {
+        if let Some(app) = weak.upgrade() {
+            let normalized = crate::core::config::normalize_pet_size(&sz);
+            let mut s = c.state.borrow_mut();
+            s.config.pet_size = normalized.clone();
+            app.set_pet_size(SharedString::from(&normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_pet_hide_in_games(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.pet_hide_in_games = !s.config.pet_hide_in_games;
+            app.set_pet_hide_in_games(s.config.pet_hide_in_games);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_pet_click_through(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.pet_click_through = !s.config.pet_click_through;
+            app.set_pet_click_through(s.config.pet_click_through);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            crate::ui::pet::sync_desktop_pet(&c.pet, &s, &c.pet_sink);
         }
     });
 
@@ -867,17 +1191,56 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
     let c = ctx.clone();
     app.on_install_update(move || {
         if let Some(app) = weak.upgrade() {
+            let mut should_quit = false;
             {
                 let mut s = c.state.borrow_mut();
                 if s.update_installing {
                     return;
                 }
-                if let Some(info) = s.pending_update.clone() {
-                    s.update_installing = true;
-                    s.update_download_progress = 0.04;
-                    s.update_status_note = format!("Downloading Lyra {}...", info.version);
-                    let _ = c.cmd_tx.send(AppCommand::InstallUpdate(Box::new(info)));
+                if s.update_ready_to_restart {
+                    if s.restart_after_exit.is_none()
+                        && let Ok(exe) = std::env::current_exe()
+                    {
+                        let cleaned = exe
+                            .to_string_lossy()
+                            .strip_suffix(" (deleted)")
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or(exe);
+                        s.restart_after_exit = Some(cleaned);
+                    }
+                    crate::core::session::SavedSession::save_or_clear(
+                        s.snapshot_session().as_ref(),
+                    );
+                    let _ = c.cmd_tx.send(AppCommand::AudioStop);
+                    should_quit = true;
+                } else if let Some(info) = s.pending_update.clone() {
+                    match &info.delivery {
+                        crate::core::updater::UpdateDeliveryMode::SystemPackageManualDownload {
+                            notice,
+                        } => {
+                            s.update_status_note = notice.clone();
+                            s.status_notice = notice.clone();
+                            s.whats_new_open = false;
+                            let _ = c
+                                .cmd_tx
+                                .send(AppCommand::OpenExternalUrl(info.release_url.clone()));
+                        }
+                        crate::core::updater::UpdateDeliveryMode::SystemPackageReady { .. } => {
+                            let _ = c.cmd_tx.send(AppCommand::InstallUpdate(Box::new(info)));
+                        }
+                        _ => {
+                            s.update_installing = true;
+                            s.update_download_progress = 0.04;
+                            s.update_status_note =
+                                format!("Downloading Lyra {}...", info.version);
+                            let _ = c.cmd_tx.send(AppCommand::InstallUpdate(Box::new(info)));
+                        }
+                    }
                 }
+            }
+            if should_quit {
+                let _ = slint::quit_event_loop();
+                return;
             }
             c.sync(&app);
         }
@@ -889,7 +1252,7 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
         if let Some(app) = weak.upgrade() {
             {
                 let mut s = c.state.borrow_mut();
-                s.whats_new_for_update = s.pending_update.is_some();
+                s.whats_new_for_update = s.pending_update.is_some() || s.update_ready_to_restart;
                 s.whats_new_open = true;
             }
             c.sync(&app);

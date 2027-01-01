@@ -467,9 +467,11 @@ pub struct ShellState {
     // Auto-Updater & What's New state (0 bytes when idle)
     pub update_checking: bool,
     pub update_installing: bool,
+    pub update_ready_to_restart: bool,
     pub update_download_progress: f32,
     pub update_status_note: String,
     pub pending_update: Option<crate::core::updater::UpdateInfo>,
+    pub restart_after_exit: Option<std::path::PathBuf>,
     pub whats_new_open: bool,
     pub whats_new_for_update: bool,
 
@@ -617,9 +619,11 @@ impl ShellState {
             last_tick_interval_ms: crate::audio::player::TICK_INTERVAL_NORMAL_MS,
             update_checking: false,
             update_installing: false,
+            update_ready_to_restart: false,
             update_download_progress: 0.0,
             update_status_note: String::new(),
             pending_update: None,
+            restart_after_exit: None,
             whats_new_open: false,
             whats_new_for_update: false,
             active_mood: String::new(),

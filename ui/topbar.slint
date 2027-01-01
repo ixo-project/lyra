@@ -65,6 +65,7 @@ export component TopBar inherits Rectangle {
     in property <string> nav-layout: "sidebar";
     in property <string> transfer-badge: "";
     in property <bool> update-available: false;
+    in property <bool> update-ready-to-restart: false;
     in property <string> update-version: "";
     in property <bool> settings-open: false;
     in property <bool> is-authenticated: false;
@@ -374,7 +375,7 @@ export component TopBar inherits Rectangle {
                         }
 
                         Text {
-                            text: "Update " + root.update-version;
+                            text: root.update-ready-to-restart ? "Restart Lyra" : ("Update " + root.update-version);
                             font-size: 11px;
                             font-weight: 700;
                             color: Theme.text-primary;

@@ -121,11 +121,76 @@ fn is_legacy_default_discord_logo_url(url: &str) -> bool {
     )
 }
 pub const DEFAULT_NAV_LAYOUT: &str = "sidebar";
+pub const DEFAULT_APP_ICON_PACK: &str = "kuro";
 pub const DEFAULT_ISLAND_POSITION: &str = "top_center";
 pub const DEFAULT_ISLAND_THEME: &str = "nyanko";
 pub const DEFAULT_ISLAND_GLASS_STYLE: &str = "frosted";
 pub const DEFAULT_ISLAND_BLUR_MODE: &str = "frosted";
+pub const DEFAULT_ISLAND_GAME_MODE: &str = "hide";
 pub const DEFAULT_ISLAND_OPACITY: f32 = 0.82;
+pub const DEFAULT_AUTO_DUCK_LEVEL: f32 = 0.25;
+pub const DEFAULT_AUTO_DUCK_MODE: &str = "voice_and_media";
+pub const DEFAULT_PET_COAT: &str = "kuro";
+pub const DEFAULT_PET_MODE: &str = "roam";
+pub const DEFAULT_PET_CORNER: &str = "bottom_right";
+pub const DEFAULT_PET_SIZE: &str = "medium";
+
+pub fn normalize_auto_duck_mode(raw: &str) -> String {
+    match raw.trim() {
+        "voice_and_media" | "voice_only" => raw.trim().to_string(),
+        _ => DEFAULT_AUTO_DUCK_MODE.to_string(),
+    }
+}
+
+pub fn clamp_auto_duck_level(val: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(0.05, 0.75)
+    } else {
+        DEFAULT_AUTO_DUCK_LEVEL
+    }
+}
+
+pub fn normalize_pet_coat(raw: &str) -> String {
+    match raw.trim() {
+        "kuro" | "ginger" | "mochi" => raw.trim().to_string(),
+        _ => DEFAULT_PET_COAT.to_string(),
+    }
+}
+
+pub fn normalize_pet_mode(raw: &str) -> String {
+    match raw.trim() {
+        "roam" | "corner" => raw.trim().to_string(),
+        _ => DEFAULT_PET_MODE.to_string(),
+    }
+}
+
+pub fn normalize_pet_corner(raw: &str) -> String {
+    match raw.trim() {
+        "bottom_right" | "bottom_left" => raw.trim().to_string(),
+        _ => DEFAULT_PET_CORNER.to_string(),
+    }
+}
+
+pub fn normalize_pet_size(raw: &str) -> String {
+    match raw.trim() {
+        "small" | "medium" | "large" => raw.trim().to_string(),
+        _ => DEFAULT_PET_SIZE.to_string(),
+    }
+}
+
+pub fn normalize_app_icon_pack(raw: &str) -> String {
+    match raw.trim() {
+        "kuro" | "ginger" | "classic" => raw.trim().to_string(),
+        _ => DEFAULT_APP_ICON_PACK.to_string(),
+    }
+}
+
+pub fn normalize_island_game_mode(raw: &str) -> String {
+    match raw.trim() {
+        "hide" | "summon" | "always" => raw.trim().to_string(),
+        _ => DEFAULT_ISLAND_GAME_MODE.to_string(),
+    }
+}
 
 pub fn normalize_island_position(raw: &str) -> String {
     match raw.trim() {
@@ -180,6 +245,7 @@ pub struct AppConfig {
     pub glass_mode: bool,
     pub sidebar_collapsed: bool,
     pub nav_layout: String,
+    pub app_icon_pack: String,
     pub dynamic_color: bool,
     pub cat_icons: bool,
     pub hq_thumbnails: bool,
@@ -191,6 +257,9 @@ pub struct AppConfig {
     pub volume: f32,
     pub prefer_hls: bool,
     pub autoplay_enabled: bool,
+    pub auto_duck_enabled: bool,
+    pub auto_duck_level: f32,
+    pub auto_duck_mode: String,
     pub lyrics_autoscroll: bool,
     pub lyrics_show_instrumental: bool,
     pub lyrics_romanize: bool,
@@ -198,6 +267,10 @@ pub struct AppConfig {
     pub island_enabled: bool,
     pub island_floating: bool,
     pub island_smart_hide: bool,
+    pub island_game_mode: String,
+    pub island_hotkey: String,
+    pub island_track_peek: bool,
+    pub island_game_click_through: bool,
     pub island_auto_hide_paused: bool,
     pub island_position: String,
     pub island_theme: String,
@@ -206,6 +279,13 @@ pub struct AppConfig {
     pub island_blur_mode: String,
     pub island_x: Option<i32>,
     pub island_y: Option<i32>,
+    pub pet_enabled: bool,
+    pub pet_coat: String,
+    pub pet_mode: String,
+    pub pet_corner: String,
+    pub pet_size: String,
+    pub pet_hide_in_games: bool,
+    pub pet_click_through: bool,
     pub discord_rpc_enabled: bool,
     pub discord_show_paused: bool,
     pub discord_hide_details: bool,
@@ -234,6 +314,7 @@ impl Default for AppConfig {
             glass_mode: true,
             sidebar_collapsed: false,
             nav_layout: DEFAULT_NAV_LAYOUT.to_string(),
+            app_icon_pack: DEFAULT_APP_ICON_PACK.to_string(),
             dynamic_color: true,
             cat_icons: true,
             hq_thumbnails: !low_end,
@@ -245,6 +326,9 @@ impl Default for AppConfig {
             volume: 0.8,
             prefer_hls: false,
             autoplay_enabled: true,
+            auto_duck_enabled: false,
+            auto_duck_level: DEFAULT_AUTO_DUCK_LEVEL,
+            auto_duck_mode: DEFAULT_AUTO_DUCK_MODE.to_string(),
             lyrics_autoscroll: true,
             lyrics_show_instrumental: true,
             lyrics_romanize: false,
@@ -252,6 +336,10 @@ impl Default for AppConfig {
             island_enabled: false,
             island_floating: false,
             island_smart_hide: true,
+            island_game_mode: DEFAULT_ISLAND_GAME_MODE.to_string(),
+            island_hotkey: crate::integrations::hotkey::DEFAULT_ISLAND_HOTKEY.to_string(),
+            island_track_peek: true,
+            island_game_click_through: false,
             island_auto_hide_paused: false,
             island_position: DEFAULT_ISLAND_POSITION.to_string(),
             island_theme: DEFAULT_ISLAND_THEME.to_string(),
@@ -260,6 +348,13 @@ impl Default for AppConfig {
             island_blur_mode: DEFAULT_ISLAND_BLUR_MODE.to_string(),
             island_x: None,
             island_y: None,
+            pet_enabled: false,
+            pet_coat: DEFAULT_PET_COAT.to_string(),
+            pet_mode: DEFAULT_PET_MODE.to_string(),
+            pet_corner: DEFAULT_PET_CORNER.to_string(),
+            pet_size: DEFAULT_PET_SIZE.to_string(),
+            pet_hide_in_games: true,
+            pet_click_through: false,
             discord_rpc_enabled: true,
             discord_show_paused: false,
             discord_hide_details: false,
@@ -374,6 +469,7 @@ impl AppConfig {
 
     pub fn to_toml_string(&self) -> String {
         let escaped_nav_layout = escape_toml_str(&normalize_nav_layout(&self.nav_layout));
+        let escaped_icon_pack = escape_toml_str(&normalize_app_icon_pack(&self.app_icon_pack));
         let escaped_path = escape_toml_str(&self.yt_dlp_path);
         let escaped_browser = escape_toml_str(self.cookies_from_browser.trim());
         let escaped_cookies_file = escape_toml_str(self.cookies_file.trim());
@@ -398,6 +494,18 @@ impl AppConfig {
         let island_opacity = clamp_island_opacity(self.island_opacity);
         let escaped_island_blur =
             escape_toml_str(&normalize_island_blur_mode(&self.island_blur_mode));
+        let escaped_island_game_mode =
+            escape_toml_str(&normalize_island_game_mode(&self.island_game_mode));
+        let escaped_island_hotkey = escape_toml_str(
+            &crate::integrations::hotkey::normalize_island_hotkey(&self.island_hotkey),
+        );
+        let auto_duck_level = clamp_auto_duck_level(self.auto_duck_level);
+        let escaped_auto_duck_mode =
+            escape_toml_str(&normalize_auto_duck_mode(&self.auto_duck_mode));
+        let escaped_pet_coat = escape_toml_str(&normalize_pet_coat(&self.pet_coat));
+        let escaped_pet_mode = escape_toml_str(&normalize_pet_mode(&self.pet_mode));
+        let escaped_pet_corner = escape_toml_str(&normalize_pet_corner(&self.pet_corner));
+        let escaped_pet_size = escape_toml_str(&normalize_pet_size(&self.pet_size));
         let island_coords = match (self.island_x, self.island_y) {
             (Some(x), Some(y)) => format!("island_x = {x}\nisland_y = {y}\n"),
             _ => String::new(),
@@ -409,6 +517,7 @@ dark_mode = {}\n\
 glass_mode = {}\n\
 sidebar_collapsed = {}\n\
 nav_layout = \"{}\"\n\
+app_icon_pack = \"{}\"\n\
 dynamic_color = {}\n\
 cat_icons = {}\n\
 hq_thumbnails = {}\n\
@@ -420,6 +529,9 @@ account_page_id = \"{}\"\n\
 volume = {:.2}\n\
 prefer_hls = {}\n\
 autoplay_enabled = {}\n\
+auto_duck_enabled = {}\n\
+auto_duck_level = {:.2}\n\
+auto_duck_mode = \"{}\"\n\
 lyrics_autoscroll = {}\n\
 lyrics_show_instrumental = {}\n\
 lyrics_romanize = {}\n\
@@ -427,6 +539,10 @@ close_to_tray = {}\n\
 island_enabled = {}\n\
 island_floating = {}\n\
 island_smart_hide = {}\n\
+island_game_mode = \"{}\"\n\
+island_hotkey = \"{}\"\n\
+island_track_peek = {}\n\
+island_game_click_through = {}\n\
 island_auto_hide_paused = {}\n\
 island_position = \"{}\"\n\
 island_theme = \"{}\"\n\
@@ -434,6 +550,13 @@ island_glass_style = \"{}\"\n\
 island_opacity = {:.2}\n\
 island_blur_mode = \"{}\"\n\
 {}\
+pet_enabled = {}\n\
+pet_coat = \"{}\"\n\
+pet_mode = \"{}\"\n\
+pet_corner = \"{}\"\n\
+pet_size = \"{}\"\n\
+pet_hide_in_games = {}\n\
+pet_click_through = {}\n\
 discord_rpc_enabled = {}\n\
 discord_show_paused = {}\n\
 discord_hide_details = {}\n\
@@ -456,6 +579,7 @@ last_seen_version = \"{}\"\n",
             self.glass_mode,
             self.sidebar_collapsed,
             escaped_nav_layout,
+            escaped_icon_pack,
             self.dynamic_color,
             self.cat_icons,
             self.hq_thumbnails,
@@ -467,6 +591,9 @@ last_seen_version = \"{}\"\n",
             volume,
             self.prefer_hls,
             self.autoplay_enabled,
+            self.auto_duck_enabled,
+            auto_duck_level,
+            escaped_auto_duck_mode,
             self.lyrics_autoscroll,
             self.lyrics_show_instrumental,
             self.lyrics_romanize,
@@ -474,6 +601,10 @@ last_seen_version = \"{}\"\n",
             self.island_enabled,
             self.island_floating,
             self.island_smart_hide,
+            escaped_island_game_mode,
+            escaped_island_hotkey,
+            self.island_track_peek,
+            self.island_game_click_through,
             self.island_auto_hide_paused,
             escaped_island_pos,
             escaped_island_theme,
@@ -481,6 +612,13 @@ last_seen_version = \"{}\"\n",
             island_opacity,
             escaped_island_blur,
             island_coords,
+            self.pet_enabled,
+            escaped_pet_coat,
+            escaped_pet_mode,
+            escaped_pet_corner,
+            escaped_pet_size,
+            self.pet_hide_in_games,
+            self.pet_click_through,
             self.discord_rpc_enabled,
             self.discord_show_paused,
             self.discord_hide_details,
@@ -535,6 +673,9 @@ last_seen_version = \"{}\"\n",
                     cfg.nav_layout = normalize_nav_layout(&unescape_toml_str(val));
                     saw_nav_layout = true;
                 }
+                "app_icon_pack" => {
+                    cfg.app_icon_pack = normalize_app_icon_pack(&unescape_toml_str(val));
+                }
                 "dynamic_color" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.dynamic_color = b;
@@ -585,6 +726,19 @@ last_seen_version = \"{}\"\n",
                         cfg.autoplay_enabled = b;
                     }
                 }
+                "auto_duck_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_duck_enabled = b;
+                    }
+                }
+                "auto_duck_level" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.auto_duck_level = clamp_auto_duck_level(v);
+                    }
+                }
+                "auto_duck_mode" => {
+                    cfg.auto_duck_mode = normalize_auto_duck_mode(&unescape_toml_str(val));
+                }
                 "lyrics_autoscroll" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.lyrics_autoscroll = b;
@@ -620,6 +774,24 @@ last_seen_version = \"{}\"\n",
                         cfg.island_smart_hide = b;
                     }
                 }
+                "island_game_mode" => {
+                    cfg.island_game_mode = normalize_island_game_mode(&unescape_toml_str(val));
+                }
+                "island_hotkey" => {
+                    cfg.island_hotkey = crate::integrations::hotkey::normalize_island_hotkey(
+                        &unescape_toml_str(val),
+                    );
+                }
+                "island_track_peek" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_track_peek = b;
+                    }
+                }
+                "island_game_click_through" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_game_click_through = b;
+                    }
+                }
                 "island_auto_hide_paused" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.island_auto_hide_paused = b;
@@ -650,6 +822,33 @@ last_seen_version = \"{}\"\n",
                 "island_y" => {
                     if let Ok(n) = val.parse::<i32>() {
                         cfg.island_y = Some(n);
+                    }
+                }
+                "pet_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.pet_enabled = b;
+                    }
+                }
+                "pet_coat" => {
+                    cfg.pet_coat = normalize_pet_coat(&unescape_toml_str(val));
+                }
+                "pet_mode" => {
+                    cfg.pet_mode = normalize_pet_mode(&unescape_toml_str(val));
+                }
+                "pet_corner" => {
+                    cfg.pet_corner = normalize_pet_corner(&unescape_toml_str(val));
+                }
+                "pet_size" => {
+                    cfg.pet_size = normalize_pet_size(&unescape_toml_str(val));
+                }
+                "pet_hide_in_games" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.pet_hide_in_games = b;
+                    }
+                }
+                "pet_click_through" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.pet_click_through = b;
                     }
                 }
                 "discord_rpc_enabled" => {
@@ -755,6 +954,7 @@ mod tests {
             glass_mode: false,
             sidebar_collapsed: false,
             nav_layout: "topbar".to_string(),
+            app_icon_pack: "ginger".to_string(),
             dynamic_color: false,
             cat_icons: false,
             hq_thumbnails: false,
@@ -766,6 +966,9 @@ mod tests {
             volume: 0.65,
             prefer_hls: true,
             autoplay_enabled: false,
+            auto_duck_enabled: true,
+            auto_duck_level: 0.30,
+            auto_duck_mode: "voice_only".to_string(),
             lyrics_autoscroll: false,
             lyrics_show_instrumental: false,
             lyrics_romanize: true,
@@ -773,6 +976,10 @@ mod tests {
             island_enabled: true,
             island_floating: true,
             island_smart_hide: false,
+            island_game_mode: "summon".to_string(),
+            island_hotkey: "alt+x".to_string(),
+            island_track_peek: false,
+            island_game_click_through: true,
             island_auto_hide_paused: true,
             island_position: "bottom_center".to_string(),
             island_theme: "cyber".to_string(),
@@ -781,6 +988,13 @@ mod tests {
             island_blur_mode: "soft".to_string(),
             island_x: Some(-120),
             island_y: Some(48),
+            pet_enabled: true,
+            pet_coat: "ginger".to_string(),
+            pet_mode: "corner".to_string(),
+            pet_corner: "bottom_left".to_string(),
+            pet_size: "large".to_string(),
+            pet_hide_in_games: false,
+            pet_click_through: true,
             discord_rpc_enabled: false,
             discord_show_paused: false,
             discord_hide_details: true,
@@ -805,6 +1019,7 @@ mod tests {
         assert_eq!(decoded.dark_mode, original.dark_mode);
         assert_eq!(decoded.glass_mode, original.glass_mode);
         assert_eq!(decoded.nav_layout, "topbar");
+        assert_eq!(decoded.app_icon_pack, "ginger");
         assert!(!decoded.dynamic_color);
         assert!(!decoded.cat_icons);
         assert!(!decoded.hq_thumbnails);
@@ -817,6 +1032,9 @@ mod tests {
         assert!((decoded.volume - 0.65).abs() < 0.01);
         assert_eq!(decoded.prefer_hls, original.prefer_hls);
         assert_eq!(decoded.autoplay_enabled, original.autoplay_enabled);
+        assert!(decoded.auto_duck_enabled);
+        assert!((decoded.auto_duck_level - 0.30).abs() < 0.01);
+        assert_eq!(decoded.auto_duck_mode, "voice_only");
         assert_eq!(decoded.lyrics_autoscroll, original.lyrics_autoscroll);
         assert_eq!(
             decoded.lyrics_show_instrumental,
@@ -827,6 +1045,10 @@ mod tests {
         assert!(decoded.island_enabled);
         assert!(decoded.island_floating);
         assert!(!decoded.island_smart_hide);
+        assert_eq!(decoded.island_game_mode, "summon");
+        assert_eq!(decoded.island_hotkey, "alt+x");
+        assert!(!decoded.island_track_peek);
+        assert!(decoded.island_game_click_through);
         assert!(decoded.island_auto_hide_paused);
         assert_eq!(decoded.island_position, "bottom_center");
         assert_eq!(decoded.island_theme, "cyber");
@@ -835,6 +1057,13 @@ mod tests {
         assert_eq!(decoded.island_blur_mode, "soft");
         assert_eq!(decoded.island_x, Some(-120));
         assert_eq!(decoded.island_y, Some(48));
+        assert!(decoded.pet_enabled);
+        assert_eq!(decoded.pet_coat, "ginger");
+        assert_eq!(decoded.pet_mode, "corner");
+        assert_eq!(decoded.pet_corner, "bottom_left");
+        assert_eq!(decoded.pet_size, "large");
+        assert!(!decoded.pet_hide_in_games);
+        assert!(decoded.pet_click_through);
         assert_eq!(decoded.discord_rpc_enabled, original.discord_rpc_enabled);
         assert_eq!(decoded.discord_show_paused, original.discord_show_paused);
         assert_eq!(decoded.discord_hide_details, original.discord_hide_details);
@@ -858,6 +1087,7 @@ mod tests {
         assert!(decoded.glass_mode);
         assert!(!decoded.sidebar_collapsed);
         assert_eq!(decoded.nav_layout, "sidebar");
+        assert_eq!(decoded.app_icon_pack, "kuro");
         assert!(decoded.dynamic_color);
         assert!(decoded.cat_icons);
         assert_eq!(decoded.hq_thumbnails, !super::is_low_end_device());
@@ -867,12 +1097,19 @@ mod tests {
         assert!(super::is_low_end_hardware(8, Some(4096)));
         assert!(!super::is_low_end_hardware(8, Some(16384)));
         assert!(decoded.autoplay_enabled);
+        assert!(!decoded.auto_duck_enabled);
+        assert!((decoded.auto_duck_level - 0.25).abs() < 0.01);
+        assert_eq!(decoded.auto_duck_mode, "voice_and_media");
         assert!(decoded.lyrics_autoscroll);
         assert!(decoded.lyrics_show_instrumental);
         assert!(decoded.close_to_tray);
         assert!(!decoded.island_enabled);
         assert!(!decoded.island_floating);
         assert!(decoded.island_smart_hide);
+        assert_eq!(decoded.island_game_mode, "hide");
+        assert_eq!(decoded.island_hotkey, "alt+grave");
+        assert!(decoded.island_track_peek);
+        assert!(!decoded.island_game_click_through);
         assert!(!decoded.island_auto_hide_paused);
         assert_eq!(decoded.island_position, "top_center");
         assert_eq!(decoded.island_theme, "nyanko");
@@ -881,6 +1118,13 @@ mod tests {
         assert_eq!(decoded.island_blur_mode, "frosted");
         assert_eq!(decoded.island_x, None);
         assert_eq!(decoded.island_y, None);
+        assert!(!decoded.pet_enabled);
+        assert_eq!(decoded.pet_coat, "kuro");
+        assert_eq!(decoded.pet_mode, "roam");
+        assert_eq!(decoded.pet_corner, "bottom_right");
+        assert_eq!(decoded.pet_size, "medium");
+        assert!(decoded.pet_hide_in_games);
+        assert!(!decoded.pet_click_through);
         assert!(decoded.discord_rpc_enabled);
         assert!(!decoded.discord_show_paused);
         assert!(!decoded.discord_hide_details);

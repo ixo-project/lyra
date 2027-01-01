@@ -30,6 +30,10 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().any(|arg| arg == "--toggle-island") {
+        let _ = integrations::single_instance::SingleInstanceGuard::send_toggle_island();
+        return Ok(());
+    }
     core::mem::configure_allocator();
     let Some(instance_guard) = integrations::single_instance::SingleInstanceGuard::acquire_or_notify()
     else {
