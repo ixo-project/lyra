@@ -1601,7 +1601,8 @@ fn apply_island_backdrop(
 fn island_native_hwnd(win: Option<&LyraIslandWindow>) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let w = win?;
-    let wh = w.window().window_handle().window_handle().ok()?;
+    let handle = w.window().window_handle();
+    let wh = handle.window_handle().ok()?;
     if let RawWindowHandle::Win32(h) = wh.as_raw() {
         Some(h.hwnd.get())
     } else {
@@ -1675,7 +1676,8 @@ fn apply_win32_backdrop(
         .round()
         .clamp(96.0, 255.0) as u8;
 
-    if let Ok(wh) = window.window_handle().window_handle()
+    let handle = window.window_handle();
+    if let Ok(wh) = handle.window_handle()
         && let RawWindowHandle::Win32(h) = wh.as_raw()
     {
         let hwnd = h.hwnd.get();
@@ -1961,7 +1963,8 @@ fn apply_win32_notch_region(
 
     const ALTERNATE: i32 = 1;
 
-    let Ok(wh) = window.window_handle().window_handle() else {
+    let handle = window.window_handle();
+    let Ok(wh) = handle.window_handle() else {
         return;
     };
     let RawWindowHandle::Win32(hwin) = wh.as_raw() else {
