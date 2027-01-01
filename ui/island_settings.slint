@@ -1,0 +1,644 @@
+import { Theme } from "theme.slint";
+import { SettingSwitchRow } from "components.slint";
+import { IslandContent } from "island.slint";
+
+component PaneDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+/// Dedicated Dynamic Island Studio tab (`Settings > Lyra Island`).
+/// Mounted lazily ONLY when Settings is open on the Lyra Island tab -> 0 KB RAM during playback!
+export component IslandSettingsPane inherits VerticalLayout {
+    in property <bool> island-enabled: false;
+    in property <bool> island-floating: false;
+    in property <bool> island-smart-hide: true;
+    in property <bool> island-auto-hide-paused: false;
+    in property <string> island-position: "top_center";
+    in property <string> island-theme: "nyanko";
+    in property <string> island-glass-style: "frosted";
+    in property <float> island-opacity: 0.82;
+    in property <string> island-blur-mode: "frosted";
+
+    // Live preview animation state driven only while this tab is mounted (0% CPU otherwise)
+    in property <float> preview-spin-deg: 0.0;
+    in property <int> preview-wave-tick: 0;
+    in property <image> preview-vinyl-cover;
+    in property <bool> has-preview-vinyl-cover: false;
+
+    // Optional live track info for authentic Live Preview
+    in property <string> now-title: "";
+    in property <string> now-artist: "";
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <bool> is-playing: false;
+    in property <float> progress-ratio: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+
+    callback toggle-island-enabled();
+    callback toggle-island-floating();
+    callback toggle-island-smart-hide();
+    callback toggle-island-auto-hide-paused();
+    callback set-island-position(string);
+    callback set-island-theme(string);
+    callback set-island-glass-style(string);
+    callback set-island-opacity(float);
+    callback set-island-blur-mode(string);
+
+    property <bool> preview-expanded: true;
+    property <bool> preview-playing: true;
+    property <bool> preview-liked: true;
+    property <string> preview-reaction: "";
+    property <int> preview-treat-phase: 0;
+    property <bool> has-live-track: root.now-title != "" && root.now-title != "Nothing playing";
+    property <bool> is-top-snap: root.island-position == "top_center" || root.island-position == "top_right";
+
+    property <string> theme-name: root.island-theme == "cyber"
+        ? "Pulse Deck"
+        : (root.island-theme == "vinyl"
+            ? "Vinyl Turntable"
+            : (root.island-theme == "minimal" ? "Lyric Cinema" : "Nyanko Cozy"));
+    property <string> glass-name: root.island-glass-style == "solid"
+        ? "Solid"
+        : (root.island-glass-style == "clear" ? "Clear Glass" : "Frosted Glass");
+    property <string> blur-name: root.island-blur-mode == "off"
+        ? "Off"
+        : (root.island-blur-mode == "soft" ? "Soft (Mica)" : "Frosted (Acrylic)");
+
+    spacing: 14px;
+
+    // 1. Master Enable + Floating vs Docked Notch Toggle
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            SettingSwitchRow {
+                title: "Nyanko Floating Island (Lyra Island)";
+                description: "Always-on-top Dynamic Island with interactive Kuro cat, live synced lyrics, and playback controls when minimized to tray (0 KB RAM while main window is open).";
+                checked: root.island-enabled;
+                toggled => { root.toggle-island-enabled(); }
+            }
+
+            PaneDivider {}
+
+            SettingSwitchRow {
+                title: "Floating Mode (Detached Pill)";
+                description: root.island-floating
+                    ? "ON — floats detached from the screen edge with full rounded corners."
+                    : "OFF — Docked Notch fused flush to the screen edge (flat inner edge, curved outer corners).";
+                checked: root.island-floating;
+                toggled => { root.toggle-island-floating(); }
+            }
+        }
+    }
+
+    // 2. Live Interactive Desktop Preview Stage (WYSIWYG — shares exact IslandContent component!)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Live Preview";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: root.theme-name + "  •  "
+                            + (root.island-floating ? "Floating" : "Docked Notch") + "  •  "
+                            + root.glass-name
+                            + (root.island-glass-style == "solid" ? "" : (" " + Math.round(root.island-opacity * 100) + "%"))
+                            + "  •  Blur: " + root.blur-name;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                // Compact Pill vs Expanded View toggle
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-canvas;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 3px;
+
+                        Rectangle {
+                            width: 78px;
+                            border-radius: 7px;
+                            background: !root.preview-expanded ? Theme.bg-active : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.preview-expanded = false; }
+                            }
+                            Text {
+                                text: "Compact";
+                                font-size: 11px;
+                                font-weight: !root.preview-expanded ? 700 : 500;
+                                color: !root.preview-expanded ? Theme.accent : Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 78px;
+                            border-radius: 7px;
+                            background: root.preview-expanded ? Theme.bg-active : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.preview-expanded = true; }
+                            }
+                            Text {
+                                text: "Expanded";
+                                font-size: 11px;
+                                font-weight: root.preview-expanded ? 700 : 500;
+                                color: root.preview-expanded ? Theme.accent : Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Simulated colorful desktop wallpaper canvas (shows Docked Notch flush to top/bottom edge vs Floating!)
+            Rectangle {
+                height: root.preview-expanded ? 216px : 96px;
+                border-radius: Theme.radius-md;
+                background: Theme.dark-mode
+                    ? @linear-gradient(135deg, #16182c 0%, #322142 46%, #a8544c 100%)
+                    : @linear-gradient(135deg, #dbeafe 0%, #f3e8ff 50%, #fed7aa 100%);
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                clip: true;
+                animate height { duration: 180ms; easing: ease-out; }
+
+                Rectangle {
+                    x: 42px; y: -18px; width: 120px; height: 120px;
+                    border-radius: 999px;
+                    background: Theme.dark-mode ? #38bdf838 : #60a5fa44;
+                }
+                Rectangle {
+                    x: parent.width - 150px; y: parent.height - 96px; width: 140px; height: 140px;
+                    border-radius: 999px;
+                    background: Theme.dark-mode ? #fbbf2434 : #fb923c40;
+                }
+
+                // Exact WYSIWYG IslandContent preview (spins vinyl, ripples spectrum, docks flush + concave S-curve ears!)
+                preview-island := IslandContent {
+                    x: (parent.width - self.width) / 2;
+                    y: root.island-floating
+                        ? (parent.height - self.height) / 2
+                        : (root.is-top-snap ? 0px : parent.height - self.height);
+                    width: root.preview-expanded
+                        ? min(parent.width - 48px, 476px)
+                        : min(parent.width - 48px, 364px);
+                    height: root.preview-expanded ? 176px : 46px;
+                    animate y { duration: 180ms; easing: ease-out; }
+                    dark-mode: Theme.dark-mode;
+                    island-theme: root.island-theme;
+                    glass-style: root.island-glass-style;
+                    glass-opacity: root.island-opacity;
+                    blur-mode: root.island-blur-mode;
+                    island-floating: root.island-floating;
+                    is-top-snap: root.is-top-snap;
+                    show-expanded: root.preview-expanded;
+                    draw-shell: true;
+                    is-playing: root.preview-playing;
+                    is-liked: root.preview-liked;
+                    has-track: true;
+                    has-cover: root.has-live-track && root.now-has-cover;
+                    cover: root.now-cover;
+                    has-vinyl-cover: root.has-preview-vinyl-cover;
+                    vinyl-cover: root.preview-vinyl-cover;
+                    spin-deg: root.preview-playing ? root.preview-spin-deg : 0.0;
+                    wave-tick: root.preview-wave-tick;
+                    track-title: root.has-live-track ? root.now-title : "Midnight Rain";
+                    track-artist: root.has-live-track ? root.now-artist : "Lyra — Cozy Sessions";
+                    active-lyric: "Floating softly over city lights tonight";
+                    lyric-progress: 0.62;
+                    elapsed-label: root.has-live-track ? root.elapsed-label : "1:24";
+                    duration-label: root.has-live-track ? root.duration-label : "3:12";
+                    progress-ratio: root.has-live-track ? root.progress-ratio : 0.44;
+                    accent-color: Theme.accent;
+                    reaction-kind: root.preview-reaction;
+                    treat-phase: root.preview-treat-phase;
+                    beat-toggle: mod(root.preview-wave-tick, 8) < 4;
+                    toggle-play => { root.preview-playing = !root.preview-playing; }
+                    toggle-like => { root.preview-liked = !root.preview-liked; }
+                    kuro-zone-clicked(z) => {
+                        root.preview-treat-phase = 0;
+                        root.preview-reaction = z == 1
+                            ? (root.preview-reaction == "boop" ? "" : "boop")
+                            : (root.preview-reaction == "pat" ? "" : "pat");
+                    }
+                    feed-treat => {
+                        root.preview-reaction = "";
+                        root.preview-treat-phase = root.preview-treat-phase == 0
+                            ? 1
+                            : (root.preview-treat-phase == 1 ? 2 : (root.preview-treat-phase == 2 ? 4 : 0));
+                    }
+                }
+
+                // Concave outward S-curve notch flare ears when Docked (`!island-floating`)
+                if !root.island-floating : Path {
+                    x: preview-island.x - 17px;
+                    y: root.is-top-snap ? 0px : parent.height - 18px;
+                    width: 18px;
+                    height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
+                    fill: preview-island.glass-bg;
+                    commands: root.is-top-snap
+                        ? "M 0 0 L 18 0 L 18 18 C 18 8 10 0 0 0 Z"
+                        : "M 0 18 L 18 18 L 18 0 C 18 10 10 18 0 18 Z";
+                }
+                if !root.island-floating : Path {
+                    x: preview-island.x + preview-island.width - 1px;
+                    y: root.is-top-snap ? 0px : parent.height - 18px;
+                    width: 18px;
+                    height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
+                    fill: preview-island.glass-bg;
+                    commands: root.is-top-snap
+                        ? "M 0 0 L 18 0 C 8 0 0 8 0 18 Z"
+                        : "M 0 18 L 18 18 C 8 18 0 10 0 0 Z";
+                }
+            }
+
+            Text {
+                width: 100%;
+                text: "Hover cover or track title to open Lyra. Move over preview to guide Kuro's eyes, click Kuro to pat/boop, or click Fish.";
+                font-size: 10.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // 3. 4 Radically Different Dynamic Island Layouts & Themes
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Dynamic Island Layout & Theme";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "Each theme changes the Island's entire spatial layout, interactive widgets, and live animation.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Row 1: Strict 50% / 50% 2-column grid
+            HorizontalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                // Card 1: Nyanko Cozy
+                Rectangle {
+                    width: (parent.width - 10px) / 2;
+                    min-height: 112px;
+                    border-radius: Theme.radius-sm;
+                    background: root.island-theme == "nyanko" ? Theme.bg-active : Theme.bg-canvas;
+                    border-width: root.island-theme == "nyanko" ? 2px : 1px;
+                    border-color: root.island-theme == "nyanko" ? Theme.accent : Theme.border-subtle;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.set-island-theme("nyanko"); } }
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding: 12px; spacing: 7px;
+                        Rectangle {
+                            width: 100%; height: 28px; border-radius: 8px; background: #14111a;
+                            border-width: 1px; border-color: #f4a79648;
+                            HorizontalLayout {
+                                padding: 5px; spacing: 6px;
+                                Rectangle { width: 16px; height: 16px; border-radius: 4px; background: #f4a796; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 3px;
+                                    Rectangle { width: 100%; height: 4px; border-radius: 2px; background: #ffffff66; }
+                                    Rectangle { width: 62%; height: 3px; border-radius: 2px; background: #f4a79688; }
+                                }
+                                Rectangle { width: 16px; height: 14px; border-radius: 99px; background: #38bdf866; }
+                            }
+                        }
+                        Text { text: "Nyanko Cozy"; font-size: 12.5px; font-weight: 700; color: root.island-theme == "nyanko" ? Theme.accent : Theme.text-primary; }
+                        Text { width: 100%; text: "Classic frosted capsule, circular controls, lyric bar & full Kuro stage"; font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+                    }
+                }
+
+                // Card 2: Vinyl Turntable
+                Rectangle {
+                    width: (parent.width - 10px) / 2;
+                    min-height: 112px;
+                    border-radius: Theme.radius-sm;
+                    background: root.island-theme == "vinyl" ? Theme.bg-active : Theme.bg-canvas;
+                    border-width: root.island-theme == "vinyl" ? 2px : 1px;
+                    border-color: root.island-theme == "vinyl" ? Theme.accent : Theme.border-subtle;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.set-island-theme("vinyl"); } }
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding: 12px; spacing: 7px;
+                        Rectangle {
+                            width: 100%; height: 28px; border-radius: 8px; background: #191215;
+                            border-width: 1px; border-color: #fbbf2448;
+                            HorizontalLayout {
+                                padding: 4px; spacing: 8px;
+                                Rectangle {
+                                    width: 20px; height: 20px; border-radius: 999px;
+                                    background: #0d0a10; border-width: 2px; border-color: #fbbf24;
+                                    Rectangle { x: 6px; y: 6px; width: 4px; height: 4px; border-radius: 99px; background: #fbbf24; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 3px;
+                                    Rectangle { width: 80%; height: 4px; border-radius: 2px; background: #ffffff66; }
+                                    Rectangle { width: 38px; height: 6px; border-radius: 99px; background: #fbbf24; }
+                                }
+                            }
+                        }
+                        Text { text: "Vinyl Turntable"; font-size: 12.5px; font-weight: 700; color: root.island-theme == "vinyl" ? Theme.accent : Theme.text-primary; }
+                        Text { width: 100%; text: "Spinning 33 RPM vinyl platter, moving tonearm & warm brass deck"; font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+                    }
+                }
+            }
+
+            // Row 2: Strict 50% / 50% 2-column grid
+            HorizontalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                // Card 3: Pulse Deck (`cyber`)
+                Rectangle {
+                    width: (parent.width - 10px) / 2;
+                    min-height: 112px;
+                    border-radius: Theme.radius-sm;
+                    background: root.island-theme == "cyber" ? Theme.bg-active : Theme.bg-canvas;
+                    border-width: root.island-theme == "cyber" ? 2px : 1px;
+                    border-color: root.island-theme == "cyber" ? Theme.accent : Theme.border-subtle;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.set-island-theme("cyber"); } }
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding: 12px; spacing: 7px;
+                        Rectangle {
+                            width: 100%; height: 28px; border-radius: 8px; background: #09111d;
+                            border-width: 1px; border-color: #38bdf848;
+                            HorizontalLayout {
+                                padding: 5px; spacing: 6px;
+                                Rectangle { width: 15px; height: 15px; border-radius: 4px; background: #38bdf855; }
+                                HorizontalLayout {
+                                    horizontal-stretch: 1; spacing: 2.5px; alignment: center;
+                                    Rectangle { y: 4px; width: 3px; height: 10px; border-radius: 2px; background: #38bdf8; }
+                                    Rectangle { y: 1px; width: 3px; height: 16px; border-radius: 2px; background: #38bdf8; }
+                                    Rectangle { y: 5px; width: 3px; height: 8px; border-radius: 2px; background: #38bdf8cc; }
+                                    Rectangle { y: 2px; width: 3px; height: 14px; border-radius: 2px; background: #38bdf8; }
+                                    Rectangle { y: 6px; width: 3px; height: 6px; border-radius: 2px; background: #38bdf8aa; }
+                                    Rectangle { y: 3px; width: 3px; height: 12px; border-radius: 2px; background: #38bdf8; }
+                                }
+                            }
+                        }
+                        Text { text: "Pulse Deck"; font-size: 12.5px; font-weight: 700; color: root.island-theme == "cyber" ? Theme.accent : Theme.text-primary; }
+                        Text { width: 100%; text: "Living 14-bar audio wave spectrum & full-width split transport dock"; font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+                    }
+                }
+
+                // Card 4: Lyric Cinema (`minimal`)
+                Rectangle {
+                    width: (parent.width - 10px) / 2;
+                    min-height: 112px;
+                    border-radius: Theme.radius-sm;
+                    background: root.island-theme == "minimal" ? Theme.bg-active : Theme.bg-canvas;
+                    border-width: root.island-theme == "minimal" ? 2px : 1px;
+                    border-color: root.island-theme == "minimal" ? Theme.accent : Theme.border-subtle;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.set-island-theme("minimal"); } }
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding: 12px; spacing: 7px;
+                        Rectangle {
+                            width: 100%; height: 28px; border-radius: 8px; background: #0d0d10;
+                            border-width: 1px; border-color: #ffffff38;
+                            VerticalLayout {
+                                padding: 5px; spacing: 4px; alignment: center;
+                                Rectangle { height: 6px; width: 72%; border-radius: 2px; background: #f4f4f5cc; }
+                                Rectangle { height: 2px; width: 100%; border-radius: 2px; background: #ffffff38; }
+                                Rectangle { height: 3px; width: 45%; border-radius: 2px; background: #ffffff55; }
+                            }
+                        }
+                        Text { text: "Lyric Cinema"; font-size: 12.5px; font-weight: 700; color: root.island-theme == "minimal" ? Theme.accent : Theme.text-primary; }
+                        Text { width: 100%; text: "Giant borderless 2-line editorial lyrics, hairline seek & calm footer"; font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Island Glass Material, Transparency & Native Blur Studio
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Island Glass Material"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for g in [
+                        { id: "solid", label: "Solid", desc: "Opaque & crisp" },
+                        { id: "frosted", label: "Frosted Glass", desc: "Balanced blur glass" },
+                        { id: "clear", label: "Clear Glass", desc: "Airy liquid sheen" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.island-glass-style == g.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.island-glass-style == g.id ? 2px : 1px;
+                        border-color: root.island-glass-style == g.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.set-island-glass-style(g.id); } }
+                        VerticalLayout {
+                            padding: 10px; spacing: 2px;
+                            Text { text: g.label; font-size: 12px; font-weight: 700; color: root.island-glass-style == g.id ? Theme.accent : Theme.text-primary; }
+                            Text { text: g.desc; font-size: 10.5px; color: Theme.text-muted; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+
+            PaneDivider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    Text { horizontal-stretch: 1; text: "Island Transparency / Opacity"; font-size: 13px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+                    Text { text: Math.round(root.island-opacity * 100) + "%"; font-size: 12px; font-weight: 700; color: Theme.accent; vertical-alignment: center; }
+                }
+                Text {
+                    text: root.island-glass-style == "solid"
+                        ? "Switch Glass Material to Frosted or Clear Glass to adjust live transparency."
+                        : "Drag to adjust how much desktop wallpaper shines through the Island.";
+                    font-size: 11px; color: Theme.text-muted; wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px; height: 22px;
+                    Text { text: "40%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 22px; background: transparent;
+                        Rectangle {
+                            x: 0px; y: (parent.height - self.height) / 2;
+                            width: parent.width; height: 6px; border-radius: Theme.radius-pill;
+                            background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                            Rectangle {
+                                x: 0px; y: 0px;
+                                width: parent.width * clamp((root.island-opacity - 0.40) / 0.60, 0.0, 1.0);
+                                height: parent.height; border-radius: Theme.radius-pill; background: Theme.accent;
+                            }
+                        }
+                        Rectangle {
+                            x: clamp(parent.width * clamp((root.island-opacity - 0.40) / 0.60, 0.0, 1.0) - 7px, 0px, parent.width - 14px);
+                            y: (parent.height - self.height) / 2;
+                            width: 14px; height: 14px; border-radius: 99px;
+                            background: Theme.accent; border-width: 2px; border-color: Theme.bg-elevated;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) && self.width > 1px {
+                                    root.set-island-opacity(0.40 + clamp(self.mouse-x / self.width, 0.0, 1.0) * 0.60);
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "100%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                }
+            }
+
+            PaneDivider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Island Native Blur"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                Text { text: "Uses Windows 11 DWM (Mica / Acrylic) and Hyprland compositor blur at 0% extra CPU/RAM."; font-size: 11px; color: Theme.text-muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for b in [
+                        { id: "off", label: "Off" },
+                        { id: "soft", label: "Soft (Mica)" },
+                        { id: "frosted", label: "Frosted (Acrylic)" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1; height: 34px; border-radius: Theme.radius-sm;
+                        background: root.island-blur-mode == b.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.island-blur-mode == b.id ? 2px : 1px;
+                        border-color: root.island-blur-mode == b.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.set-island-blur-mode(b.id); } }
+                        Text {
+                            text: b.label; font-size: 12px;
+                            font-weight: root.island-blur-mode == b.id ? 700 : 500;
+                            color: root.island-blur-mode == b.id ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Smart Auto-Hide & Snap Position
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border-glass;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            SettingSwitchRow {
+                title: "Smart Auto-Hide (Desktop / App Peek / Game Suppress)";
+                description: "Show on empty desktop, auto-hide while using other apps (hover the snapped screen edge to peek), and suppress 100% during fullscreen games & videos.";
+                checked: root.island-smart-hide;
+                toggled => { root.toggle-island-smart-hide(); }
+            }
+
+            PaneDivider {}
+
+            SettingSwitchRow {
+                title: "Auto-hide Island when paused";
+                description: "Destroy the Island automatically while playback is paused and slide it back in from the screen edge when music resumes.";
+                checked: root.island-auto-hide-paused;
+                toggled => { root.toggle-island-auto-hide-paused(); }
+            }
+
+            PaneDivider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: "Snap Position"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                Text { text: "Snaps cleanly to the top or bottom screen edge and slides in from that edge after fullscreen."; font-size: 11px; color: Theme.text-muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for pos in [
+                        { id: "top_center", label: "Top Center" },
+                        { id: "top_right", label: "Top Right" },
+                        { id: "bottom_center", label: "Bottom Center" },
+                        { id: "bottom_right", label: "Bottom Right" },
+                        { id: "bottom_left", label: "Bottom Left" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1; height: 36px; border-radius: Theme.radius-sm;
+                        background: root.island-position == pos.id ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: root.island-position == pos.id ? 2px : 1px;
+                        border-color: root.island-position == pos.id ? Theme.accent : Theme.border-subtle;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.set-island-position(pos.id); } }
+                        Text {
+                            text: pos.label; font-size: 11.5px;
+                            font-weight: root.island-position == pos.id ? 700 : 500;
+                            color: root.island-position == pos.id ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

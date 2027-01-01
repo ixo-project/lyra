@@ -8,6 +8,7 @@ import { IconButton, PillButton, SidebarNavItem, SettingSwitchRow, AccountChanne
 import { AccountSettingsPane } from "account_settings.slint";
 import { DiscordSettingsPane } from "discord_settings.slint";
 import { TransferSettingsPane } from "transfer_settings.slint";
+import { IslandSettingsPane } from "island_settings.slint";
 
 component ModalDivider inherits Rectangle {
     height: 1px;
@@ -54,7 +55,7 @@ component ShortcutRow inherits HorizontalLayout {
 export component SettingsModal inherits Rectangle {
     in-out property <string> active-tab: "discord";
     in-out property <string> settings-search: "";
-    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true];
+    in property <[bool]> tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true];
 
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
@@ -88,6 +89,19 @@ export component SettingsModal inherits Rectangle {
     in property <bool> smooth-scrolling: true;
     in property <string> device-profile-note: "";
     in property <bool> close-to-tray: true;
+    in property <bool> island-enabled: false;
+    in property <bool> island-floating: false;
+    in property <bool> island-smart-hide: true;
+    in property <bool> island-auto-hide-paused: false;
+    in property <string> island-position: "top_center";
+    in property <string> island-theme: "nyanko";
+    in property <string> island-glass-style: "frosted";
+    in property <float> island-opacity: 0.82;
+    in property <string> island-blur-mode: "frosted";
+    in property <float> island-preview-spin-deg: 0.0;
+    in property <int> island-preview-wave-tick: 0;
+    in property <image> island-preview-vinyl-cover;
+    in property <bool> has-island-preview-vinyl-cover: false;
     in property <string> app-version: "0.1.1";
     in property <bool> auto-check-updates: true;
     in property <string> update-channel: "stable";
@@ -138,6 +152,16 @@ export component SettingsModal inherits Rectangle {
     callback toggle-lyrics-instrumental();
     callback toggle-lyrics-romanize();
     callback toggle-close-to-tray();
+    callback toggle-island-enabled();
+    callback toggle-island-floating();
+    callback toggle-island-smart-hide();
+    callback toggle-island-auto-hide-paused();
+    callback set-island-position(string);
+    callback set-island-theme(string);
+    callback set-island-glass-style(string);
+    callback set-island-opacity(float);
+    callback set-island-blur-mode(string);
+    callback island-preview-active(bool);
     callback save-yt-dlp-path(string);
     callback start-google-login();
     callback sign-out-account();
@@ -177,27 +201,41 @@ export component SettingsModal inherits Rectangle {
                 ? "Themes"
                 : (root.active-tab == "appearance"
                     ? "Appearance"
-                    : (root.active-tab == "account"
-                        ? "Account"
-                        : (root.active-tab == "connections"
-                            ? "Connections"
-                            : (root.active-tab == "discord"
-                                ? "Discord"
-                                : (root.active-tab == "general"
-                                    ? "General"
-                                    : (root.active-tab == "downloads"
-                                        ? "Downloads"
-                                        : (root.active-tab == "shortcuts"
-                                            ? "Keyboard shortcuts"
-                                            : "About")))))))));
+                    : (root.active-tab == "island"
+                        ? "Lyra Island"
+                        : (root.active-tab == "account"
+                            ? "Account"
+                            : (root.active-tab == "connections"
+                                ? "Connections"
+                                : (root.active-tab == "discord"
+                                    ? "Discord"
+                                    : (root.active-tab == "general"
+                                        ? "General"
+                                        : (root.active-tab == "downloads"
+                                            ? "Downloads"
+                                            : (root.active-tab == "shortcuts"
+                                                ? "Keyboard shortcuts"
+                                                : "About"))))))))));
+
+    property <length> nav-scroll-y: 0px;
+    property <length> body-scroll-y: 0px;
+
+    init => {
+        root.island-preview-active(root.active-tab == "island");
+    }
+    changed active-tab => {
+        root.body-scroll-y = 0px;
+        root.island-preview-active(root.active-tab == "island");
+    }
 
     width: 100%;
     height: 100%;
     background: #0d090bb8;
 
-    // Clicking dark scrim outside the popup closes Settings
+    // Clicking dark scrim outside the popup closes Settings; absorb wheel scroll so homepage never moves!
     TouchArea {
         clicked => { root.close-modal(); }
+        scroll-event(event) => { return accept; }
     }
 
     // Centered Aeri-style Settings dialog box
@@ -212,8 +250,10 @@ export component SettingsModal inherits Rectangle {
         border-color: Theme.border-glass;
         clip: true;
 
-        // Absorb stray clicks inside modal body so backdrop never triggers
-        TouchArea {}
+        // Absorb stray clicks AND wheel scrolls inside modal dialog so background page never scrolls!
+        TouchArea {
+            scroll-event(event) => { return accept; }
+        }
 
         HorizontalLayout {
             spacing: 0px;
@@ -296,14 +336,37 @@ export component SettingsModal inherits Rectangle {
                         }
                     }
 
-                    Flickable {
+                    nav-viewport := Rectangle {
                         vertical-stretch: 1;
-                        content-width: self.width;
-                        content-height: nav-col.preferred-height;
+                        min-height: 0px;
+                        clip: true;
+                        background: transparent;
+                        property <length> max-scroll: max(0px, nav-col.preferred-height - self.height);
 
-                        nav-col := VerticalLayout {
-                            spacing: 3px;
-                            alignment: start;
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            scroll-event(event) => {
+                                if (event.delta-y != 0px && nav-viewport.max-scroll > 0px) {
+                                    root.nav-scroll-y = clamp(
+                                        root.nav-scroll-y + event.delta-y * 2.2,
+                                        -nav-viewport.max-scroll,
+                                        0px
+                                    );
+                                }
+                                return accept;
+                            }
+
+                            nav-col := VerticalLayout {
+                                x: 0px;
+                                y: clamp(root.nav-scroll-y, -nav-viewport.max-scroll, 0px);
+                                width: nav-viewport.width;
+                                spacing: 3px;
+                                alignment: start;
+                                animate y {
+                                    duration: root.smooth-scrolling ? 145ms : 0ms;
+                                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                                }
 
                             // Group: Listening
                             if root.tab-vis[0] || root.tab-vis[1] : Text {
@@ -332,8 +395,8 @@ export component SettingsModal inherits Rectangle {
                             }
 
                             // Group: Look
-                            if root.tab-vis[2] || root.tab-vis[3] : Rectangle { height: 6px; }
-                            if root.tab-vis[2] || root.tab-vis[3] : Text {
+                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] : Rectangle { height: 6px; }
+                            if root.tab-vis[2] || root.tab-vis[3] || root.tab-vis[4] : Text {
                                 text: "Look";
                                 font-size: 11px;
                                 font-weight: 700;
@@ -357,16 +420,25 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
+                            if root.tab-vis[4] : SidebarNavItem {
+                                label: "Lyra Island";
+                                active: root.active-tab == "island";
+                                clicked => { root.active-tab = "island"; }
+                                MusicNoteIcon {
+                                    tint: root.active-tab == "island" ? Theme.accent : Theme.text-muted;
+                                    icon-size: 15px;
+                                }
+                            }
 
                             // Group: Accounts
-                            if root.tab-vis[4] || root.tab-vis[5] || root.tab-vis[6] : Rectangle { height: 6px; }
-                            if root.tab-vis[4] || root.tab-vis[5] || root.tab-vis[6] : Text {
+                            if root.tab-vis[5] || root.tab-vis[6] || root.tab-vis[7] : Rectangle { height: 6px; }
+                            if root.tab-vis[5] || root.tab-vis[6] || root.tab-vis[7] : Text {
                                 text: "Accounts";
                                 font-size: 11px;
                                 font-weight: 700;
                                 color: Theme.text-muted;
                             }
-                            if root.tab-vis[4] : SidebarNavItem {
+                            if root.tab-vis[5] : SidebarNavItem {
                                 label: "Account";
                                 active: root.active-tab == "account";
                                 clicked => { root.active-tab = "account"; }
@@ -375,7 +447,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
-                            if root.tab-vis[5] : SidebarNavItem {
+                            if root.tab-vis[6] : SidebarNavItem {
                                 label: "Connections";
                                 active: root.active-tab == "connections";
                                 clicked => { root.active-tab = "connections"; }
@@ -384,7 +456,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
-                            if root.tab-vis[6] : SidebarNavItem {
+                            if root.tab-vis[7] : SidebarNavItem {
                                 label: "Discord";
                                 active: root.active-tab == "discord";
                                 clicked => { root.active-tab = "discord"; }
@@ -395,14 +467,14 @@ export component SettingsModal inherits Rectangle {
                             }
 
                             // Group: App
-                            if root.tab-vis[7] || root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] : Rectangle { height: 6px; }
-                            if root.tab-vis[7] || root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] : Text {
+                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] : Rectangle { height: 6px; }
+                            if root.tab-vis[8] || root.tab-vis[9] || root.tab-vis[10] || root.tab-vis[11] : Text {
                                 text: "App";
                                 font-size: 11px;
                                 font-weight: 700;
                                 color: Theme.text-muted;
                             }
-                            if root.tab-vis[7] : SidebarNavItem {
+                            if root.tab-vis[8] : SidebarNavItem {
                                 label: "General";
                                 active: root.active-tab == "general";
                                 clicked => { root.active-tab = "general"; }
@@ -411,7 +483,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
-                            if root.tab-vis[8] : SidebarNavItem {
+                            if root.tab-vis[9] : SidebarNavItem {
                                 label: "Downloads";
                                 active: root.active-tab == "downloads";
                                 clicked => { root.active-tab = "downloads"; }
@@ -420,7 +492,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
-                            if root.tab-vis[9] : SidebarNavItem {
+                            if root.tab-vis[10] : SidebarNavItem {
                                 label: "Keyboard shortcuts";
                                 active: root.active-tab == "shortcuts";
                                 clicked => { root.active-tab = "shortcuts"; }
@@ -429,7 +501,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
-                            if root.tab-vis[10] : SidebarNavItem {
+                            if root.tab-vis[11] : SidebarNavItem {
                                 label: "About";
                                 active: root.active-tab == "about";
                                 clicked => { root.active-tab = "about"; }
@@ -438,6 +510,7 @@ export component SettingsModal inherits Rectangle {
                                     icon-size: 15px;
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -518,15 +591,39 @@ export component SettingsModal inherits Rectangle {
 
                 ModalDivider {}
 
-                Flickable {
+                body-viewport := Rectangle {
                     vertical-stretch: 1;
-                    content-width: self.width;
-                    content-height: body-col.preferred-height;
+                    min-height: 0px;
+                    clip: true;
+                    background: transparent;
+                    property <length> max-scroll: max(0px, body-col.preferred-height - self.height);
 
-                    body-col := VerticalLayout {
-                        padding: 20px;
-                        spacing: 16px;
-                        alignment: start;
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        scroll-event(event) => {
+                            if (event.delta-y != 0px && body-viewport.max-scroll > 0px) {
+                                root.body-scroll-y = clamp(
+                                    root.body-scroll-y + event.delta-y * 2.4,
+                                    -body-viewport.max-scroll,
+                                    0px
+                                );
+                            }
+                            // Always consume wheel events inside Settings so the Home page behind never scrolls!
+                            return accept;
+                        }
+
+                        body-col := VerticalLayout {
+                            x: 0px;
+                            y: clamp(root.body-scroll-y, -body-viewport.max-scroll, 0px);
+                            width: body-viewport.width;
+                            padding: 20px;
+                            spacing: 16px;
+                            alignment: start;
+                            animate y {
+                                duration: root.smooth-scrolling ? 145ms : 0ms;
+                                easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                            }
 
                         if root.active-tab == "playback" : Rectangle {
                             border-radius: Theme.radius-md;
@@ -593,90 +690,166 @@ export component SettingsModal inherits Rectangle {
                             }
                         }
 
-                        if root.active-tab == "themes" : HorizontalLayout {
+                        if root.active-tab == "themes" : VerticalLayout {
                             spacing: 14px;
 
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                border-radius: Theme.radius-md;
-                                background: #241d21;
-                                border-width: Theme.dark-mode ? 2px : 1px;
-                                border-color: Theme.dark-mode ? Theme.accent : Theme.border-subtle;
+                            HorizontalLayout {
+                                spacing: 12px;
 
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        if (!Theme.dark-mode) {
-                                            root.toggle-dark-mode();
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    border-radius: Theme.radius-md;
+                                    background: #241d21;
+                                    border-width: Theme.dark-mode ? 2px : 1px;
+                                    border-color: Theme.dark-mode ? Theme.accent : Theme.border-subtle;
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if (!Theme.dark-mode) {
+                                                root.toggle-dark-mode();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #131015; border-width: 1px; border-color: #352c3a; }
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f4a796; }
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #fad0c0; }
+                                        }
+                                        Text {
+                                            text: "Sumi Night (Dark)";
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            color: #f8f1ea;
+                                        }
+                                        Text {
+                                            text: Theme.dark-mode ? "Active — deep cozy espresso ink with frosted glass." : "Click to switch to Dark mode.";
+                                            font-size: 12px;
+                                            color: #c6b5b4;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
 
-                                VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    border-radius: Theme.radius-md;
+                                    background: #faf3ec;
+                                    border-width: !Theme.dark-mode ? 2px : 1px;
+                                    border-color: !Theme.dark-mode ? Theme.accent : Theme.border-subtle;
 
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #131015; border-width: 1px; border-color: #352c3a; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f4a796; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #fad0c0; }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if (Theme.dark-mode) {
+                                                root.toggle-dark-mode();
+                                            }
+                                        }
                                     }
-                                    Text {
-                                        text: "Sumi Night (Dark)";
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        color: #f8f1ea;
-                                    }
-                                    Text {
-                                        text: Theme.dark-mode ? "Active Japanese midnight kissaten theme" : "Click to switch to Sumi Night";
-                                        font-size: 12px;
-                                        color: #c6b5b4;
-                                        wrap: word-wrap;
+
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #f7f0e6; border-width: 1px; border-color: #c7b5a6; }
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #a83526; }
+                                            Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #c24b3a; }
+                                        }
+                                        Text {
+                                            text: "Washi Cream (Light)";
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            color: #231a18;
+                                        }
+                                        Text {
+                                            text: !Theme.dark-mode ? "Active — warm cream paper with terracotta accents." : "Click to switch to Light mode.";
+                                            font-size: 12px;
+                                            color: #5a4540;
+                                            wrap: word-wrap;
+                                        }
                                     }
                                 }
                             }
 
                             Rectangle {
-                                horizontal-stretch: 1;
                                 border-radius: Theme.radius-md;
-                                background: #faf3ec;
-                                border-width: !Theme.dark-mode ? 2px : 1px;
-                                border-color: !Theme.dark-mode ? Theme.accent : Theme.border-subtle;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        if (Theme.dark-mode) {
-                                            root.toggle-dark-mode();
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Dynamic Island Themes, Transparency & Live Preview";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: "Customize Lyra Island's layout style, frosted/clear glass, opacity slider, and blur with live preview.";
+                                            font-size: 11.5px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PillButton {
+                                            text: "Open Lyra Island";
+                                            primary: true;
+                                            clicked => { root.active-tab = "island"; }
                                         }
                                     }
                                 }
-
-                                VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 8px;
-
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #eee2d5; border-width: 1px; border-color: #dcd0c3; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #a83526; }
-                                        Rectangle { width: 16px; height: 16px; border-radius: 99px; background: #c24b3a; }
-                                    }
-                                    Text {
-                                        text: "Washi Cream (Light)";
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        color: #231a18;
-                                    }
-                                    Text {
-                                        text: !Theme.dark-mode ? "Active warm Japanese paper light theme" : "Click to switch to Washi Cream";
-                                        font-size: 12px;
-                                        color: #5a4540;
-                                        wrap: word-wrap;
-                                    }
-                                }
                             }
+                        }
+
+                        if root.active-tab == "island" : IslandSettingsPane {
+                            island-enabled: root.island-enabled;
+                            island-floating: root.island-floating;
+                            island-smart-hide: root.island-smart-hide;
+                            island-auto-hide-paused: root.island-auto-hide-paused;
+                            island-position: root.island-position;
+                            island-theme: root.island-theme;
+                            island-glass-style: root.island-glass-style;
+                            island-opacity: root.island-opacity;
+                            island-blur-mode: root.island-blur-mode;
+                            preview-spin-deg: root.island-preview-spin-deg;
+                            preview-wave-tick: root.island-preview-wave-tick;
+                            preview-vinyl-cover: root.island-preview-vinyl-cover;
+                            has-preview-vinyl-cover: root.has-island-preview-vinyl-cover;
+                            now-title: root.now-title;
+                            now-artist: root.now-artist;
+                            now-cover: root.now-cover;
+                            now-has-cover: root.now-has-cover;
+                            is-playing: root.is-playing;
+                            progress-ratio: root.progress-ratio;
+                            elapsed-label: root.elapsed-label;
+                            duration-label: root.duration-label;
+                            toggle-island-enabled => { root.toggle-island-enabled(); }
+                            toggle-island-floating => { root.toggle-island-floating(); }
+                            toggle-island-smart-hide => { root.toggle-island-smart-hide(); }
+                            toggle-island-auto-hide-paused => { root.toggle-island-auto-hide-paused(); }
+                            set-island-position(p) => { root.set-island-position(p); }
+                            set-island-theme(t) => { root.set-island-theme(t); }
+                            set-island-glass-style(g) => { root.set-island-glass-style(g); }
+                            set-island-opacity(o) => { root.set-island-opacity(o); }
+                            set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
                         }
 
                         if root.active-tab == "appearance" : VerticalLayout {
@@ -934,30 +1107,75 @@ export component SettingsModal inherits Rectangle {
                             reset-discord-settings => { root.reset-discord-settings(); }
                         }
 
-                        if root.active-tab == "general" : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-elevated;
-                            border-width: 1px;
-                            border-color: Theme.border-glass;
+                        if root.active-tab == "general" : VerticalLayout {
+                            spacing: 14px;
 
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 14px;
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Keep playing in System Tray on close";
-                                    description: "Closing the window hides Lyra to the tray and evicts all decoded UI thumbnails so background playback stays under 30 MB RAM.";
-                                    checked: root.close-to-tray;
-                                    toggled => { root.toggle-close-to-tray(); }
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+
+                                    SettingSwitchRow {
+                                        title: "Keep playing in System Tray on close";
+                                        description: "Closing the window hides Lyra to the tray and evicts all decoded UI thumbnails so background playback stays under 30 MB RAM.";
+                                        checked: root.close-to-tray;
+                                        toggled => { root.toggle-close-to-tray(); }
+                                    }
+
+                                    ModalDivider {}
+
+                                    SettingSwitchRow {
+                                        title: "Offline Layout Preview (Placeholder Data)";
+                                        description: "Preview shelves, queue, and lyrics with sample placeholder items when offline.";
+                                        checked: root.preview-placeholders;
+                                        toggled => { root.toggle-preview-placeholders(); }
+                                    }
                                 }
+                            }
 
-                                ModalDivider {}
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
 
-                                SettingSwitchRow {
-                                    title: "Offline Layout Preview (Placeholder Data)";
-                                    description: "Preview shelves, queue, and lyrics with sample placeholder items when offline.";
-                                    checked: root.preview-placeholders;
-                                    toggled => { root.toggle-preview-placeholders(); }
+                                HorizontalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Nyanko Floating Island (Lyra Island)";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: root.island-enabled
+                                                ? "Enabled — configure UI themes, live preview, glass/blur, Smart Auto-Hide & snap position in Settings > Lyra Island."
+                                                : "Configure Dynamic Island styles, live preview, transparency, blur, and Smart Auto-Hide.";
+                                            font-size: 11.5px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PillButton {
+                                            text: "Customize";
+                                            primary: true;
+                                            clicked => { root.active-tab = "island"; }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1101,6 +1319,7 @@ export component SettingsModal inherits Rectangle {
 
                                         VerticalLayout {
                                             horizontal-stretch: 1;
+                                            min-width: 0px;
                                             spacing: 3px;
 
                                             Text {
@@ -1179,6 +1398,7 @@ export component SettingsModal inherits Rectangle {
 
                                         VerticalLayout {
                                             horizontal-stretch: 1;
+                                            min-width: 0px;
                                             spacing: 2px;
                                             Text {
                                                 text: "Update channel";
@@ -1187,24 +1407,94 @@ export component SettingsModal inherits Rectangle {
                                                 color: Theme.text-primary;
                                             }
                                             Text {
-                                                text: "Stable tracks official releases; Dev includes pre-release builds.";
+                                                text: "Stable tracks official releases; Dev includes pre-release test builds.";
                                                 font-size: 12px;
                                                 color: Theme.text-muted;
+                                                wrap: word-wrap;
                                             }
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            PillButton {
-                                                text: "Stable";
-                                                primary: root.update-channel == "stable";
-                                                clicked => { root.set-update-channel("stable"); }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 32px;
+                                                border-radius: Theme.radius-pill;
+                                                background: Theme.bg-canvas;
+                                                border-width: 1px;
+                                                border-color: Theme.border-subtle;
+
+                                                HorizontalLayout {
+                                                    padding: 3px;
+                                                    spacing: 3px;
+
+                                                    Rectangle {
+                                                        width: 72px;
+                                                        border-radius: Theme.radius-pill;
+                                                        background: root.update-channel == "stable" ? Theme.accent : transparent;
+                                                        animate background { duration: 120ms; }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => { root.set-update-channel("stable"); }
+                                                        }
+                                                        Text {
+                                                            text: "Stable";
+                                                            font-size: 12px;
+                                                            font-weight: root.update-channel == "stable" ? 700 : 500;
+                                                            color: root.update-channel == "stable" ? Theme.play-circle-fg : Theme.text-muted;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+
+                                                    Rectangle {
+                                                        width: 64px;
+                                                        border-radius: Theme.radius-pill;
+                                                        background: root.update-channel == "dev" ? Theme.accent : transparent;
+                                                        animate background { duration: 120ms; }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => { root.set-update-channel("dev"); }
+                                                        }
+                                                        Text {
+                                                            text: "Dev";
+                                                            font-size: 12px;
+                                                            font-weight: root.update-channel == "dev" ? 700 : 500;
+                                                            color: root.update-channel == "dev" ? Theme.play-circle-fg : Theme.text-muted;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            PillButton {
-                                                text: "Dev";
-                                                primary: root.update-channel == "dev";
-                                                clicked => { root.set-update-channel("dev"); }
+                                        }
+                                    }
+
+                                    ModalDivider {}
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "GitHub Releases";
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
                                             }
+                                            Text {
+                                                text: "Browse changelogs, pre-release test builds, and standalone installers.";
+                                                font-size: 12px;
+                                                color: Theme.text-muted;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
                                             PillButton {
                                                 text: "Releases";
                                                 clicked => { root.open-releases-page(); }
@@ -1213,6 +1503,22 @@ export component SettingsModal inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+                    }
+
+                    // Subtle scrollbar indicator on right edge of Settings body
+                    if body-viewport.max-scroll > 0px : Rectangle {
+                        x: parent.width - 7px;
+                        y: 6px + ((-clamp(root.body-scroll-y, -body-viewport.max-scroll, 0px)) / body-viewport.max-scroll)
+                            * max(0px, parent.height - 12px - max(32px, parent.height * (parent.height / max(1px, body-col.preferred-height))));
+                        width: 4px;
+                        height: max(32px, parent.height * (parent.height / max(1px, body-col.preferred-height)));
+                        border-radius: 99px;
+                        background: Theme.dark-mode ? #ffffff36 : #0000002c;
+                        animate y {
+                            duration: root.smooth-scrolling ? 145ms : 0ms;
+                            easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                         }
                     }
                 }

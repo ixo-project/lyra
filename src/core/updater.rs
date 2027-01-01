@@ -24,12 +24,12 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/ryhndastra/lyra/releases
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "Smooth Scrolling on Home & Lyrics (60 FPS scanline-fast backdrop, 0 KB extra RAM) with Settings toggle + low-end device auto-detection.",
-    "Exact active-line centering in Lyrics & Follow active line button (no more overshoot across wrapped or romanized lines).",
-    "Fixed Chinese (Hanzi/Pinyin) & mixed-script Romanization reliability, line deduplication, batch bisection, and empty-cache retry.",
-    "Lazy On-Demand (LOD) Lyrics & Romanization — zero background requests or toasts until Lyrics is opened, plus HD 256 px Lyrics cover art.",
-    "Fixed Discord/Vesktop RPC late-launch auto-reconnect (no toggle needed) and upgraded RPC badge to the enlarged full-bleed IXO Kuro icon.",
-    "Lower tray RAM footprint: clears Sidebar playlist covers, drops late in-flight HD thumbs, and cancels lyrics while hidden.",
+    "Interactive Nyanko Floating Island (\"Lyra Island\"): always-on-top Dynamic Island when minimized to tray (0 KB RAM when main window is open) with interactive Kuro cat, live synced lyrics, and hover-to-expand controls.",
+    "4 radically different living Island themes in Settings > Lyra Island: Nyanko Cozy, Vinyl Turntable (real 33 1/3 RPM spinning platter & pivoting tonearm), Pulse Deck (living 14-bar audio wave spectrum), and Lyric Cinema (2-line editorial hero lyrics).",
+    "Docked Notch vs Floating Mode + Island Glass Studio: fuse flush to the screen edge (with concave S-curve flare ears on Windows) or detach as a floating pill, with Live Interactive Preview, Solid/Frosted/Clear glass, 40%-100% transparency, and native blur (Windows 11 Mica/Acrylic & Hyprland).",
+    "Smart Auto-Hide & Edge-Slide Spawn: auto-shows on empty desktop, hides behind regular apps with screen-edge hover peek, and 100% suppresses during fullscreen games/videos — always sliding cleanly from the snapped edge.",
+    "Zero-clutter app restore directly from Lyra Island: hover cover art / vinyl center label for a frosted Open overlay, or click the track title to restore Lyra without visiting the tray.",
+    "Larger full-bleed IXO Kuro app icon (~92% fill) with automatic Windows shell icon cache refresh, buttery smooth non-bleeding Settings scrolling, and cleaner Update channel layout in Settings > About.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -872,6 +872,16 @@ mod tests {
         assert!(is_newer_version("0.1.0", "0.2.0"));
         assert!(is_newer_version("0.1.0-nyanko.20261229", "0.1.0-nyanko.20261230"));
         assert!(is_newer_version("0.1.0-nyanko.20261230", "0.1.0"));
+        assert!(is_newer_version("0.1.1", "0.2.0-nyanko.20270101"));
+        assert!(is_newer_version(
+            "0.2.0-nyanko.20270101",
+            "0.2.0-nyanko.20270101.2"
+        ));
+        assert!(is_newer_version(
+            "0.2.0-nyanko.20270101.2",
+            "0.2.0-nyanko.20270102"
+        ));
+        assert!(is_newer_version("0.2.0-nyanko.20270102", "0.2.0"));
         assert!(!is_newer_version("0.1.0", "0.1.0-nyanko.20261230"));
         assert!(!is_newer_version("0.2.0", "0.1.9"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));

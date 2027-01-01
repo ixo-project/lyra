@@ -1,5 +1,6 @@
 mod callbacks;
 mod cat_assets;
+mod island;
 mod settings_callbacks;
 pub mod state;
 pub mod thumbnails;
@@ -33,6 +34,9 @@ use crate::lyrics::{
     LYRIC_TIMING_LEAD_MS, LyricLine, LyricsState, active_line_index, active_line_progress,
 };
 use crate::ui::callbacks::wire_callbacks;
+use crate::ui::island::{
+    ActionSink as IslandActionSink, IslandAction, IslandController, sync_island,
+};
 use crate::ui::state::{
     CARD_SHELF_FETCH_WINDOW, COLLECTION_PAGE_SIZE, DOWNLOADS_PAGE_SIZE, EXPLORE_CARD_SHELF_LIMIT,
     HOME_CARD_SHELF_LIMIT, INSPECT_LIST_PAGE_SIZE, LISTEN_PAGE_SIZE, MAX_HOME_CARD_SHELVES,
@@ -463,7 +467,7 @@ impl UiModels {
             inspect_master_rows: Rc::new(VecModel::default()),
             inspect_candidates: Rc::new(VecModel::default()),
             spotify_playlists: Rc::new(VecModel::default()),
-            settings_tab_vis: Rc::new(VecModel::from(vec![true; 11])),
+            settings_tab_vis: Rc::new(VecModel::from(vec![true; 12])),
             whats_new_notes: Rc::new(VecModel::default()),
         });
         app.set_mood_labels(ModelRc::from(m.mood_labels.clone()));
@@ -632,6 +636,15 @@ pub fn run(
     app.set_lyrics_show_instrumental(initial_config.lyrics_show_instrumental);
     app.set_lyrics_romanize(initial_config.lyrics_romanize);
     app.set_close_to_tray(initial_config.close_to_tray);
+    app.set_island_enabled(initial_config.island_enabled);
+    app.set_island_floating(initial_config.island_floating);
+    app.set_island_smart_hide(initial_config.island_smart_hide);
+    app.set_island_auto_hide_paused(initial_config.island_auto_hide_paused);
+    app.set_island_position(SharedString::from(&initial_config.island_position));
+    app.set_island_theme(SharedString::from(&initial_config.island_theme));
+    app.set_island_glass_style(SharedString::from(&initial_config.island_glass_style));
+    app.set_island_opacity(initial_config.island_opacity);
+    app.set_island_blur_mode(SharedString::from(&initial_config.island_blur_mode));
     app.set_app_version(SharedString::from(crate::core::updater::CURRENT_VERSION));
     app.set_auto_check_updates(initial_config.auto_check_updates);
     app.set_update_channel(SharedString::from(&initial_config.update_channel));
@@ -729,6 +742,129 @@ pub fn run(
         }
     });
 
+    let island = Rc::new(RefCell::new(IslandController::new()));
+    let island_sink: IslandActionSink = {
+        let weak = app.as_weak();
+        let state = Rc::clone(&state);
+        let img_cache = Rc::clone(&img_cache);
+        let models = Rc::clone(&models);
+        let media = Rc::clone(&media_controls);
+        let discord = Rc::clone(&discord_rpc);
+        let island_ref = Rc::clone(&island);
+        let tx = cmd_tx.clone();
+        let self_sink_slot: Rc<RefCell<Option<IslandActionSink>>> = Rc::new(RefCell::new(None));
+        let slot_for_cb = Rc::clone(&self_sink_slot);
+        let sink: IslandActionSink = Rc::new(move |action: IslandAction| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let sink_clone = slot_for_cb.borrow().clone();
+            match action {
+                IslandAction::TogglePlay => {
+                    let mut s = state.borrow_mut();
+                    let _ = apply_media_action(&mut s, &tx, MediaAction::Toggle);
+                    sync_media_controls(&s, &mut media.borrow_mut(), true);
+                    sync_discord_rpc(&s, &mut discord.borrow_mut());
+                    if let Some(sink) = sink_clone.as_ref() {
+                        sync_island(&island_ref, &mut s, &tx, sink);
+                    }
+                    sync_audio_tick_interval(&mut s, &app, &tx, island_ref.borrow().is_visible());
+                }
+                IslandAction::PrevTrack => {
+                    let mut s = state.borrow_mut();
+                    let _ = apply_media_action(&mut s, &tx, MediaAction::Previous);
+                    sync_media_controls(&s, &mut media.borrow_mut(), true);
+                    sync_discord_rpc(&s, &mut discord.borrow_mut());
+                    if let Some(sink) = sink_clone.as_ref() {
+                        sync_island(&island_ref, &mut s, &tx, sink);
+                    }
+                    sync_audio_tick_interval(&mut s, &app, &tx, island_ref.borrow().is_visible());
+                }
+                IslandAction::NextTrack => {
+                    let mut s = state.borrow_mut();
+                    let _ = apply_media_action(&mut s, &tx, MediaAction::Next);
+                    sync_media_controls(&s, &mut media.borrow_mut(), true);
+                    sync_discord_rpc(&s, &mut discord.borrow_mut());
+                    if let Some(sink) = sink_clone.as_ref() {
+                        sync_island(&island_ref, &mut s, &tx, sink);
+                    }
+                    sync_audio_tick_interval(&mut s, &app, &tx, island_ref.borrow().is_visible());
+                }
+                IslandAction::ToggleLike => {
+                    let mut s = state.borrow_mut();
+                    if let Some(track) = s.now_track.clone() {
+                        let id = track.video_id.clone();
+                        let liked = if s.liked_ids.remove(&id) {
+                            s.live_liked_tracks.retain(|t| t.video_id != id);
+                            false
+                        } else {
+                            s.liked_ids.insert(id.clone());
+                            if !s.live_liked_tracks.iter().any(|t| t.video_id == id) {
+                                s.live_liked_tracks.insert(0, track);
+                            }
+                            true
+                        };
+                        if s.is_authenticated && !s.preview_enabled {
+                            let _ = tx.send(AppCommand::SetTrackLiked {
+                                video_id: id,
+                                liked,
+                            });
+                        }
+                    }
+                    if let Some(sink) = sink_clone.as_ref() {
+                        sync_island(&island_ref, &mut s, &tx, sink);
+                    }
+                }
+                IslandAction::SeekRatio(scaled) => {
+                    let mut s = state.borrow_mut();
+                    if s.now_track.is_some() {
+                        let r = (scaled as f32 / 10_000.0).clamp(0.0, 1.0);
+                        s.progress_ratio = r;
+                        s.seek_hold_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(900));
+                        if let Some(dur) = s.live_duration_secs.or_else(|| {
+                            s.now_track.as_ref().and_then(|t| t.duration_secs)
+                        }) {
+                            let secs_f32 = r * dur as f32;
+                            s.elapsed_ms = (secs_f32 * 1000.0).round() as u64;
+                            s.elapsed_secs = secs_f32.round() as u32;
+                        }
+                        if !s.preview_enabled {
+                            let _ = tx.send(AppCommand::AudioSeek(r));
+                        }
+                        sync_media_controls(&s, &mut media.borrow_mut(), true);
+                        if let Some(sink) = sink_clone.as_ref() {
+                            sync_island(&island_ref, &mut s, &tx, sink);
+                        }
+                    }
+                }
+                IslandAction::OpenMain => {
+                    island_ref.borrow_mut().destroy();
+                    restore_window_from_tray(&mut state.borrow_mut(), &app);
+                    sync_ui_inner(
+                        &mut state.borrow_mut(),
+                        &mut img_cache.borrow_mut(),
+                        &models,
+                        &mut media.borrow_mut(),
+                        &mut discord.borrow_mut(),
+                        &app,
+                        &tx,
+                        false,
+                    );
+                }
+                IslandAction::RefreshSmartVisibility => {
+                    let mut s = state.borrow_mut();
+                    if let Some(sink) = sink_clone.as_ref() {
+                        sync_island(&island_ref, &mut s, &tx, sink);
+                    }
+                    sync_audio_tick_interval(&mut s, &app, &tx, island_ref.borrow().is_visible());
+                }
+            }
+        });
+        *self_sink_slot.borrow_mut() = Some(Rc::clone(&sink));
+        sink
+    };
+
     // Intercept window close button: hide to system tray (evicting all decoded UI thumbnails
     // and trimming glibc heap) when enabled and a system tray host is available.
     {
@@ -737,6 +873,8 @@ pub fn run(
         let img_cache = Rc::clone(&img_cache);
         let models = Rc::clone(&models);
         let tray = Rc::clone(&tray_bridge);
+        let island = Rc::clone(&island);
+        let island_sink = Rc::clone(&island_sink);
         let tx = cmd_tx.clone();
         app.window().on_close_requested(move || {
             let hide_to_tray = state.borrow().config.close_to_tray && tray.is_available();
@@ -750,12 +888,15 @@ pub fn run(
                         &mut s,
                         &mut img_cache.borrow_mut(),
                         &models,
+                        &island,
+                        &island_sink,
                         &app,
                         &tx,
                     );
                 }
                 slint::CloseRequestResponse::HideWindow
             } else {
+                island.borrow_mut().destroy();
                 SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
                 let _ = tx.send(AppCommand::AudioStop);
                 let _ = slint::quit_event_loop();
@@ -773,6 +914,8 @@ pub fn run(
         let models = Rc::clone(&models);
         let media = Rc::clone(&media_controls);
         let discord = Rc::clone(&discord_rpc);
+        let island = Rc::clone(&island);
+        let island_sink = Rc::clone(&island_sink);
         let ui_rx = Rc::clone(&ui_rx);
         let sched = Arc::clone(&drain_scheduled);
         let thumb_armed = Rc::clone(&thumb_flush_armed);
@@ -799,6 +942,7 @@ pub fn run(
                     let kind = apply_ui_event(
                         &mut state.borrow_mut(),
                         &mut img_cache.borrow_mut(),
+                        &mut island.borrow_mut(),
                         &app,
                         &tx,
                         ev,
@@ -810,6 +954,7 @@ pub fn run(
             if activate_window {
                 let hidden = state.borrow().window_hidden;
                 if hidden {
+                    island.borrow_mut().destroy();
                     restore_window_from_tray(&mut state.borrow_mut(), &app);
                     sync_kind = UiSyncKind::Full;
                 } else {
@@ -824,6 +969,7 @@ pub fn run(
                     TrayAction::ToggleWindow => {
                         let hidden = state.borrow().window_hidden;
                         if hidden {
+                            island.borrow_mut().destroy();
                             restore_window_from_tray(&mut state.borrow_mut(), &app);
                             sync_kind = UiSyncKind::Full;
                         } else {
@@ -835,6 +981,8 @@ pub fn run(
                                 &mut s,
                                 &mut img_cache.borrow_mut(),
                                 &models,
+                                &island,
+                                &island_sink,
                                 &app,
                                 &tx,
                             );
@@ -863,6 +1011,7 @@ pub fn run(
                         sync_kind = sync_kind.merge(k);
                     }
                     TrayAction::Quit => {
+                        island.borrow_mut().destroy();
                         SavedSession::save_or_clear(state.borrow().snapshot_session().as_ref());
                         let _ = tx.send(AppCommand::AudioStop);
                         let _ = slint::quit_event_loop();
@@ -879,6 +1028,8 @@ pub fn run(
                 }
                 sync_media_controls(&s, &mut media.borrow_mut(), sync_kind == UiSyncKind::Full);
                 sync_discord_rpc(&s, &mut discord.borrow_mut());
+                sync_island(&island, &mut s, &tx, &island_sink);
+                sync_audio_tick_interval(&mut s, &app, &tx, island.borrow().is_visible());
                 return;
             }
 
@@ -988,13 +1139,18 @@ pub fn run(
     app.show()?;
 
     // Trigger visible one-shot 380ms startup fade + rise after Wayland/Hyprland/Win32 finishes
-    // mapping the window (0.0% idle CPU & 0 KB RAM once settled).
+    // mapping the window (0.0% idle CPU & 0 KB RAM once settled), then trim transient startup
+    // allocator pages back to the OS.
     {
         let weak_enter = app.as_weak();
         slint::Timer::single_shot(Duration::from_millis(220), move || {
             if let Some(app) = weak_enter.upgrade() {
                 app.set_app_entered(true);
             }
+            crate::core::mem::trim_heap_now();
+        });
+        slint::Timer::single_shot(Duration::from_millis(1200), || {
+            crate::core::mem::trim_heap_now();
         });
     }
 
@@ -1098,6 +1254,7 @@ impl UiSyncKind {
 fn apply_ui_event(
     s: &mut ShellState,
     img_cache: &mut UiImageCache,
+    island: &mut IslandController,
     app: &AppWindow,
     cmd_tx: &UnboundedSender<AppCommand>,
     event: UiEvent,
@@ -1774,8 +1931,17 @@ fn apply_ui_event(
             UiSyncKind::Full
         }
         UiEvent::ThumbLoaded { url, kind, thumb } => {
-            // Never decode or retain late in-flight thumbnails while hidden in the system tray.
+            // Never populate `img_cache` while hidden in the system tray; only forward a single
+            // compact cover to the lazy Floating Island if it explicitly requested this URL.
             if s.window_hidden {
+                let _ = island.try_accept_thumb(
+                    &url,
+                    kind,
+                    &thumb,
+                    s.config.dark_mode,
+                    s.config.dynamic_color,
+                    &s.config.island_theme,
+                );
                 drop(thumb);
                 img_cache.clear_inflight(url, kind);
                 crate::core::mem::trim_heap_now();
@@ -1792,6 +1958,7 @@ fn apply_ui_event(
             UiSyncKind::ThumbsOnly
         }
         UiEvent::ThumbFailed { url, kind } => {
+            island.clear_pending_thumb(&url);
             img_cache.mark_failed(url, kind);
             UiSyncKind::None
         }
@@ -2147,9 +2314,18 @@ fn sync_audio_tick_interval(
     s: &mut ShellState,
     app: &AppWindow,
     cmd_tx: &UnboundedSender<AppCommand>,
+    island_visible: bool,
 ) {
     let target_ms = if s.window_hidden {
-        TICK_INTERVAL_TRAY_MS
+        if island_visible && s.is_playing {
+            if matches!(s.lyrics_state, LyricsState::Synced { .. }) {
+                TICK_INTERVAL_FAST_MS
+            } else {
+                TICK_INTERVAL_NORMAL_MS
+            }
+        } else {
+            TICK_INTERVAL_TRAY_MS
+        }
     } else if s.history.current() == "lyrics" || app.get_right_drawer() == "lyrics" {
         TICK_INTERVAL_FAST_MS
     } else {
@@ -2165,6 +2341,8 @@ fn hide_window_to_tray(
     s: &mut ShellState,
     img_cache: &mut UiImageCache,
     models: &UiModels,
+    island: &Rc<RefCell<IslandController>>,
+    island_sink: &IslandActionSink,
     app: &AppWindow,
     cmd_tx: &UnboundedSender<AppCommand>,
 ) {
@@ -2176,17 +2354,18 @@ fn hide_window_to_tray(
     s.romanized_video_id.clear();
     s.romanized_lines.clear();
     s.romanize_loading = false;
-    if s.lyrics_state == LyricsState::Loading {
-        s.lyrics_state = LyricsState::Idle;
-        s.lyrics_loaded_video_id.clear();
+    if !s.config.island_enabled {
+        if s.lyrics_state == LyricsState::Loading {
+            s.lyrics_state = LyricsState::Idle;
+            s.lyrics_loaded_video_id.clear();
+        }
+        let _ = cmd_tx.send(AppCommand::CancelLyrics);
     }
-    let _ = cmd_tx.send(AppCommand::CancelLyrics);
     s.last_active_lyric_idx = None;
     s.track_menu_track = None;
     s.playlist_menu_id = None;
     s.rename_playlist_id = None;
     s.whats_new_open = false;
-    sync_audio_tick_interval(s, app, cmd_tx);
     app.set_settings_open(false);
     app.set_whats_new_open(false);
     app.set_suggestions_open(false);
@@ -2212,6 +2391,9 @@ fn hide_window_to_tray(
     app.set_cat_vibing(Image::default());
     app.set_cat_empty(Image::default());
     app.set_cat_error(Image::default());
+    island.borrow_mut().on_entered_tray();
+    sync_island(island, s, cmd_tx, island_sink);
+    sync_audio_tick_interval(s, app, cmd_tx, island.borrow().is_visible());
     crate::core::mem::trim_heap_now();
     // Run one more trim after the OS window surface unmaps its software framebuffer.
     slint::Timer::single_shot(Duration::from_millis(120), || {
@@ -2632,7 +2814,7 @@ fn sync_ui_inner(
 ) {
     if s.window_hidden {
         if !thumbs_only {
-            sync_audio_tick_interval(s, app, cmd_tx);
+            sync_audio_tick_interval(s, app, cmd_tx, false);
             sync_media_controls(s, media, true);
             sync_discord_rpc(s, discord);
         }
@@ -2644,7 +2826,7 @@ fn sync_ui_inner(
     let is_placeholder = s.preview_enabled;
 
     if !thumbs_only {
-        sync_audio_tick_interval(s, app, cmd_tx);
+        sync_audio_tick_interval(s, app, cmd_tx, false);
         app.set_active_view(SharedString::from(&active_view));
         app.set_can_go_back(s.history.can_go_back());
         app.set_can_go_forward(s.history.can_go_forward());

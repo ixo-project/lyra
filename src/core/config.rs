@@ -121,6 +121,51 @@ fn is_legacy_default_discord_logo_url(url: &str) -> bool {
     )
 }
 pub const DEFAULT_NAV_LAYOUT: &str = "sidebar";
+pub const DEFAULT_ISLAND_POSITION: &str = "top_center";
+pub const DEFAULT_ISLAND_THEME: &str = "nyanko";
+pub const DEFAULT_ISLAND_GLASS_STYLE: &str = "frosted";
+pub const DEFAULT_ISLAND_BLUR_MODE: &str = "frosted";
+pub const DEFAULT_ISLAND_OPACITY: f32 = 0.82;
+
+pub fn normalize_island_position(raw: &str) -> String {
+    match raw.trim() {
+        "top_center" | "top_right" | "bottom_center" | "bottom_right" | "bottom_left" => {
+            raw.trim().to_string()
+        }
+        _ => DEFAULT_ISLAND_POSITION.to_string(),
+    }
+}
+
+pub fn normalize_island_theme(raw: &str) -> String {
+    match raw.trim() {
+        "nyanko" | "cyber" | "vinyl" | "minimal" => raw.trim().to_string(),
+        "kuro" => "cyber".to_string(),
+        "sakura" | "aeri" => "vinyl".to_string(),
+        _ => DEFAULT_ISLAND_THEME.to_string(),
+    }
+}
+
+pub fn normalize_island_glass_style(raw: &str) -> String {
+    match raw.trim() {
+        "solid" | "frosted" | "clear" => raw.trim().to_string(),
+        _ => DEFAULT_ISLAND_GLASS_STYLE.to_string(),
+    }
+}
+
+pub fn normalize_island_blur_mode(raw: &str) -> String {
+    match raw.trim() {
+        "off" | "soft" | "frosted" => raw.trim().to_string(),
+        _ => DEFAULT_ISLAND_BLUR_MODE.to_string(),
+    }
+}
+
+pub fn clamp_island_opacity(val: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(0.40, 1.0)
+    } else {
+        DEFAULT_ISLAND_OPACITY
+    }
+}
 
 pub fn normalize_nav_layout(raw: &str) -> String {
     match raw.trim() {
@@ -150,6 +195,17 @@ pub struct AppConfig {
     pub lyrics_show_instrumental: bool,
     pub lyrics_romanize: bool,
     pub close_to_tray: bool,
+    pub island_enabled: bool,
+    pub island_floating: bool,
+    pub island_smart_hide: bool,
+    pub island_auto_hide_paused: bool,
+    pub island_position: String,
+    pub island_theme: String,
+    pub island_glass_style: String,
+    pub island_opacity: f32,
+    pub island_blur_mode: String,
+    pub island_x: Option<i32>,
+    pub island_y: Option<i32>,
     pub discord_rpc_enabled: bool,
     pub discord_show_paused: bool,
     pub discord_hide_details: bool,
@@ -193,6 +249,17 @@ impl Default for AppConfig {
             lyrics_show_instrumental: true,
             lyrics_romanize: false,
             close_to_tray: true,
+            island_enabled: false,
+            island_floating: false,
+            island_smart_hide: true,
+            island_auto_hide_paused: false,
+            island_position: DEFAULT_ISLAND_POSITION.to_string(),
+            island_theme: DEFAULT_ISLAND_THEME.to_string(),
+            island_glass_style: DEFAULT_ISLAND_GLASS_STYLE.to_string(),
+            island_opacity: DEFAULT_ISLAND_OPACITY,
+            island_blur_mode: DEFAULT_ISLAND_BLUR_MODE.to_string(),
+            island_x: None,
+            island_y: None,
             discord_rpc_enabled: true,
             discord_show_paused: false,
             discord_hide_details: false,
@@ -324,6 +391,17 @@ impl AppConfig {
         let escaped_update_channel =
             escape_toml_str(&crate::core::updater::normalize_update_channel(&self.update_channel));
         let escaped_seen_ver = escape_toml_str(self.last_seen_version.trim());
+        let escaped_island_pos = escape_toml_str(&normalize_island_position(&self.island_position));
+        let escaped_island_theme = escape_toml_str(&normalize_island_theme(&self.island_theme));
+        let escaped_island_glass =
+            escape_toml_str(&normalize_island_glass_style(&self.island_glass_style));
+        let island_opacity = clamp_island_opacity(self.island_opacity);
+        let escaped_island_blur =
+            escape_toml_str(&normalize_island_blur_mode(&self.island_blur_mode));
+        let island_coords = match (self.island_x, self.island_y) {
+            (Some(x), Some(y)) => format!("island_x = {x}\nisland_y = {y}\n"),
+            _ => String::new(),
+        };
         let volume = self.volume.clamp(0.0, 1.0);
         format!(
             "# Lyra user configuration\n\
@@ -346,6 +424,16 @@ lyrics_autoscroll = {}\n\
 lyrics_show_instrumental = {}\n\
 lyrics_romanize = {}\n\
 close_to_tray = {}\n\
+island_enabled = {}\n\
+island_floating = {}\n\
+island_smart_hide = {}\n\
+island_auto_hide_paused = {}\n\
+island_position = \"{}\"\n\
+island_theme = \"{}\"\n\
+island_glass_style = \"{}\"\n\
+island_opacity = {:.2}\n\
+island_blur_mode = \"{}\"\n\
+{}\
 discord_rpc_enabled = {}\n\
 discord_show_paused = {}\n\
 discord_hide_details = {}\n\
@@ -383,6 +471,16 @@ last_seen_version = \"{}\"\n",
             self.lyrics_show_instrumental,
             self.lyrics_romanize,
             self.close_to_tray,
+            self.island_enabled,
+            self.island_floating,
+            self.island_smart_hide,
+            self.island_auto_hide_paused,
+            escaped_island_pos,
+            escaped_island_theme,
+            escaped_island_glass,
+            island_opacity,
+            escaped_island_blur,
+            island_coords,
             self.discord_rpc_enabled,
             self.discord_show_paused,
             self.discord_hide_details,
@@ -507,6 +605,53 @@ last_seen_version = \"{}\"\n",
                         cfg.close_to_tray = b;
                     }
                 }
+                "island_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_enabled = b;
+                    }
+                }
+                "island_floating" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_floating = b;
+                    }
+                }
+                "island_smart_hide" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_smart_hide = b;
+                    }
+                }
+                "island_auto_hide_paused" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.island_auto_hide_paused = b;
+                    }
+                }
+                "island_position" => {
+                    cfg.island_position = normalize_island_position(&unescape_toml_str(val));
+                }
+                "island_theme" => {
+                    cfg.island_theme = normalize_island_theme(&unescape_toml_str(val));
+                }
+                "island_glass_style" => {
+                    cfg.island_glass_style = normalize_island_glass_style(&unescape_toml_str(val));
+                }
+                "island_opacity" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.island_opacity = clamp_island_opacity(v);
+                    }
+                }
+                "island_blur_mode" => {
+                    cfg.island_blur_mode = normalize_island_blur_mode(&unescape_toml_str(val));
+                }
+                "island_x" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.island_x = Some(n);
+                    }
+                }
+                "island_y" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.island_y = Some(n);
+                    }
+                }
                 "discord_rpc_enabled" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.discord_rpc_enabled = b;
@@ -625,6 +770,17 @@ mod tests {
             lyrics_show_instrumental: false,
             lyrics_romanize: true,
             close_to_tray: false,
+            island_enabled: true,
+            island_floating: true,
+            island_smart_hide: false,
+            island_auto_hide_paused: true,
+            island_position: "bottom_center".to_string(),
+            island_theme: "cyber".to_string(),
+            island_glass_style: "clear".to_string(),
+            island_opacity: 0.64,
+            island_blur_mode: "soft".to_string(),
+            island_x: Some(-120),
+            island_y: Some(48),
             discord_rpc_enabled: false,
             discord_show_paused: false,
             discord_hide_details: true,
@@ -668,6 +824,17 @@ mod tests {
         );
         assert!(decoded.lyrics_romanize);
         assert_eq!(decoded.close_to_tray, original.close_to_tray);
+        assert!(decoded.island_enabled);
+        assert!(decoded.island_floating);
+        assert!(!decoded.island_smart_hide);
+        assert!(decoded.island_auto_hide_paused);
+        assert_eq!(decoded.island_position, "bottom_center");
+        assert_eq!(decoded.island_theme, "cyber");
+        assert_eq!(decoded.island_glass_style, "clear");
+        assert!((decoded.island_opacity - 0.64).abs() < 0.01);
+        assert_eq!(decoded.island_blur_mode, "soft");
+        assert_eq!(decoded.island_x, Some(-120));
+        assert_eq!(decoded.island_y, Some(48));
         assert_eq!(decoded.discord_rpc_enabled, original.discord_rpc_enabled);
         assert_eq!(decoded.discord_show_paused, original.discord_show_paused);
         assert_eq!(decoded.discord_hide_details, original.discord_hide_details);
@@ -703,6 +870,17 @@ mod tests {
         assert!(decoded.lyrics_autoscroll);
         assert!(decoded.lyrics_show_instrumental);
         assert!(decoded.close_to_tray);
+        assert!(!decoded.island_enabled);
+        assert!(!decoded.island_floating);
+        assert!(decoded.island_smart_hide);
+        assert!(!decoded.island_auto_hide_paused);
+        assert_eq!(decoded.island_position, "top_center");
+        assert_eq!(decoded.island_theme, "nyanko");
+        assert_eq!(decoded.island_glass_style, "frosted");
+        assert!((decoded.island_opacity - 0.82).abs() < 0.01);
+        assert_eq!(decoded.island_blur_mode, "frosted");
+        assert_eq!(decoded.island_x, None);
+        assert_eq!(decoded.island_y, None);
         assert!(decoded.discord_rpc_enabled);
         assert!(!decoded.discord_show_paused);
         assert!(!decoded.discord_hide_details);

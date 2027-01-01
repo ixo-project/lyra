@@ -81,7 +81,7 @@ export global Theme {
     out property <color> play-circle-bg: root.accent;
     out property <color> play-circle-fg: root.dark-mode ? #171115 : #fffaf5;
 
-    // Radius hierarchy
+    // Radius hierarchy (compile-time constants -> 0 extra Slint runtime bindings)
     out property <length> radius-sm: 10px;
     out property <length> radius-md: 14px;
     out property <length> radius-lg: 18px;

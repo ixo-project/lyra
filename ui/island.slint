@@ -1,0 +1,2133 @@
+import {
+    HeartIcon, SkipPrevIcon, PlayIcon, PauseIcon, SkipNextIcon, MusicNoteIcon, ExternalArrowIcon
+} from "icons.slint";
+
+/// High-craft pure-vector interactive IXO Kuro companion (0 KB PNG bloat, 0% idle CPU).
+/// Always-on smooth cursor tracking across the entire Island, plus:
+/// - 3 touch zones: Forehead headpat, Nose boop (startled cross-eyes), Chin scritch (paw wave)
+/// - Back-and-forth head-rub scritches with folded ears, blush & purr micro-wiggle
+/// - Squish & spring-back face drag
+/// - Multi-phase Fish Treat catching, chomping with crumbs, and rising heart afterglow
+component KuroNyanko inherits Rectangle {
+    in property <bool> is-playing: false;
+    in property <string> reaction-kind: "";
+    in property <int> pet-level: 0;
+    in property <int> treat-phase: 0;
+    in property <bool> like-hovered: false;
+    in property <bool> treat-hovered: false;
+    in property <bool> beat-toggle: false;
+    in property <bool> rub-wiggle: false;
+    in property <float> look-x: 0.0;
+    in property <float> look-y: 0.0;
+    in property <float> drag-pull-x: 0.0;
+    in property <float> drag-pull-y: 0.0;
+    in property <bool> compact: false;
+    in property <bool> mini: false;
+    in property <color> led-accent: #38bdf8;
+
+    callback zone-clicked(int);
+    callback rub-moved(float, float);
+    callback squish-changed(float, float);
+    callback squish-released();
+    callback hover-changed(bool);
+
+    property <bool> is-treating: root.treat-phase > 0;
+    property <bool> is-squinting: root.reaction-kind == "pat"
+        || root.reaction-kind == "scritch"
+        || root.reaction-kind == "chin"
+        || root.treat-phase == 3
+        || root.treat-phase == 4;
+    property <bool> is-booped: root.reaction-kind == "boop";
+    property <bool> is-squished: root.reaction-kind == "squish";
+    property <bool> is-catching-treat: root.treat-phase == 1 || root.treat-phase == 2;
+    property <bool> is-happy: root.is-squinting || root.like-hovered || root.treat-hovered || root.is-treating;
+    property <bool> is-sleepy: !root.is-playing
+        && root.reaction-kind == ""
+        && !root.is-treating
+        && !root.like-hovered
+        && !root.treat-hovered;
+
+    property <float> eff-look-x: root.is-catching-treat ? 0.0 : root.look-x;
+    property <float> eff-look-y: root.treat-phase == 1 ? 0.85 : (root.treat-phase == 2 ? 0.95 : root.look-y);
+
+    property <float> ear-y: root.is-booped || root.treat-phase == 1 || root.treat-hovered
+        ? -2.8
+        : (root.reaction-kind == "scritch" || root.reaction-kind == "pat" || root.treat-phase == 3
+            ? 2.4
+            : 0.0);
+    property <float> bob-y: root.is-booped
+        ? -2.2
+        : (root.treat-phase == 2
+            ? 1.5
+            : (root.reaction-kind == "pat" || root.treat-phase == 4
+                ? -1.8
+                : ((root.is-playing && !root.compact) ? (root.beat-toggle ? -1.2 : 0.7) : 0.0)));
+    property <float> wiggle-x: root.reaction-kind == "scritch"
+        ? (root.rub-wiggle ? 2.0 : -2.0)
+        : 0.0;
+    property <float> head-x: clamp(
+        root.eff-look-x * (root.compact ? 1.2 : (root.mini ? 3.2 : 5.2)) + root.drag-pull-x * 7.0 + root.wiggle-x,
+        -8.0,
+        8.0
+    );
+    property <float> head-y: clamp(
+        root.bob-y + root.eff-look-y * (root.compact ? 0.8 : (root.mini ? 2.2 : 3.2)) + root.drag-pull-y * 5.0,
+        -6.0,
+        6.0
+    );
+
+    property <color> fur: #1d202b;
+    property <color> fur-hi: #2d3347;
+    property <color> fur-stroke: #434d68;
+    property <color> ear-pink: #8d7184;
+    property <color> iris-main: root.like-hovered ? #fb7185 : #22b2e8;
+    property <color> iris-glow: root.like-hovered ? #fda4af : #7ee8ff;
+    property <color> hp-led: root.is-playing ? root.led-accent : #64748b;
+
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <bool> did-squish: false;
+
+    background: transparent;
+
+    head := Rectangle {
+        x: (parent.width - self.width) / 2 + (root.head-x * 1px);
+        y: (parent.height - self.height) / 2 - (root.compact || root.mini ? 0px : 4px) + (root.head-y * 1px);
+        width: root.compact ? 26px : (root.mini ? 50px : 72px);
+        height: root.compact ? 24px : (root.mini ? 42px : 60px);
+        background: transparent;
+        animate x { duration: 90ms; easing: ease-out; }
+        animate y { duration: 110ms; easing: ease-out; }
+
+        // Headphone headband
+        Path {
+            x: 0px;
+            y: root.compact ? 1px : 2.5px;
+            width: parent.width;
+            height: parent.height - (root.compact ? 2px : 3.5px);
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 48;
+            stroke: #dbe7f2;
+            stroke-width: root.compact ? 1.8px : (root.mini ? 2.4px : 3.0px);
+            commands: "M 7 28 C 7 11 16.5 4 31 4 C 45.5 4 55 11 55 28";
+        }
+
+        // Left ear
+        Path {
+            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
+            y: root.ear-y * 1px;
+            width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: root.fur; stroke: root.fur-stroke; stroke-width: 1.1px;
+            commands: "M 13.5 23 L 10 7.2 C 9.7 4.9 12 4.3 14.2 6.0 L 24.8 14 Z";
+            animate y { duration: 120ms; easing: ease-out; }
+        }
+        Path {
+            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
+            y: root.ear-y * 1px;
+            width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: root.ear-pink;
+            commands: "M 15 19.5 L 12.6 10 L 21.2 15.2 Z";
+            animate y { duration: 120ms; easing: ease-out; }
+        }
+
+        // Right ear
+        Path {
+            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
+            y: root.ear-y * 1px;
+            width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: root.fur; stroke: root.fur-stroke; stroke-width: 1.1px;
+            commands: "M 48.5 23 L 52 7.2 C 52.3 4.9 50 4.3 47.8 6.0 L 37.2 14 Z";
+            animate y { duration: 120ms; easing: ease-out; }
+        }
+        Path {
+            x: clamp(root.eff-look-x * 1.0px, -1.5px, 1.5px);
+            y: root.ear-y * 1px;
+            width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: root.ear-pink;
+            commands: "M 47 19.5 L 49.4 10 L 40.8 15.2 Z";
+            animate y { duration: 120ms; easing: ease-out; }
+        }
+
+        // Face silhouette
+        Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: root.fur; stroke: root.fur-stroke; stroke-width: 1.1px;
+            commands: "M 13.5 24 C 14.5 15.5 21.8 12.5 31 12.5 C 40.2 12.5 47.5 15.5 48.5 24 C 51.6 28 52 35.5 48 41 C 44 46.5 37.8 48.5 31 48.5 C 24.2 48.5 18 46.5 14 41 C 10 35.5 10.4 28 13.5 24 Z";
+        }
+
+        if !root.compact && !root.mini : Rectangle {
+            x: 24px; y: 16.5px; width: 24px; height: 4px;
+            border-radius: 99px; background: root.fur-hi; opacity: 0.72;
+        }
+
+        // Headphone earcups
+        Rectangle {
+            x: root.compact ? 0.5px : (root.mini ? 2px : 3px);
+            y: root.compact ? 11px : (root.mini ? 19px : 26px);
+            width: root.compact ? 3.5px : (root.mini ? 5.5px : 7.5px);
+            height: root.compact ? 8px : (root.mini ? 13px : 19px);
+            border-radius: 3.5px;
+            background: #2f3749; border-width: 1px; border-color: #dce8f2;
+
+            Rectangle {
+                x: 1px; y: 2px;
+                width: root.compact ? 1px : (root.mini ? 1.8px : 2.5px);
+                height: parent.height - 4px; border-radius: 2px;
+                background: root.hp-led;
+                animate background { duration: 180ms; }
+            }
+        }
+        Rectangle {
+            x: parent.width - (root.compact ? 4px : (root.mini ? 7.5px : 10.5px));
+            y: root.compact ? 11px : (root.mini ? 19px : 26px);
+            width: root.compact ? 3.5px : (root.mini ? 5.5px : 7.5px);
+            height: root.compact ? 8px : (root.mini ? 13px : 19px);
+            border-radius: 3.5px;
+            background: #2f3749; border-width: 1px; border-color: #dce8f2;
+
+            Rectangle {
+                x: parent.width - (root.compact ? 2px : (root.mini ? 2.8px : 3.5px));
+                y: 2px;
+                width: root.compact ? 1px : (root.mini ? 1.8px : 2.5px);
+                height: parent.height - 4px; border-radius: 2px;
+                background: root.hp-led;
+                animate background { duration: 180ms; }
+            }
+        }
+
+        if !root.compact && !root.mini : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            stroke: #727f9b; stroke-width: 0.9px;
+            commands: "M 14.5 35.5 L 7 34 M 15 38.5 L 8 40 M 47.5 35.5 L 55 34 M 47 38.5 L 54 40";
+        }
+
+        // Blush cheeks
+        Rectangle {
+            x: parent.width * 0.20;
+            y: parent.height * 0.66;
+            width: parent.width * 0.14;
+            height: root.compact ? 2px : 4px;
+            border-radius: 99px;
+            background: #fb7185;
+            opacity: root.is-happy ? 0.78 : (root.is-booped ? 0.55 : 0.25);
+            animate opacity { duration: 150ms; }
+        }
+        Rectangle {
+            x: parent.width * 0.66;
+            y: parent.height * 0.66;
+            width: parent.width * 0.14;
+            height: root.compact ? 2px : 4px;
+            border-radius: 99px;
+            background: #fb7185;
+            opacity: root.is-happy ? 0.78 : (root.is-booped ? 0.55 : 0.25);
+            animate opacity { duration: 150ms; }
+        }
+
+        // Open tracking anime eyes (scales cleanly across compact / mini / full!)
+        if !root.is-sleepy && !root.is-squinting && !root.is-squished : Rectangle {
+            x: parent.width * 0.235;
+            y: parent.height * 0.40;
+            width: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 14.5px));
+            height: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 15px));
+            border-radius: 99px;
+            background: #090c12; border-width: 1px; border-color: #141a26; clip: true;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2
+                    + (root.is-booped ? 2.0px : (root.eff-look-x * (root.compact ? 1.1px : (root.mini ? 2.6px : 3.8px))));
+                y: (parent.height - self.height) / 2
+                    + (root.is-booped ? 0.8px : (root.eff-look-y * (root.compact ? 0.9px : (root.mini ? 2.1px : 3.0px))));
+                width: root.compact ? 3.4px : (root.mini ? 7.2px : (root.is-catching-treat || root.treat-hovered ? 11px : 9.6px));
+                height: root.compact ? 3.4px : (root.mini ? 7.2px : (root.is-catching-treat || root.treat-hovered ? 11px : 10px));
+                border-radius: 99px;
+                background: root.iris-main;
+                animate x { duration: 65ms; easing: ease-out; }
+                animate y { duration: 65ms; easing: ease-out; }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 1px;
+                    width: parent.width - 2px;
+                    height: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    border-radius: 99px;
+                    background: root.iris-glow;
+                }
+                Rectangle {
+                    x: (parent.width - self.width) / 2 + (root.is-booped ? 0px : (root.eff-look-x * (root.compact ? 0.3px : 1.2px)));
+                    y: (parent.height - self.height) / 2 - 0.3px + (root.is-booped ? 0px : (root.eff-look-y * (root.compact ? 0.3px : 1.0px)));
+                    width: root.compact ? 1.5px : (root.mini ? 3.4px : (root.is-catching-treat || root.treat-hovered ? 6.4px : (root.is-booped ? 3.0px : 4.5px)));
+                    height: root.compact ? 1.5px : (root.mini ? 3.4px : (root.is-catching-treat || root.treat-hovered ? 6.4px : (root.is-booped ? 3.0px : 4.7px)));
+                    border-radius: 99px;
+                    background: #06090f;
+                    animate x { duration: 65ms; easing: ease-out; }
+                    animate y { duration: 65ms; easing: ease-out; }
+                }
+                Rectangle {
+                    x: root.compact ? 0.7px : 1.5px; y: root.compact ? 0.6px : 1.2px;
+                    width: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    height: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    border-radius: 99px; background: #ffffff;
+                }
+            }
+        }
+        if !root.is-sleepy && !root.is-squinting && !root.is-squished : Rectangle {
+            x: parent.width - parent.width * 0.235 - self.width;
+            y: parent.height * 0.40;
+            width: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 14.5px));
+            height: root.compact ? 5px : (root.mini ? 10.5px : (root.is-catching-treat || root.is-booped || root.treat-hovered ? 15.5px : 15px));
+            border-radius: 99px;
+            background: #090c12; border-width: 1px; border-color: #141a26; clip: true;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2
+                    + (root.is-booped ? -2.0px : (root.eff-look-x * (root.compact ? 1.1px : (root.mini ? 2.6px : 3.8px))));
+                y: (parent.height - self.height) / 2
+                    + (root.is-booped ? 0.8px : (root.eff-look-y * (root.compact ? 0.9px : (root.mini ? 2.1px : 3.0px))));
+                width: root.compact ? 3.4px : (root.mini ? 7.2px : (root.is-catching-treat || root.treat-hovered ? 11px : 9.6px));
+                height: root.compact ? 3.4px : (root.mini ? 7.2px : (root.is-catching-treat || root.treat-hovered ? 11px : 10px));
+                border-radius: 99px;
+                background: root.iris-main;
+                animate x { duration: 65ms; easing: ease-out; }
+                animate y { duration: 65ms; easing: ease-out; }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 1px;
+                    width: parent.width - 2px;
+                    height: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    border-radius: 99px;
+                    background: root.iris-glow;
+                }
+                Rectangle {
+                    x: (parent.width - self.width) / 2 + (root.is-booped ? 0px : (root.eff-look-x * (root.compact ? 0.3px : 1.2px)));
+                    y: (parent.height - self.height) / 2 - 0.3px + (root.is-booped ? 0px : (root.eff-look-y * (root.compact ? 0.3px : 1.0px)));
+                    width: root.compact ? 1.5px : (root.mini ? 3.4px : (root.is-catching-treat || root.treat-hovered ? 6.4px : (root.is-booped ? 3.0px : 4.5px)));
+                    height: root.compact ? 1.5px : (root.mini ? 3.4px : (root.is-catching-treat || root.treat-hovered ? 6.4px : (root.is-booped ? 3.0px : 4.7px)));
+                    border-radius: 99px;
+                    background: #06090f;
+                    animate x { duration: 65ms; easing: ease-out; }
+                    animate y { duration: 65ms; easing: ease-out; }
+                }
+                Rectangle {
+                    x: root.compact ? 0.7px : 1.5px; y: root.compact ? 0.6px : 1.2px;
+                    width: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    height: root.compact ? 1.4px : (root.mini ? 2.4px : 3.2px);
+                    border-radius: 99px; background: #ffffff;
+                }
+            }
+        }
+
+        if root.is-squinting : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            stroke: #e8f7ff; stroke-width: 2.3px;
+            commands: "M 16.5 29.5 Q 21 23 25.5 29.5 M 36.5 29.5 Q 41 23 45.5 29.5";
+        }
+        if root.is-squished : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            stroke: #fde047; stroke-width: 2.2px;
+            commands: "M 17 24 L 24 27.5 L 17 31 M 45 24 L 38 27.5 L 45 31";
+        }
+        if root.is-sleepy : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            stroke: #94a3b8; stroke-width: 2.0px;
+            commands: "M 16.5 27.5 Q 21 31.5 25.5 27.5 M 36.5 27.5 Q 41 31.5 45.5 27.5";
+        }
+
+        // Pink nose
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height * 0.65;
+            width: root.compact ? 2.4px : (root.mini ? 3.8px : 5px);
+            height: root.compact ? 1.6px : (root.mini ? 2.4px : 3.4px);
+            border-radius: 99px;
+            background: root.is-booped ? #ff5c8a : #f48fb1;
+        }
+
+        if root.is-squinting || root.treat-phase == 1 || root.treat-phase == 2 : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            fill: #f48fb1; stroke: #e2d4dc; stroke-width: 1.1px;
+            commands: root.treat-phase == 2
+                ? "M 24.5 37 Q 31 46.5 37.5 37 Q 31 40 24.5 37 Z"
+                : "M 26.5 37.5 Q 28.7 41.4 31 38 Q 33.3 41.4 35.5 37.5 Q 31 44 26.5 37.5 Z";
+        }
+        if root.is-booped || root.is-squished : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height * 0.73;
+            width: root.compact ? 2.5px : (root.mini ? 4px : 5.5px);
+            height: root.compact ? 2.5px : (root.mini ? 4px : 5.5px);
+            border-radius: 99px;
+            background: #f48fb1;
+        }
+        if !root.is-squinting && root.treat-phase != 1 && root.treat-phase != 2 && !root.is-booped && !root.is-squished : Path {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 62; viewbox-height: 52;
+            stroke: #d4c4cd; stroke-width: 1.3px;
+            commands: "M 26 37.8 Q 28.5 41 31 37.6 Q 33.5 41 36 37.8";
+        }
+    }
+
+    // Interactive paws (full stage)
+    if !root.compact && !root.mini : Rectangle {
+        x: parent.width * 0.21;
+        y: root.treat-phase == 1 || root.treat-phase == 2
+            ? parent.height - 28px
+            : (root.reaction-kind == "chin" ? parent.height - 30px : (root.is-squinting ? parent.height - 24px : parent.height - 18px));
+        width: 14px; height: 8.5px; border-radius: 5px;
+        background: #232735; border-width: 1px; border-color: #434d68;
+        animate y { duration: 150ms; easing: ease-out; }
+    }
+    if !root.compact && !root.mini : Rectangle {
+        x: parent.width - parent.width * 0.21 - 14px;
+        y: root.treat-phase == 1 || root.treat-phase == 2 ? parent.height - 28px : (root.is-squinting ? parent.height - 24px : parent.height - 18px);
+        width: 14px; height: 8.5px; border-radius: 5px;
+        background: #232735; border-width: 1px; border-color: #434d68;
+        animate y { duration: 150ms; easing: ease-out; }
+    }
+
+    // Multi-phase salmon fish treat
+    if !root.compact && (root.treat-phase == 1 || root.treat-phase == 2) : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.treat-phase == 1 ? parent.height - 28px : parent.height - 34px;
+        width: root.treat-phase == 1 ? (root.mini ? 20px : 26px) : (root.mini ? 14px : 18px);
+        height: root.treat-phase == 1 ? (root.mini ? 12px : 15px) : (root.mini ? 9px : 11px);
+        background: transparent;
+        animate y { duration: 220ms; easing: ease-out; }
+        animate width { duration: 180ms; easing: ease-out; }
+        animate height { duration: 180ms; easing: ease-out; }
+
+        Path {
+            width: parent.width; height: parent.height;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 16;
+            fill: #fb923c; stroke: #fed7aa; stroke-width: 1.1px;
+            commands: "M 7 8 C 11 2 21 2 26 8 C 21 14 11 14 7 8 Z M 7 8 L 1.5 3.5 L 3 8 L 1.5 12.5 Z";
+        }
+        Rectangle {
+            x: parent.width - 7px; y: parent.height * 0.36;
+            width: 2.5px; height: 2.5px; border-radius: 99px; background: #1c1917;
+        }
+    }
+
+    if !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3) : Rectangle {
+        x: root.treat-phase == 2 ? 28px : 20px;
+        y: root.treat-phase == 2 ? 48px : 42px;
+        width: 4px; height: 4px; border-radius: 99px;
+        background: #fdba74; opacity: root.treat-phase == 2 ? 1.0 : 0.45;
+        animate x { duration: 220ms; easing: ease-out; }
+        animate y { duration: 220ms; easing: ease-out; }
+    }
+    if !root.compact && !root.mini && (root.treat-phase == 2 || root.treat-phase == 3) : Rectangle {
+        x: root.treat-phase == 2 ? parent.width - 32px : parent.width - 24px;
+        y: root.treat-phase == 2 ? 47px : 41px;
+        width: 3.5px; height: 3.5px; border-radius: 99px;
+        background: #fde68a; opacity: root.treat-phase == 2 ? 1.0 : 0.45;
+        animate x { duration: 220ms; easing: ease-out; }
+        animate y { duration: 220ms; easing: ease-out; }
+    }
+
+    if root.is-booped && !root.compact : Text {
+        x: parent.width - 18px; y: 2px;
+        text: "!?"; font-size: 10.5px; font-weight: 800; color: #fbbf24;
+    }
+
+    if (root.is-squinting || root.like-hovered) && !root.compact : Path {
+        x: parent.width - 15px;
+        y: root.treat-phase == 4 ? 1px : 5px;
+        width: 11px; height: 11px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: #fb7185;
+        commands: "M 12 20 C 12 20 4 14.5 4 9 C 4 6 6.4 4 9 4 C 10.7 4 11.6 5 12 6 C 12.4 5 13.3 4 15 4 C 17.6 4 20 6 20 9 C 20 14.5 12 20 12 20 Z";
+        animate y { duration: 320ms; easing: ease-out; }
+    }
+    if (root.treat-phase == 4 || (root.is-squinting && root.pet-level >= 2)) && !root.compact && !root.mini : Path {
+        x: 6px;
+        y: root.treat-phase == 4 ? 3px : 8px;
+        width: 9.5px; height: 9.5px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: #f472b6;
+        commands: "M 12 20 C 12 20 4 14.5 4 9 C 4 6 6.4 4 9 4 C 10.7 4 11.6 5 12 6 C 12.4 5 13.3 4 15 4 C 17.6 4 20 6 20 9 C 20 14.5 12 20 12 20 Z";
+        animate y { duration: 360ms; easing: ease-out; }
+    }
+
+    if root.is-sleepy && !root.compact : Text {
+        x: parent.width - 20px; y: 2px;
+        text: "zZz"; font-size: 9px; font-weight: 700; color: #7dd3fc; opacity: 0.85;
+    }
+
+    pet-area := TouchArea {
+        mouse-cursor: self.pressed ? grabbing : pointer;
+        changed has-hover => { root.hover-changed(self.has-hover); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                let nx = clamp((self.mouse-x - (parent.width / 2)) / (parent.width / 2), -1.0, 1.0);
+                let ny = clamp((self.mouse-y - (parent.height / 2)) / (parent.height / 2), -1.0, 1.0);
+                if self.pressed {
+                    if abs(self.mouse-x - root.press-x) > 5px || abs(self.mouse-y - root.press-y) > 5px {
+                        root.did-squish = true;
+                        root.squish-changed(
+                            clamp((self.mouse-x - root.press-x) / 30px, -1.0, 1.0),
+                            clamp((self.mouse-y - root.press-y) / 26px, -1.0, 1.0),
+                        );
+                    }
+                } else {
+                    root.rub-moved(nx, ny);
+                }
+            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.did-squish = false;
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                if root.did-squish {
+                    root.squish-released();
+                } else {
+                    if self.mouse-y < parent.height * 0.36 {
+                        root.zone-clicked(0);
+                    } else if self.mouse-y < parent.height * 0.68
+                        && self.mouse-x > parent.width * 0.32
+                        && self.mouse-x < parent.width * 0.68
+                    {
+                        root.zone-clicked(1);
+                    } else {
+                        root.zone-clicked(2);
+                    }
+                }
+                root.did-squish = false;
+            }
+        }
+    }
+}
+
+component IslandGlassBtn inherits Rectangle {
+    in property <length> size: 28px;
+    in property <length> corner-radius: 999px;
+    in property <bool> dark-mode: true;
+    in property <bool> active: false;
+    in property <color> active-rim: transparent;
+    callback clicked();
+    callback hover-changed(bool);
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.corner-radius;
+    background: btn-area.has-hover
+        ? (root.dark-mode ? #ffffff24 : #00000018)
+        : (root.active ? (root.dark-mode ? #ffffff18 : #00000010) : transparent);
+    border-width: root.active-rim != transparent ? 1px : 0px;
+    border-color: root.active-rim;
+    animate background { duration: 110ms; }
+
+    @children
+
+    btn-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => { root.hover-changed(self.has-hover); }
+    }
+}
+
+/// Subtle zero-idle-clutter frosted scrim + open-app vector arrow revealed on Cover hover.
+component CoverOpenOverlay inherits Rectangle {
+    in property <bool> shown: false;
+    in property <bool> show-label: false;
+    in property <length> icon-size: 13px;
+    in property <color> badge-rim: #ffffff44;
+
+    width: 100%;
+    height: 100%;
+    background: #0c0a12b8;
+    opacity: root.shown ? 1.0 : 0.0;
+    animate opacity { duration: 135ms; easing: ease-out; }
+
+    if !root.show-label : ExternalArrowIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-size: root.icon-size;
+        tint: #ffffff;
+    }
+
+    if root.show-label : VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        spacing: 3px;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 999px;
+                background: #ffffff24;
+                border-width: 1px;
+                border-color: root.badge-rim;
+
+                ExternalArrowIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-size: root.icon-size;
+                    tint: #ffffff;
+                }
+            }
+        }
+
+        Text {
+            text: "Open";
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #ffffff;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+/// Clean clickable track title that stays completely unadorned at rest and reveals
+/// a hover tint + crisp trailing open-app arrow icon right next to the title text.
+component ClickableTrackTitle inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 15px;
+    in property <length> icon-size: 11px;
+    in property <color> text-color: #faf6f1;
+    in property <color> hover-color: #f4a796;
+    in property <bool> show-underline: false;
+
+    callback clicked();
+    callback hover-changed(bool);
+
+    min-width: 0px;
+    preferred-width: 0px;
+    height: root.font-size + 5px;
+    background: transparent;
+    clip: true;
+
+    title-text := Text {
+        x: 0px;
+        y: 0px;
+        width: title-ta.has-hover
+            ? max(40px, parent.width - root.icon-size - 6px)
+            : parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: 700;
+        color: title-ta.has-hover ? root.hover-color : root.text-color;
+        vertical-alignment: center;
+        overflow: elide;
+        animate color { duration: 120ms; }
+    }
+
+    ExternalArrowIcon {
+        x: min(title-text.preferred-width + 4px, max(44px, parent.width - root.icon-size));
+        y: (parent.height - self.height) / 2;
+        icon-size: root.icon-size;
+        tint: root.hover-color;
+        opacity: title-ta.has-hover ? 1.0 : 0.0;
+        animate opacity { duration: 120ms; }
+    }
+
+    if root.show-underline : Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: title-ta.has-hover ? min(title-text.preferred-width, parent.width) : 0px;
+        height: 1px;
+        background: root.hover-color.with-alpha(0.65);
+        animate width { duration: 140ms; easing: ease-out; }
+    }
+
+    title-ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => { root.hover-changed(self.has-hover); }
+        clicked => { root.clicked(); }
+    }
+}
+
+/// 4-column pixel dot equalizer (Nyanko Classic compact pill).
+component DotEqualizer inherits HorizontalLayout {
+    in property <bool> is-playing: false;
+    in property <bool> beat-toggle: false;
+    in property <color> active-color: #f4a796;
+    in property <color> idle-color: #ffffff30;
+
+    spacing: 2.5px;
+    alignment: center;
+
+    VerticalLayout {
+        spacing: 2px; alignment: end;
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing && root.beat-toggle ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : root.idle-color; }
+    }
+    VerticalLayout {
+        spacing: 2px; alignment: end;
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing && !root.beat-toggle ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing && !root.beat-toggle ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : root.idle-color; }
+    }
+    VerticalLayout {
+        spacing: 2px; alignment: end;
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing && root.beat-toggle ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : root.idle-color; }
+    }
+    VerticalLayout {
+        spacing: 2px; alignment: end;
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing && !root.beat-toggle ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : transparent; }
+        Rectangle { width: 3px; height: 3px; border-radius: 1px; background: root.is-playing ? root.active-color : root.idle-color; }
+    }
+}
+
+/// Living multi-bar animated wave spectrum for Pulse Deck (`cyber`).
+component LiveSpectrumBars inherits HorizontalLayout {
+    in property <bool> is-playing: false;
+    in property <int> wave-tick: 0;
+    in property <color> active-color: #38bdf8;
+    in property <color> idle-color: #ffffff28;
+    in property <bool> compact: false;
+
+    spacing: root.compact ? 2.5px : 4px;
+    alignment: start;
+
+    for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] : Rectangle {
+        property <bool> visible-bar: !root.compact || idx < 6;
+        width: self.visible-bar ? (root.compact ? 2.5px : 4px) : 0px;
+        height: parent.height;
+        background: transparent;
+
+        if self.visible-bar : Rectangle {
+            property <float> wave-a: abs(Math.sin((root.wave-tick * 26 + idx * 41) * 1deg));
+            property <float> wave-b: abs(Math.cos((root.wave-tick * 17 + idx * 67) * 1deg));
+            property <float> amp: 0.20 + (self.wave-a * 0.52 + self.wave-b * 0.28);
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: root.is-playing
+                ? max(4px, parent.height * self.amp)
+                : 3px;
+            border-radius: 99px;
+            background: root.is-playing
+                ? root.active-color.with-alpha(0.55 + self.amp * 0.45)
+                : root.idle-color;
+            animate height { duration: 110ms; easing: ease-out; }
+        }
+    }
+}
+
+/// Living 33 1/3 RPM Spinning Vinyl Turntable with concentric grooves, orbiting specular glints,
+/// pixel-rotated circular album art label, brass spindle, and an animated pivoting Tonearm!
+component SpinningVinylPlatter inherits Rectangle {
+    in property <bool> is-playing: false;
+    in property <float> spin-deg: 0.0;
+    in property <bool> has-vinyl-cover: false;
+    in property <image> vinyl-cover;
+    in property <bool> has-cover: false;
+    in property <image> cover;
+    in property <color> accent-color: #fbbf24;
+    in property <bool> compact: false;
+
+    callback clicked();
+    callback hover-changed(bool);
+
+    property <float> arm-engaged: root.is-playing ? 1.0 : 0.0;
+    animate arm-engaged { duration: 360ms; easing: ease-out; }
+
+    background: transparent;
+
+    // Dark vinyl disc platter
+    disc := Rectangle {
+        x: root.compact ? 0px : 4px;
+        y: (parent.height - self.height) / 2;
+        width: root.compact ? 32px : 114px;
+        height: root.compact ? 32px : 114px;
+        border-radius: 999px;
+        background: #0d0a10;
+        border-width: 1.5px;
+        border-color: platter-ta.has-hover ? root.accent-color : #ffffff24;
+        clip: true;
+
+        // Concentric vinyl micro-grooves
+        if !root.compact : Rectangle {
+            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+            border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff12;
+        }
+        if !root.compact : Rectangle {
+            x: 13px; y: 13px; width: parent.width - 26px; height: parent.height - 26px;
+            border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff0e;
+        }
+        if !root.compact : Rectangle {
+            x: 20px; y: 20px; width: parent.width - 40px; height: parent.height - 40px;
+            border-radius: 999px; background: transparent; border-width: 1px; border-color: #ffffff12;
+        }
+
+        // Orbiting specular light glints on the spinning vinyl grooves!
+        Rectangle {
+            property <length> r: root.compact ? 12px : 43px;
+            x: (parent.width / 2) + Math.cos(root.spin-deg * 1deg) * self.r - (self.width / 2);
+            y: (parent.height / 2) + Math.sin(root.spin-deg * 1deg) * self.r - (self.height / 2);
+            width: root.compact ? 3.5px : 9px;
+            height: root.compact ? 3.5px : 9px;
+            border-radius: 99px;
+            background: root.accent-color.with-alpha(0.55);
+        }
+        Rectangle {
+            property <length> r: root.compact ? 12px : 43px;
+            x: (parent.width / 2) - Math.cos(root.spin-deg * 1deg) * self.r - (self.width / 2);
+            y: (parent.height / 2) - Math.sin(root.spin-deg * 1deg) * self.r - (self.height / 2);
+            width: root.compact ? 2.5px : 6px;
+            height: root.compact ? 2.5px : 6px;
+            border-radius: 99px;
+            background: #ffffff44;
+        }
+
+        // Center spinning circular album label (real rotated pixels from Rust!)
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.compact ? 20px : 58px;
+            height: root.compact ? 20px : 58px;
+            border-radius: 999px;
+            background: #241a22;
+            border-width: 1.5px;
+            border-color: root.accent-color.with-alpha(0.65);
+            clip: true;
+
+            if root.has-vinyl-cover : Image {
+                width: 100%; height: 100%; source: root.vinyl-cover; image-fit: ImageFit.cover;
+            }
+            if !root.has-vinyl-cover && root.has-cover : Image {
+                width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover;
+            }
+            if !root.has-vinyl-cover && !root.has-cover : MusicNoteIcon {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                icon-size: root.compact ? 10px : 18px; tint: root.accent-color;
+            }
+
+            // Center metallic brass spindle hole
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: root.compact ? 5px : 11px;
+                height: root.compact ? 5px : 11px;
+                border-radius: 999px;
+                background: #141016;
+                border-width: 1.5px;
+                border-color: root.accent-color;
+            }
+
+            // Expanded hover medallion over center label (keeps spinning vinyl grooves visible!)
+            if !root.compact : Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 999px;
+                background: #0c0a12d4;
+                opacity: platter-ta.has-hover ? 1.0 : 0.0;
+                animate opacity { duration: 135ms; easing: ease-out; }
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 1px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        ExternalArrowIcon { icon-size: 15px; tint: #ffffff; }
+                    }
+                    Text {
+                        text: "Open";
+                        font-size: 9px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Compact vinyl hover overlay
+        if root.compact : CoverOpenOverlay {
+            shown: platter-ta.has-hover;
+            show-label: false;
+            icon-size: 13px;
+        }
+
+        platter-ta := TouchArea {
+            mouse-cursor: pointer;
+            changed has-hover => { root.hover-changed(self.has-hover); }
+            clicked => { root.clicked(); }
+        }
+    }
+
+    // Mechanical Tonearm Assembly (pivots smoothly onto vinyl when playing, parks off when paused!)
+    if !root.compact : Rectangle {
+        x: parent.width - 22px;
+        y: 8px;
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: #2c242b;
+        border-width: 1.5px;
+        border-color: root.accent-color.with-alpha(0.8);
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 6px; height: 6px; border-radius: 99px;
+            background: root.accent-color;
+        }
+    }
+    // Pivoting arm shaft (rendered cleanly between gimbal base and stylus tip!)
+    if !root.compact : Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 132;
+        viewbox-height: 126;
+        stroke: #e7ddd3;
+        stroke-width: 2.2px;
+        commands: root.is-playing
+            ? "M 119 17 L 106 68 L 94 84"
+            : "M 119 17 L 122 66 L 118 82";
+    }
+    // Stylus cartridge head (glides smoothly onto record groove when playing!)
+    if !root.compact : Rectangle {
+        x: 112px - (root.arm-engaged * 23px);
+        y: 78px + (root.arm-engaged * 4px);
+        width: 11px;
+        height: 7px;
+        border-radius: 2.5px;
+        background: root.is-playing ? root.accent-color : #9ca3af;
+        border-width: 1px;
+        border-color: #18131a;
+    }
+}
+
+/// Shared visual surface for Lyra Island — renders 4 RADICALLY DIFFERENT living UI worlds:
+/// - `nyanko`  : Nyanko Cozy (balanced frosted capsule + full Kuro stage)
+/// - `vinyl`   : Vinyl Turntable (giant spinning 33 1/3 RPM platter + pivoting tonearm + hi-fi deck)
+/// - `cyber`   : Pulse Deck (14-bar living wave spectrum + full-width split transport dock)
+/// - `minimal` : Lyric Cinema (giant borderless 2-line editorial lyrics + whisper-thin footer)
+/// Plus Docked Notch (`floating == false`, flush edge) vs Floating Pill (`floating == true`).
+export component IslandContent inherits Rectangle {
+    in property <bool> dark-mode: true;
+    in property <string> island-theme: "nyanko";
+    in property <string> glass-style: "frosted";
+    in property <float> glass-opacity: 0.82;
+    in property <string> blur-mode: "frosted";
+    in property <bool> island-floating: false;
+    in property <bool> is-top-snap: true;
+    in property <bool> show-expanded: false;
+    in property <bool> draw-shell: false;
+    in property <bool> is-playing: false;
+    in property <bool> is-liked: false;
+    in property <bool> has-track: false;
+    in property <bool> has-cover: false;
+    in property <image> cover;
+    in property <bool> has-vinyl-cover: false;
+    in property <image> vinyl-cover;
+    in property <float> spin-deg: 0.0;
+    in property <int> wave-tick: 0;
+    in property <string> track-title: "Nothing playing";
+    in property <string> track-artist: "Lyra";
+    in property <string> active-lyric: "";
+    in property <string> lyric-status: "";
+    in property <float> lyric-progress: 0.0;
+    in property <string> elapsed-label: "0:00";
+    in property <string> duration-label: "0:00";
+    in property <float> progress-ratio: 0.0;
+    in property <color> accent-color: #f4a796;
+    in property <string> reaction-kind: "";
+    in property <int> pet-level: 0;
+    in property <int> treat-phase: 0;
+    in property <bool> beat-toggle: false;
+    in property <bool> rub-wiggle: false;
+    in property <float> drag-pull-x: 0.0;
+    in property <float> drag-pull-y: 0.0;
+
+    property <bool> is-cyber: root.island-theme == "cyber";
+    property <bool> is-vinyl: root.island-theme == "vinyl";
+    property <bool> is-minimal: root.island-theme == "minimal";
+    property <bool> is-solid: root.glass-style == "solid";
+    property <bool> is-clear: root.glass-style == "clear";
+
+    out property <color> eff-accent: root.is-cyber
+        ? (root.dark-mode ? #38bdf8 : #0284c7)
+        : (root.is-vinyl
+            ? (root.dark-mode ? #fbbf24 : #b45309)
+            : (root.is-minimal
+                ? (root.dark-mode ? #f4f4f5 : #18181b)
+                : root.accent-color));
+
+    property <color> theme-base: root.dark-mode
+        ? (root.is-cyber
+            ? #09111d
+            : (root.is-vinyl
+                ? #191215
+                : (root.is-minimal ? #0d0d10 : #13111a)))
+        : (root.is-cyber
+            ? #eef6fc
+            : (root.is-vinyl
+                ? #fbf3e8
+                : (root.is-minimal ? #fafafa : #faf5ef)));
+
+    out property <float> eff-alpha: root.is-solid
+        ? 1.0
+        : (root.is-clear
+            ? clamp(root.glass-opacity * 0.72, 0.28, 0.86)
+            : clamp(root.glass-opacity, 0.40, 1.0));
+
+    out property <color> glass-bg: (root.is-minimal
+        ? root.theme-base
+        : root.theme-base.mix(root.eff-accent, root.dark-mode ? 0.86 : 0.90)).with-alpha(root.eff-alpha);
+
+    property <length> r-outer: root.is-cyber
+        ? (root.show-expanded ? 16px : 14px)
+        : (root.is-minimal
+            ? (root.show-expanded ? 18px : 15px)
+            : (root.show-expanded ? 22px : 22px));
+
+    property <color> shell-rim: root.is-cyber
+        ? (root.dark-mode ? #38bdf844 : #0284c738)
+        : (root.is-vinyl
+            ? (root.dark-mode ? #fbbf2438 : #b453092e)
+            : (root.is-clear
+                ? (root.dark-mode ? #ffffff42 : #00000028)
+                : (root.dark-mode ? #ffffff1e : #2b211e22)));
+
+    property <color> surface-inset: root.is-cyber
+        ? (root.dark-mode ? #ffffff0e : #0284c710)
+        : (root.is-vinyl
+            ? (root.dark-mode ? #fbbf2414 : #b4530910)
+            : (root.dark-mode ? #ffffff10 : #0000000a));
+    property <color> fg-primary: root.dark-mode ? #faf6f1 : #1c1917;
+    property <color> fg-muted: root.is-cyber
+        ? (root.dark-mode ? #9cc2e4 : #3b5e80)
+        : (root.is-vinyl
+            ? (root.dark-mode ? #d6c2b0 : #6b5344)
+            : (root.is-minimal
+                ? (root.dark-mode ? #a1a1aa : #52525b)
+                : (root.dark-mode ? #c7bcc9 : #5e4f4b)));
+    property <color> play-fg: root.dark-mode ? #0b0e14 : #fffaf5;
+    property <string> display-lyric: root.active-lyric != "" ? root.active-lyric : root.lyric-status;
+
+    property <float> look-x: 0.0;
+    property <float> look-y: 0.0;
+    property <bool> like-hovered: false;
+    property <bool> treat-hovered: false;
+
+    property <bool> h-cover: false;
+    property <bool> h-title: false;
+    property <bool> h-kuro: false;
+    property <bool> h-treat: false;
+    property <bool> h-seek: false;
+    property <bool> h-like: false;
+    property <bool> h-prev: false;
+    property <bool> h-play: false;
+    property <bool> h-next: false;
+
+    changed show-expanded => {
+        if !root.show-expanded {
+            root.h-cover = false;
+            root.h-title = false;
+            root.h-treat = false;
+            root.h-seek = false;
+            root.h-like = false;
+            root.h-prev = false;
+            root.h-play = false;
+            root.h-next = false;
+            root.like-hovered = false;
+            root.treat-hovered = false;
+        }
+    }
+
+    property <bool> pointer-inside: shell-area.has-hover
+        || root.h-cover
+        || root.h-title
+        || root.h-kuro
+        || root.h-treat
+        || root.h-seek
+        || root.h-like
+        || root.h-prev
+        || root.h-play
+        || root.h-next;
+    changed pointer-inside => { root.pointer-inside-changed(self.pointer-inside); }
+
+    callback pointer-inside-changed(bool);
+    callback toggle-play();
+    callback prev-track();
+    callback next-track();
+    callback toggle-like();
+    callback seek-ratio(float);
+    callback open-main();
+    callback kuro-zone-clicked(int);
+    callback kuro-rub-moved(float, float);
+    callback kuro-squish-changed(float, float);
+    callback kuro-squish-released();
+    callback feed-treat();
+
+    background: root.draw-shell ? root.glass-bg : transparent;
+    border-top-left-radius: root.draw-shell
+        ? ((root.island-floating || !root.is-top-snap) ? root.r-outer : 0px)
+        : 0px;
+    border-top-right-radius: root.draw-shell
+        ? ((root.island-floating || !root.is-top-snap) ? root.r-outer : 0px)
+        : 0px;
+    border-bottom-left-radius: root.draw-shell
+        ? ((root.island-floating || root.is-top-snap) ? root.r-outer : 0px)
+        : 0px;
+    border-bottom-right-radius: root.draw-shell
+        ? ((root.island-floating || root.is-top-snap) ? root.r-outer : 0px)
+        : 0px;
+    border-width: root.draw-shell ? 1px : 0px;
+    border-color: root.shell-rim;
+    clip: root.draw-shell;
+
+    // Global cursor-tracking surface (`PointerEventKind.move` fires on hover without pressing!)
+    shell-area := TouchArea {
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move {
+                root.look-x = clamp((self.mouse-x - (parent.width - 68px)) / 140px, -1.0, 1.0);
+                root.look-y = clamp((self.mouse-y - (root.show-expanded ? 54px : 23px)) / 68px, -1.0, 1.0);
+            }
+        }
+    }
+
+    // =========================================================================
+    // COMPACT MODE (364 x 46 px) — 4 Distinct Compact Pills / Notches!
+    // =========================================================================
+
+    // Compact 1: NYANKO COZY
+    if !root.show-expanded && !root.is-vinyl && !root.is-cyber && !root.is-minimal : HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 30px; height: 30px; border-radius: 9px;
+            background: root.dark-mode ? #23202ecc : #ece2d6cc;
+            clip: true;
+            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-muted; }
+            CoverOpenOverlay { shown: ny-c-cov.has-hover; show-label: false; icon-size: 13px; }
+            ny-c-cov := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.h-cover = self.has-hover; }
+                clicked => { root.open-main(); }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            Text {
+                text: root.active-lyric != "" ? root.active-lyric : root.track-title;
+                font-size: 12px; font-weight: 700;
+                color: root.active-lyric != "" ? root.eff-accent : root.fg-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.active-lyric != "" ? root.track-title : root.track-artist;
+                font-size: 9.5px; color: root.fg-muted; overflow: elide;
+            }
+        }
+
+        DotEqualizer {
+            y: (parent.height - self.height) / 2; height: 14px;
+            is-playing: root.is-playing; beat-toggle: root.beat-toggle;
+            active-color: root.eff-accent; idle-color: root.dark-mode ? #ffffff36 : #00000028;
+        }
+
+        KuroNyanko {
+            y: (parent.height - self.height) / 2; width: 28px; height: 26px; compact: true;
+            is-playing: root.is-playing; reaction-kind: root.reaction-kind;
+            look-x: root.look-x; look-y: root.look-y; led-accent: root.eff-accent;
+            hover-changed(h) => { root.h-kuro = h; }
+            zone-clicked(z) => { root.kuro-zone-clicked(z); }
+        }
+    }
+
+    // Compact 2: VINYL TURNTABLE (Spinning mini disc + inline Quick Play button!)
+    if !root.show-expanded && root.is-vinyl : HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 11px;
+        spacing: 9px;
+
+        SpinningVinylPlatter {
+            y: (parent.height - self.height) / 2;
+            width: 32px; height: 32px; compact: true;
+            is-playing: root.is-playing;
+            spin-deg: root.spin-deg;
+            has-vinyl-cover: root.has-vinyl-cover;
+            vinyl-cover: root.vinyl-cover;
+            has-cover: root.has-cover;
+            cover: root.cover;
+            accent-color: root.eff-accent;
+            hover-changed(h) => { root.h-cover = h; }
+            clicked => { root.open-main(); }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            Text {
+                text: root.active-lyric != "" ? root.active-lyric : root.track-title;
+                font-size: 12px; font-weight: 700;
+                color: root.active-lyric != "" ? root.eff-accent : root.fg-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.track-title + " • " + root.elapsed-label;
+                font-size: 9.5px; color: root.fg-muted; overflow: elide;
+            }
+        }
+
+        // Quick inline Play/Pause right on compact Vinyl pill!
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 26px; height: 26px; border-radius: 999px;
+            background: root.eff-accent;
+            if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
+            if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.play-fg; }
+            TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.h-play = self.has-hover; }
+                clicked => { root.toggle-play(); }
+            }
+        }
+
+        KuroNyanko {
+            y: (parent.height - self.height) / 2; width: 26px; height: 24px; compact: true;
+            is-playing: root.is-playing; reaction-kind: root.reaction-kind;
+            look-x: root.look-x; look-y: root.look-y; led-accent: root.eff-accent;
+            hover-changed(h) => { root.h-kuro = h; }
+            zone-clicked(z) => { root.kuro-zone-clicked(z); }
+        }
+    }
+
+    // Compact 3: PULSE DECK (`cyber`) — Cover + 6-bar Live Wave Spectrum + Lyric + Timecode!
+    if !root.show-expanded && root.is-cyber : HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 9px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 30px; height: 30px; border-radius: 8px;
+            background: root.dark-mode ? #122033 : #d9ecf8;
+            border-width: 1px; border-color: pd-c-cov.has-hover ? root.eff-accent : root.eff-accent.with-alpha(0.45);
+            clip: true;
+            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.eff-accent; }
+            CoverOpenOverlay { shown: pd-c-cov.has-hover; show-label: false; icon-size: 13px; }
+            pd-c-cov := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.h-cover = self.has-hover; }
+                clicked => { root.open-main(); }
+            }
+        }
+
+        LiveSpectrumBars {
+            y: (parent.height - self.height) / 2;
+            height: 20px;
+            compact: true;
+            is-playing: root.is-playing;
+            wave-tick: root.wave-tick;
+            active-color: root.eff-accent;
+            idle-color: root.dark-mode ? #ffffff30 : #00000024;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            Text {
+                text: root.active-lyric != "" ? root.active-lyric : root.track-title;
+                font-size: 12px; font-weight: 700;
+                color: root.fg-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.track-title + " · " + root.elapsed-label;
+                font-size: 9.5px; color: root.eff-accent; overflow: elide;
+            }
+        }
+
+        KuroNyanko {
+            y: (parent.height - self.height) / 2; width: 26px; height: 24px; compact: true;
+            is-playing: root.is-playing; reaction-kind: root.reaction-kind;
+            look-x: root.look-x; look-y: root.look-y; led-accent: root.eff-accent;
+            hover-changed(h) => { root.h-kuro = h; }
+            zone-clicked(z) => { root.kuro-zone-clicked(z); }
+        }
+    }
+
+    // Compact 4: LYRIC CINEMA (`minimal`) — Ultra-clean spacious single-line Lyric pill!
+    if !root.show-expanded && root.is-minimal : HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 24px; height: 24px; border-radius: 999px;
+            background: root.dark-mode ? #27272a : #e4e4e7;
+            clip: true;
+            if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+            if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 11px; tint: root.fg-muted; }
+            CoverOpenOverlay { shown: min-c-cov.has-hover; show-label: false; icon-size: 11px; }
+            min-c-cov := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.h-cover = self.has-hover; }
+                clicked => { root.open-main(); }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.active-lyric != "" ? root.active-lyric : (root.track-title + " — " + root.track-artist);
+            font-size: 12.5px;
+            font-weight: 600;
+            color: root.fg-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Whisper-quiet 3-line Zen indicator
+        HorizontalLayout {
+            y: (parent.height - self.height) / 2;
+            height: 12px; spacing: 2.5px; alignment: center;
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 10px : 5px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 5px : 12px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 9px : 4px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
+        }
+
+        KuroNyanko {
+            y: (parent.height - self.height) / 2; width: 25px; height: 23px; compact: true;
+            is-playing: root.is-playing; reaction-kind: root.reaction-kind;
+            look-x: root.look-x; look-y: root.look-y; led-accent: root.eff-accent;
+            hover-changed(h) => { root.h-kuro = h; }
+            zone-clicked(z) => { root.kuro-zone-clicked(z); }
+        }
+    }
+
+    // =========================================================================
+    // EXPANDED THEME 1: NYANKO COZY (`nyanko`) — Balanced Frosted Companion
+    // =========================================================================
+    if root.show-expanded && !root.is-vinyl && !root.is-cyber && !root.is-minimal : VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 88px; spacing: 14px;
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 78px; height: 78px; border-radius: 15px;
+                background: root.dark-mode ? #23202ecc : #ece2d6cc;
+                border-width: 1px; border-color: ny-cov.has-hover ? root.eff-accent : root.shell-rim;
+                clip: true;
+                if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 26px; tint: root.fg-muted; }
+                CoverOpenOverlay {
+                    shown: ny-cov.has-hover;
+                    show-label: true;
+                    icon-size: 14px;
+                    badge-rim: root.eff-accent.with-alpha(0.75);
+                }
+                ny-cov := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.h-cover = self.has-hover; if self.has-hover { root.look-x = -1.0; root.look-y = 0.0; } }
+                    clicked => { root.open-main(); }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 4px;
+                ClickableTrackTitle {
+                    text: root.track-title;
+                    font-size: 15px;
+                    icon-size: 11px;
+                    text-color: root.fg-primary;
+                    hover-color: root.eff-accent;
+                    hover-changed(h) => { root.h-title = h; if h { root.look-x = -0.65; root.look-y = -0.35; } }
+                    clicked => { root.open-main(); }
+                }
+                Text { text: root.track-artist; font-size: 11px; color: root.fg-muted; overflow: elide; }
+
+                HorizontalLayout {
+                    height: 34px; spacing: 7px; alignment: start;
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode;
+                        hover-changed(h) => { root.h-prev = h; if h { root.look-x = -0.8; root.look-y = 0.45; } }
+                        clicked => { root.prev-track(); }
+                        SkipPrevIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                    }
+                    Rectangle {
+                        y: (parent.height - self.height) / 2; width: 32px; height: 32px; border-radius: 999px; background: root.eff-accent;
+                        if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                        if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { root.h-play = self.has-hover; if self.has-hover { root.look-x = -0.6; root.look-y = 0.5; } }
+                            clicked => { root.toggle-play(); }
+                        }
+                    }
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode;
+                        hover-changed(h) => { root.h-next = h; if h { root.look-x = -0.4; root.look-y = 0.45; } }
+                        clicked => { root.next-track(); }
+                        SkipNextIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                    }
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode; active: root.is-liked;
+                        hover-changed(h) => { root.h-like = h; root.like-hovered = h; if h { root.look-x = -0.25; root.look-y = 0.45; } }
+                        clicked => { root.toggle-like(); }
+                        HeartIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; filled: root.is-liked; tint: root.is-liked ? #fb7185 : root.fg-muted; }
+                    }
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode; active: root.treat-phase > 0;
+                        hover-changed(h) => { root.h-treat = h; root.treat-hovered = h; if h { root.look-x = -0.1; root.look-y = 0.45; } }
+                        clicked => { root.feed-treat(); }
+                        Path {
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                            width: 15px; height: 9.5px; viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 16;
+                            fill: (root.treat-hovered || root.treat-phase > 0) ? #fb923c : root.fg-muted;
+                            commands: "M 7 8 C 11 2 21 2 26 8 C 21 14 11 14 7 8 Z M 7 8 L 1.5 3.5 L 3 8 L 1.5 12.5 Z";
+                        }
+                    }
+                }
+            }
+
+            KuroNyanko {
+                width: 108px; height: 88px; compact: false;
+                is-playing: root.is-playing; reaction-kind: root.reaction-kind; pet-level: root.pet-level;
+                treat-phase: root.treat-phase; like-hovered: root.like-hovered; treat-hovered: root.treat-hovered;
+                beat-toggle: root.beat-toggle; rub-wiggle: root.rub-wiggle;
+                look-x: root.look-x; look-y: root.look-y; drag-pull-x: root.drag-pull-x; drag-pull-y: root.drag-pull-y;
+                led-accent: root.eff-accent;
+                hover-changed(h) => { root.h-kuro = h; }
+                zone-clicked(z) => { root.kuro-zone-clicked(z); }
+                rub-moved(nx, ny) => { root.look-x = nx; root.look-y = ny; root.kuro-rub-moved(nx, ny); }
+                squish-changed(px, py) => { root.kuro-squish-changed(px, py); }
+                squish-released => { root.kuro-squish-released(); }
+            }
+        }
+
+        Rectangle {
+            height: 30px; border-radius: 10px; background: root.surface-inset; clip: true;
+            if root.active-lyric != "" && root.lyric-progress > 0.0 : Rectangle {
+                x: 0px; y: parent.height - 2px;
+                width: parent.width * clamp(root.lyric-progress, 0.0, 1.0);
+                height: 2px; background: root.eff-accent.with-alpha(0.85);
+            }
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                Rectangle { y: (parent.height - self.height) / 2; width: 5px; height: 5px; border-radius: 99px; background: root.active-lyric != "" ? root.eff-accent : root.fg-muted; }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.display-lyric != "" ? root.display-lyric : "No synced lyrics";
+                    font-size: 12px; font-weight: root.active-lyric != "" ? 600 : 400;
+                    color: root.active-lyric != "" ? root.fg-primary : root.fg-muted;
+                    vertical-alignment: center; overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            height: 18px; spacing: 8px;
+            Text { text: root.elapsed-label; font-size: 10px; font-weight: 500; color: root.fg-muted; vertical-alignment: center; width: 28px; }
+            Rectangle {
+                horizontal-stretch: 1; height: 18px; background: transparent;
+                Rectangle {
+                    x: 0px; y: (parent.height - self.height) / 2;
+                    width: parent.width; height: ny-seek.has-hover ? 5.5px : 3.5px;
+                    border-radius: 99px; background: root.dark-mode ? #ffffff22 : #00000018;
+                    animate height { duration: 110ms; }
+                    Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.progress-ratio, 0.0, 1.0); height: parent.height; border-radius: 99px; background: root.eff-accent; }
+                }
+                if ny-seek.has-hover && root.has-track : Rectangle {
+                    x: clamp(parent.width * clamp(root.progress-ratio, 0.0, 1.0) - 5px, 0px, parent.width - 10px);
+                    y: (parent.height - self.height) / 2;
+                    width: 10px; height: 10px; border-radius: 99px; background: #ffffff; border-width: 2px; border-color: root.eff-accent;
+                }
+                ny-seek := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.h-seek = self.has-hover; }
+                    pointer-event(ev) => {
+                        if ev.kind == PointerEventKind.move && self.width > 1px {
+                            root.look-x = clamp((self.mouse-x / self.width) * 1.9 - 1.15, -1.0, 0.8);
+                            root.look-y = 0.85;
+                        }
+                    }
+                    clicked => { if root.has-track && self.width > 1px { root.seek-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); } }
+                }
+            }
+            Text { text: root.duration-label; font-size: 10px; font-weight: 500; color: root.fg-muted; horizontal-alignment: right; vertical-alignment: center; width: 28px; }
+        }
+    }
+
+    // =========================================================================
+    // EXPANDED THEME 2: VINYL TURNTABLE (`vinyl`) — Asymmetric Hi-Fi Deck!
+    // Left Hero: Giant 114px Spinning Vinyl Platter + Pivoting Tonearm
+    // Right Deck: Title + Cozy Kuro (top) -> Warm Lyric Strip (mid) -> Analog Seek + Brass Controls (bot)
+    // =========================================================================
+    if root.show-expanded && root.is-vinyl : HorizontalLayout {
+        padding-left: 12px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px;
+        spacing: 14px;
+
+        // Left Stage: Giant Spinning Vinyl Turntable + Mechanical Pivoting Tonearm
+        SpinningVinylPlatter {
+            y: (parent.height - self.height) / 2;
+            width: 132px;
+            height: 126px;
+            compact: false;
+            is-playing: root.is-playing;
+            spin-deg: root.spin-deg;
+            has-vinyl-cover: root.has-vinyl-cover;
+            vinyl-cover: root.vinyl-cover;
+            has-cover: root.has-cover;
+            cover: root.cover;
+            accent-color: root.eff-accent;
+            hover-changed(h) => { root.h-cover = h; if h { root.look-x = -1.0; root.look-y = 0.1; } }
+            clicked => { root.open-main(); }
+        }
+
+        // Right Console: Warm Analog Hi-Fi Deck
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 7px;
+            alignment: center;
+
+            // Top row: Track Info + Compact Interactive Kuro
+            HorizontalLayout {
+                height: 54px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 2px;
+
+                    ClickableTrackTitle {
+                        text: root.track-title;
+                        font-size: 15.5px;
+                        icon-size: 11px;
+                        text-color: root.fg-primary;
+                        hover-color: root.eff-accent;
+                        hover-changed(h) => { root.h-title = h; if h { root.look-x = -0.55; root.look-y = -0.35; } }
+                        clicked => { root.open-main(); }
+                    }
+                    Text {
+                        text: root.track-artist;
+                        font-size: 11px;
+                        color: root.fg-muted;
+                        overflow: elide;
+                    }
+                }
+
+                KuroNyanko {
+                    width: 60px;
+                    height: 52px;
+                    compact: false;
+                    mini: true;
+                    is-playing: root.is-playing;
+                    reaction-kind: root.reaction-kind;
+                    pet-level: root.pet-level;
+                    treat-phase: root.treat-phase;
+                    like-hovered: root.like-hovered;
+                    treat-hovered: root.treat-hovered;
+                    beat-toggle: root.beat-toggle;
+                    rub-wiggle: root.rub-wiggle;
+                    look-x: root.look-x;
+                    look-y: root.look-y;
+                    drag-pull-x: root.drag-pull-x;
+                    drag-pull-y: root.drag-pull-y;
+                    led-accent: root.eff-accent;
+                    hover-changed(h) => { root.h-kuro = h; }
+                    zone-clicked(z) => { root.kuro-zone-clicked(z); }
+                    rub-moved(nx, ny) => { root.look-x = nx; root.look-y = ny; root.kuro-rub-moved(nx, ny); }
+                    squish-changed(px, py) => { root.kuro-squish-changed(px, py); }
+                    squish-released => { root.kuro-squish-released(); }
+                }
+            }
+
+            // Middle: Open warm lyric ribbon (clean, zero heavy box)
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.display-lyric != "" ? root.display-lyric : "Drop the needle to hear synced lyrics";
+                    font-size: 12px;
+                    font-weight: root.active-lyric != "" ? 600 : 400;
+                    color: root.active-lyric != "" ? root.eff-accent : root.fg-muted;
+                    overflow: elide;
+                }
+                // Warm scrubbable analog progress track
+                HorizontalLayout {
+                    height: 16px;
+                    spacing: 7px;
+                    Text { text: root.elapsed-label; font-size: 9.5px; color: root.fg-muted; vertical-alignment: center; width: 26px; }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 16px; background: transparent;
+                        Rectangle {
+                            x: 0px; y: (parent.height - self.height) / 2;
+                            width: parent.width; height: vn-seek.has-hover ? 5px : 3px;
+                            border-radius: 99px; background: root.dark-mode ? #fbbf2424 : #b4530920;
+                            animate height { duration: 110ms; }
+                            Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.progress-ratio, 0.0, 1.0); height: parent.height; border-radius: 99px; background: root.eff-accent; }
+                        }
+                        if vn-seek.has-hover && root.has-track : Rectangle {
+                            x: clamp(parent.width * clamp(root.progress-ratio, 0.0, 1.0) - 4.5px, 0px, parent.width - 9px);
+                            y: (parent.height - self.height) / 2;
+                            width: 9px; height: 9px; border-radius: 99px; background: #fffbeb; border-width: 2px; border-color: root.eff-accent;
+                        }
+                        vn-seek := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { root.h-seek = self.has-hover; }
+                            clicked => { if root.has-track && self.width > 1px { root.seek-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); } }
+                        }
+                    }
+                    Text { text: root.duration-label; font-size: 9.5px; color: root.fg-muted; horizontal-alignment: right; vertical-alignment: center; width: 26px; }
+                }
+            }
+
+            // Bottom: Tactile Analog Deck Controls (Wide Brass Play Pill!)
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode;
+                        hover-changed(h) => { root.h-prev = h; }
+                        clicked => { root.prev-track(); }
+                        SkipPrevIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                    }
+                    // Wide signature brass Play/Pause pill
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 58px; height: 30px; border-radius: 999px;
+                        background: root.eff-accent;
+                        HorizontalLayout {
+                            alignment: center; spacing: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                if root.is-playing : PauseIcon { icon-size: 13px; tint: root.play-fg; }
+                                if !root.is-playing : PlayIcon { icon-size: 13px; tint: root.play-fg; }
+                            }
+                            Text {
+                                text: root.is-playing ? "Pause" : "Play";
+                                font-size: 10.5px; font-weight: 800; color: root.play-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { root.h-play = self.has-hover; }
+                            clicked => { root.toggle-play(); }
+                        }
+                    }
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode;
+                        hover-changed(h) => { root.h-next = h; }
+                        clicked => { root.next-track(); }
+                        SkipNextIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode; active: root.is-liked;
+                        hover-changed(h) => { root.h-like = h; root.like-hovered = h; }
+                        clicked => { root.toggle-like(); }
+                        HeartIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13.5px; filled: root.is-liked; tint: root.is-liked ? #fb7185 : root.fg-muted; }
+                    }
+                    IslandGlassBtn {
+                        y: (parent.height - self.height) / 2; size: 28px; dark-mode: root.dark-mode; active: root.treat-phase > 0;
+                        hover-changed(h) => { root.h-treat = h; root.treat-hovered = h; }
+                        clicked => { root.feed-treat(); }
+                        Path {
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                            width: 15px; height: 9.5px; viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 16;
+                            fill: (root.treat-hovered || root.treat-phase > 0) ? #fb923c : root.fg-muted;
+                            commands: "M 7 8 C 11 2 21 2 26 8 C 21 14 11 14 7 8 Z M 7 8 L 1.5 3.5 L 3 8 L 1.5 12.5 Z";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // EXPANDED THEME 3: PULSE DECK (`cyber`) — Living 14-Bar Wave Spectrum + Bottom Split Dock!
+    // Zero eyebrow kickers, zero one-sided bars — pure rhythmic audio deck!
+    // =========================================================================
+    if root.show-expanded && root.is-cyber : VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 10px;
+        spacing: 9px;
+
+        // Top Stage: Cover + Track Title + LIVING 14-BAR SPECTRUM + Interactive Kuro!
+        HorizontalLayout {
+            height: 78px;
+            spacing: 12px;
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 70px; height: 70px; border-radius: 12px;
+                background: root.dark-mode ? #122033 : #d9ecf8;
+                border-width: 1px; border-color: pd-cov.has-hover ? root.eff-accent : root.shell-rim;
+                clip: true;
+                if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 24px; tint: root.eff-accent; }
+                CoverOpenOverlay {
+                    shown: pd-cov.has-hover;
+                    show-label: true;
+                    icon-size: 14px;
+                    badge-rim: root.eff-accent.with-alpha(0.75);
+                }
+                pd-cov := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.h-cover = self.has-hover; if self.has-hover { root.look-x = -1.0; root.look-y = 0.0; } }
+                    clicked => { root.open-main(); }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 4px;
+
+                ClickableTrackTitle {
+                    text: root.track-title;
+                    font-size: 15px;
+                    icon-size: 11px;
+                    text-color: root.fg-primary;
+                    hover-color: root.eff-accent;
+                    hover-changed(h) => { root.h-title = h; if h { root.look-x = -0.65; root.look-y = -0.35; } }
+                    clicked => { root.open-main(); }
+                }
+                Text { text: root.track-artist; font-size: 11px; color: root.fg-muted; overflow: elide; }
+
+                // Living 14-bar audio spectrum visualizer right inside the hero stage!
+                LiveSpectrumBars {
+                    height: 24px;
+                    compact: false;
+                    is-playing: root.is-playing;
+                    wave-tick: root.wave-tick;
+                    active-color: root.eff-accent;
+                    idle-color: root.dark-mode ? #ffffff24 : #0000001e;
+                }
+            }
+
+            KuroNyanko {
+                width: 96px; height: 78px; compact: false;
+                is-playing: root.is-playing; reaction-kind: root.reaction-kind; pet-level: root.pet-level;
+                treat-phase: root.treat-phase; like-hovered: root.like-hovered; treat-hovered: root.treat-hovered;
+                beat-toggle: root.beat-toggle; rub-wiggle: root.rub-wiggle;
+                look-x: root.look-x; look-y: root.look-y; drag-pull-x: root.drag-pull-x; drag-pull-y: root.drag-pull-y;
+                led-accent: root.eff-accent;
+                hover-changed(h) => { root.h-kuro = h; }
+                zone-clicked(z) => { root.kuro-zone-clicked(z); }
+                rub-moved(nx, ny) => { root.look-x = nx; root.look-y = ny; root.kuro-rub-moved(nx, ny); }
+                squish-changed(px, py) => { root.kuro-squish-changed(px, py); }
+                squish-released => { root.kuro-squish-released(); }
+            }
+        }
+
+        // Middle: Clean floating synced lyric ribbon (full borderless pill with subtle karaoke sweep)
+        Rectangle {
+            height: 28px;
+            border-radius: 999px;
+            background: root.surface-inset;
+            clip: true;
+
+            if root.active-lyric != "" && root.lyric-progress > 0.0 : Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width * clamp(root.lyric-progress, 0.0, 1.0);
+                height: parent.height;
+                background: root.eff-accent.with-alpha(root.dark-mode ? 0.14 : 0.12);
+            }
+
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                Rectangle { y: (parent.height - self.height) / 2; width: 6px; height: 6px; border-radius: 99px; background: root.active-lyric != "" ? root.eff-accent : root.fg-muted; }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.display-lyric != "" ? root.display-lyric : "No synced lyrics";
+                    font-size: 11.5px; font-weight: root.active-lyric != "" ? 600 : 400;
+                    color: root.active-lyric != "" ? root.fg-primary : root.fg-muted;
+                    vertical-alignment: center; overflow: elide;
+                }
+                Text {
+                    text: root.elapsed-label + " / " + root.duration-label;
+                    font-size: 9.5px; font-weight: 600; color: root.fg-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Bottom: Full-Width Split Transport Dock (Controls Left | Scrub Pill Center | Like & Fish Right!)
+        HorizontalLayout {
+            height: 32px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 4px;
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 28px; corner-radius: 9px; dark-mode: root.dark-mode;
+                    hover-changed(h) => { root.h-prev = h; }
+                    clicked => { root.prev-track(); }
+                    SkipPrevIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2; width: 34px; height: 28px; border-radius: 9px; background: root.eff-accent;
+                    if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                    if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.play-fg; }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.h-play = self.has-hover; }
+                        clicked => { root.toggle-play(); }
+                    }
+                }
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 28px; corner-radius: 9px; dark-mode: root.dark-mode;
+                    hover-changed(h) => { root.h-next = h; }
+                    clicked => { root.next-track(); }
+                    SkipNextIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 14px; tint: root.fg-primary; }
+                }
+            }
+
+            // Center interactive scrub bar
+            Rectangle {
+                horizontal-stretch: 1; height: 32px; background: transparent;
+                Rectangle {
+                    x: 0px; y: (parent.height - self.height) / 2;
+                    width: parent.width; height: pd-seek.has-hover ? 6px : 4px;
+                    border-radius: 99px; background: root.dark-mode ? #ffffff1e : #00000016;
+                    animate height { duration: 110ms; }
+                    Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.progress-ratio, 0.0, 1.0); height: parent.height; border-radius: 99px; background: root.eff-accent; }
+                }
+                if pd-seek.has-hover && root.has-track : Rectangle {
+                    x: clamp(parent.width * clamp(root.progress-ratio, 0.0, 1.0) - 5px, 0px, parent.width - 10px);
+                    y: (parent.height - self.height) / 2;
+                    width: 10px; height: 10px; border-radius: 99px; background: #ffffff; border-width: 2px; border-color: root.eff-accent;
+                }
+                pd-seek := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.h-seek = self.has-hover; }
+                    clicked => { if root.has-track && self.width > 1px { root.seek-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); } }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 28px; corner-radius: 9px; dark-mode: root.dark-mode; active: root.is-liked;
+                    hover-changed(h) => { root.h-like = h; root.like-hovered = h; }
+                    clicked => { root.toggle-like(); }
+                    HeartIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13.5px; filled: root.is-liked; tint: root.is-liked ? #fb7185 : root.fg-muted; }
+                }
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 28px; corner-radius: 9px; dark-mode: root.dark-mode; active: root.treat-phase > 0;
+                    hover-changed(h) => { root.h-treat = h; root.treat-hovered = h; }
+                    clicked => { root.feed-treat(); }
+                    Path {
+                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                        width: 15px; height: 9.5px; viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 16;
+                        fill: (root.treat-hovered || root.treat-phase > 0) ? #fb923c : root.fg-muted;
+                        commands: "M 7 8 C 11 2 21 2 26 8 C 21 14 11 14 7 8 Z M 7 8 L 1.5 3.5 L 3 8 L 1.5 12.5 Z";
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // EXPANDED THEME 4: LYRIC CINEMA (`minimal`) — Balanced Editorial Karaoke + Whisper Footer!
+    // Top: Full-Width 2-Line Editorial Hero Lyrics + Kuro flush right -> ONE 2px Hairline -> Clean 3-Zone Footer!
+    // =========================================================================
+    if root.show-expanded && root.is-minimal : VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 10px;
+        spacing: 8px;
+
+        // Upper Hero Stage (96px): Wide 2-line open editorial lyrics (full width minus Kuro) + Kuro anchored right
+        HorizontalLayout {
+            vertical-stretch: 1;
+            min-width: 0px;
+            spacing: 12px;
+
+            VerticalLayout {
+                width: max(160px, parent.width - 114px);
+                alignment: center;
+                spacing: 5px;
+
+                Text {
+                    width: 100%;
+                    text: root.display-lyric != "" ? root.display-lyric : "No synced lyrics for this track";
+                    font-size: 16.5px;
+                    font-weight: root.active-lyric != "" ? 700 : 500;
+                    color: root.active-lyric != "" ? root.fg-primary : root.fg-muted;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    width: 100%;
+                    text: (root.is-playing ? "Live lyrics" : "Paused") + "  ·  " + root.elapsed-label + " / " + root.duration-label;
+                    font-size: 10.5px;
+                    color: root.fg-muted;
+                    overflow: elide;
+                }
+            }
+
+            KuroNyanko {
+                width: 100px; height: 84px; compact: false;
+                is-playing: root.is-playing; reaction-kind: root.reaction-kind; pet-level: root.pet-level;
+                treat-phase: root.treat-phase; like-hovered: root.like-hovered; treat-hovered: root.treat-hovered;
+                beat-toggle: root.beat-toggle; rub-wiggle: root.rub-wiggle;
+                look-x: root.look-x; look-y: root.look-y; drag-pull-x: root.drag-pull-x; drag-pull-y: root.drag-pull-y;
+                led-accent: root.eff-accent;
+                hover-changed(h) => { root.h-kuro = h; }
+                zone-clicked(z) => { root.kuro-zone-clicked(z); }
+                rub-moved(nx, ny) => { root.look-x = nx; root.look-y = ny; root.kuro-rub-moved(nx, ny); }
+                squish-changed(px, py) => { root.kuro-squish-changed(px, py); }
+                squish-released => { root.kuro-squish-released(); }
+            }
+        }
+
+        // Single clean edge-to-edge whisper-thin 2px scrubbable progress hairline
+        Rectangle {
+            height: 10px; background: transparent;
+            Rectangle {
+                x: 0px; y: (parent.height - self.height) / 2;
+                width: parent.width; height: min-seek.has-hover ? 4px : 2px;
+                border-radius: 99px; background: root.dark-mode ? #ffffff1c : #00000016;
+                animate height { duration: 110ms; }
+                Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.progress-ratio, 0.0, 1.0); height: parent.height; border-radius: 99px; background: root.eff-accent; }
+            }
+            min-seek := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.h-seek = self.has-hover; }
+                clicked => { if root.has-track && self.width > 1px { root.seek-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); } }
+            }
+        }
+
+        // Symmetrical minimal footer ribbon: [Mini Cover + Title] | [Centered Transport] | [Heart + Fish]
+        HorizontalLayout {
+            height: 34px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 8px;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 28px; height: 28px; border-radius: 7px;
+                    background: root.dark-mode ? #232329 : #e4e4e7;
+                    border-width: 1px; border-color: min-cov.has-hover ? root.eff-accent : root.shell-rim;
+                    clip: true;
+                    if root.has-cover : Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
+                    if !root.has-cover : MusicNoteIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12px; tint: root.fg-muted; }
+                    CoverOpenOverlay { shown: min-cov.has-hover; show-label: false; icon-size: 13px; }
+                    min-cov := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.h-cover = self.has-hover; }
+                        clicked => { root.open-main(); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 0px;
+                    ClickableTrackTitle {
+                        text: root.track-title;
+                        font-size: 12px;
+                        icon-size: 10px;
+                        text-color: root.fg-primary;
+                        hover-color: root.dark-mode ? #ffffff : #09090b;
+                        show-underline: true;
+                        hover-changed(h) => { root.h-title = h; }
+                        clicked => { root.open-main(); }
+                    }
+                    Text { text: root.track-artist; font-size: 10px; color: root.fg-muted; overflow: elide; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 26px; dark-mode: root.dark-mode;
+                    hover-changed(h) => { root.h-prev = h; }
+                    clicked => { root.prev-track(); }
+                    SkipPrevIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                }
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 29px; dark-mode: root.dark-mode; active: true; active-rim: root.eff-accent.with-alpha(0.45);
+                    hover-changed(h) => { root.h-play = h; }
+                    clicked => { root.toggle-play(); }
+                    if root.is-playing : PauseIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                    if !root.is-playing : PlayIcon { x: (parent.width - self.width) / 2 + 1px; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                }
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 26px; dark-mode: root.dark-mode;
+                    hover-changed(h) => { root.h-next = h; }
+                    clicked => { root.next-track(); }
+                    SkipNextIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 13px; tint: root.fg-primary; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 26px; dark-mode: root.dark-mode; active: root.is-liked;
+                    hover-changed(h) => { root.h-like = h; root.like-hovered = h; }
+                    clicked => { root.toggle-like(); }
+                    HeartIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-size: 12.5px; filled: root.is-liked; tint: root.is-liked ? #fb7185 : root.fg-muted; }
+                }
+                IslandGlassBtn {
+                    y: (parent.height - self.height) / 2; size: 26px; dark-mode: root.dark-mode; active: root.treat-phase > 0;
+                    hover-changed(h) => { root.h-treat = h; root.treat-hovered = h; }
+                    clicked => { root.feed-treat(); }
+                    Path {
+                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                        width: 14px; height: 9px; viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 16;
+                        fill: (root.treat-hovered || root.treat-phase > 0) ? #fb923c : root.fg-muted;
+                        commands: "M 7 8 C 11 2 21 2 26 8 C 21 14 11 14 7 8 Z M 7 8 L 1.5 3.5 L 3 8 L 1.5 12.5 Z";
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Borderless, always-on-top frosted-glass Dynamic Island OS window.
+/// Always uses full-bleed `surface.glass-bg` on `Window.background` (never `transparent`)
+/// so Wayland `softbuffer` (`Xrgb8888`) NEVER displays black corner triangles!
+/// Docked Notch mode uses OS edge-tuck padding (`edge-tuck-top`/`bottom`) on Linux Hyprland
+/// and native Win32 `SetWindowRgn` concave flare ears (`edge-pad-x`) on Windows.
+export component LyraIslandWindow inherits Window {
+    title: "Lyra Island";
+    no-frame: true;
+    always-on-top: true;
+
+    in-out property <bool> dark-mode: true;
+    in-out property <string> island-theme: "nyanko";
+    in-out property <string> glass-style: "frosted";
+    in-out property <float> glass-opacity: 0.82;
+    in-out property <string> blur-mode: "frosted";
+    in-out property <bool> island-floating: false;
+    in-out property <bool> is-top-snap: true;
+    in-out property <length> edge-tuck-top: 0px;
+    in-out property <length> edge-tuck-bottom: 0px;
+    in-out property <length> edge-pad-x: 0px;
+    in-out property <bool> is-playing: false;
+    in-out property <bool> is-liked: false;
+    in-out property <bool> has-track: false;
+    in-out property <bool> has-cover: false;
+    in-out property <image> cover;
+    in-out property <bool> has-vinyl-cover: false;
+    in-out property <image> vinyl-cover;
+    in-out property <float> spin-deg: 0.0;
+    in-out property <int> wave-tick: 0;
+    in-out property <string> track-title: "Nothing playing";
+    in-out property <string> track-artist: "Lyra";
+    in-out property <string> active-lyric: "";
+    in-out property <string> lyric-status: "";
+    in-out property <float> lyric-progress: 0.0;
+    in-out property <string> elapsed-label: "0:00";
+    in-out property <string> duration-label: "0:00";
+    in-out property <float> progress-ratio: 0.0;
+    in-out property <color> accent-color: #f4a796;
+    in-out property <string> reaction-kind: "";
+    in-out property <int> pet-level: 0;
+    in-out property <int> treat-phase: 0;
+    in-out property <bool> beat-toggle: false;
+    in-out property <bool> rub-wiggle: false;
+    in-out property <float> drag-pull-x: 0.0;
+    in-out property <float> drag-pull-y: 0.0;
+
+    callback hover-changed(bool);
+    callback toggle-play();
+    callback prev-track();
+    callback next-track();
+    callback toggle-like();
+    callback seek-ratio(float);
+    callback open-main();
+    callback kuro-zone-clicked(int);
+    callback kuro-rub-moved(float, float);
+    callback kuro-squish-changed(float, float);
+    callback kuro-squish-released();
+    callback feed-treat();
+
+    preferred-width: 364px;
+    preferred-height: 46px;
+    min-width: 320px;
+    min-height: 44px;
+    max-width: 560px;
+    max-height: 224px;
+    background: surface.glass-bg;
+
+    surface := IslandContent {
+        x: root.edge-pad-x;
+        y: root.edge-tuck-top;
+        width: max(1px, parent.width - (root.edge-pad-x * 2));
+        height: max(1px, parent.height - root.edge-tuck-top - root.edge-tuck-bottom);
+        dark-mode: root.dark-mode;
+        island-theme: root.island-theme;
+        glass-style: root.glass-style;
+        glass-opacity: root.glass-opacity;
+        blur-mode: root.blur-mode;
+        island-floating: root.island-floating;
+        is-top-snap: root.is-top-snap;
+        show-expanded: self.height >= 104px;
+        draw-shell: false;
+        is-playing: root.is-playing;
+        is-liked: root.is-liked;
+        has-track: root.has-track;
+        has-cover: root.has-cover;
+        cover: root.cover;
+        has-vinyl-cover: root.has-vinyl-cover;
+        vinyl-cover: root.vinyl-cover;
+        spin-deg: root.spin-deg;
+        wave-tick: root.wave-tick;
+        track-title: root.track-title;
+        track-artist: root.track-artist;
+        active-lyric: root.active-lyric;
+        lyric-status: root.lyric-status;
+        lyric-progress: root.lyric-progress;
+        elapsed-label: root.elapsed-label;
+        duration-label: root.duration-label;
+        progress-ratio: root.progress-ratio;
+        accent-color: root.accent-color;
+        reaction-kind: root.reaction-kind;
+        pet-level: root.pet-level;
+        treat-phase: root.treat-phase;
+        beat-toggle: root.beat-toggle;
+        rub-wiggle: root.rub-wiggle;
+        drag-pull-x: root.drag-pull-x;
+        drag-pull-y: root.drag-pull-y;
+        pointer-inside-changed(inside) => { root.hover-changed(inside); }
+        toggle-play => { root.toggle-play(); }
+        prev-track => { root.prev-track(); }
+        next-track => { root.next-track(); }
+        toggle-like => { root.toggle-like(); }
+        seek-ratio(r) => { root.seek-ratio(r); }
+        open-main => { root.open-main(); }
+        kuro-zone-clicked(z) => { root.kuro-zone-clicked(z); }
+        kuro-rub-moved(nx, ny) => { root.kuro-rub-moved(nx, ny); }
+        kuro-squish-changed(px, py) => { root.kuro-squish-changed(px, py); }
+        kuro-squish-released => { root.kuro-squish-released(); }
+        feed-treat => { root.feed-treat(); }
+    }
+}

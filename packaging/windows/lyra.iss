@@ -70,3 +70,16 @@ Name: "{autodesktop}\Lyra"; Filename: "{app}\lyra.exe"; IconFilename: "{app}\lyr
 Filename: "{app}\lyra.exe"; Description: "{cm:LaunchProgram,Lyra}"; Flags: nowait postinstall skipifsilent
 ; Silent auto-update: relaunch Lyra automatically without showing any wizard.
 Filename: "{app}\lyra.exe"; Flags: nowait postinstall skipifnotsilent
+
+[Code]
+procedure SHChangeNotify(wEventId: Integer; uFlags: Cardinal; dwItem1: Cardinal; dwItem2: Cardinal);
+  external 'SHChangeNotify@shell32.dll stdcall delayload';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    // Flush Explorer/taskbar icon cache so updated full-bleed icons appear immediately after upgrade.
+    SHChangeNotify($08000000, $0000, 0, 0);
+  end;
+end;

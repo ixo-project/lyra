@@ -20,11 +20,13 @@ import { WhatsNewModal } from "whats_new_modal.slint";
 import { LibraryView, DownloadsView } from "library_views.slint";
 import { SpicyLyricsStage } from "lyrics_stage.slint";
 import { TransferView } from "transfer_view.slint";
+import { LyraIslandWindow } from "island.slint";
 
 export {
     TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
     TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
-    SearchSuggestionQueryItem, SearchSuggestionEntityItem
+    SearchSuggestionQueryItem, SearchSuggestionEntityItem,
+    LyraIslandWindow
 }
 
 export component AppWindow inherits Window {
@@ -82,7 +84,7 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-open: false;
     in-out property <string> settings-tab: "discord";
     in-out property <string> settings-search: "";
-    in property <[bool]> settings-tab-vis: [true, true, true, true, true, true, true, true, true, true, true];
+    in property <[bool]> settings-tab-vis: [true, true, true, true, true, true, true, true, true, true, true, true];
     in-out property <string> yt-dlp-path: "yt-dlp";
     in-out property <string> cookies-from-browser: "";
     in-out property <string> cookies-file: "";
@@ -153,6 +155,19 @@ export component AppWindow inherits Window {
     in-out property <bool> smooth-scrolling: true;
     in property <string> device-profile-note: "";
     in-out property <bool> close-to-tray: true;
+    in-out property <bool> island-enabled: false;
+    in-out property <bool> island-floating: false;
+    in-out property <bool> island-smart-hide: true;
+    in-out property <bool> island-auto-hide-paused: false;
+    in-out property <string> island-position: "top_center";
+    in-out property <string> island-theme: "nyanko";
+    in-out property <string> island-glass-style: "frosted";
+    in-out property <float> island-opacity: 0.82;
+    in-out property <string> island-blur-mode: "frosted";
+    in-out property <float> island-preview-spin-deg: 0.0;
+    in-out property <int> island-preview-wave-tick: 0;
+    in-out property <image> island-preview-vinyl-cover;
+    in-out property <bool> has-island-preview-vinyl-cover: false;
     in property <string> app-version: "0.1.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-channel: "stable";
@@ -350,6 +365,16 @@ export component AppWindow inherits Window {
     callback toggle-lyrics-instrumental();
     callback toggle-lyrics-romanize();
     callback toggle-close-to-tray();
+    callback toggle-island-enabled();
+    callback toggle-island-floating();
+    callback toggle-island-smart-hide();
+    callback toggle-island-auto-hide-paused();
+    callback set-island-position(string);
+    callback set-island-theme(string);
+    callback set-island-glass-style(string);
+    callback set-island-opacity(float);
+    callback set-island-blur-mode(string);
+    callback island-preview-active(bool);
     callback toggle-auto-check-updates();
     callback set-update-channel(string);
     callback check-for-updates();
@@ -1524,6 +1549,19 @@ export component AppWindow inherits Window {
             smooth-scrolling: root.smooth-scrolling;
             device-profile-note: root.device-profile-note;
             close-to-tray: root.close-to-tray;
+            island-enabled: root.island-enabled;
+            island-floating: root.island-floating;
+            island-smart-hide: root.island-smart-hide;
+            island-auto-hide-paused: root.island-auto-hide-paused;
+            island-position: root.island-position;
+            island-theme: root.island-theme;
+            island-glass-style: root.island-glass-style;
+            island-opacity: root.island-opacity;
+            island-blur-mode: root.island-blur-mode;
+            island-preview-spin-deg: root.island-preview-spin-deg;
+            island-preview-wave-tick: root.island-preview-wave-tick;
+            island-preview-vinyl-cover: root.island-preview-vinyl-cover;
+            has-island-preview-vinyl-cover: root.has-island-preview-vinyl-cover;
             app-version: root.app-version;
             auto-check-updates: root.auto-check-updates;
             update-channel: root.update-channel;
@@ -1572,6 +1610,16 @@ export component AppWindow inherits Window {
             toggle-lyrics-instrumental => { root.toggle-lyrics-instrumental(); }
             toggle-lyrics-romanize => { root.toggle-lyrics-romanize(); }
             toggle-close-to-tray => { root.toggle-close-to-tray(); }
+            toggle-island-enabled => { root.toggle-island-enabled(); }
+            toggle-island-floating => { root.toggle-island-floating(); }
+            toggle-island-smart-hide => { root.toggle-island-smart-hide(); }
+            toggle-island-auto-hide-paused => { root.toggle-island-auto-hide-paused(); }
+            set-island-position(pos) => { root.set-island-position(pos); }
+            set-island-theme(t) => { root.set-island-theme(t); }
+            set-island-glass-style(g) => { root.set-island-glass-style(g); }
+            set-island-opacity(o) => { root.set-island-opacity(o); }
+            set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
+            island-preview-active(a) => { root.island-preview-active(a); }
             save-yt-dlp-path(p) => { root.save-yt-dlp-path(p); }
             start-google-login => { root.start-google-login(); }
             sign-out-account => { root.sign-out-account(); }

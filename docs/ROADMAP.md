@@ -3,6 +3,7 @@
 Update this file as tasks are completed so any new chat/session can immediately resume from the right step.
 
 ## Phase 0: Project Init & Documentation
+
 - [x] `cargo init --name lyra` (local folder: `/mnt/sata/Projects/Web/rust/ixo-lyra`, repo: `ryhndastra/lyra`)
 - [x] Persistent agent rules (`AGENTS.md`) and overview (`README.md`)
 - [x] Product Requirements (`docs/PRD.md`)
@@ -14,6 +15,7 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] Add `.github/workflows/ci.yml` (Linux, Windows, macOS matrix) and `.github/workflows/release.yml` (multi-OS installers + auto-updater `latest.json` manifest)
 
 ## Phase 1: Core Playback MVP (Completed)
+
 - [x] `src/innertube/`: data models + `WEB_REMIX` client (`search`, `next`, `browse` for `FEmusic_home`, `FEmusic_explore`, album/playlist, lyrics) + fixture unit tests
 - [x] `src/resolver/`: direct Rust InnerTube `/player` fast-path (`VISIONOS` -> `IOS_PRODUCER` + `visitorData`, shared `reqwest` client, hover-prefetch) + `yt-dlp` fallback + TTL cache (4 h, 403 retry with `--check-formats`) + single-flight guard + unit tests
 - [x] `src/audio/`: bounded ring buffer (<= 2 MB) + HTTP range streamer + `symphonia` decoder + `cpal` output (played-frames progress, drag-to-seek, instant PCM flush on seek/stop/switch)
@@ -21,16 +23,19 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] `ui/*.slint` + `src/ui/`: wire `Home`, `Explore`, top `Search` bar, bottom player bar, `Queue`/`Lyrics` right drawer, and Settings (Espresso Mocha / Oat-Milk Latte theme, glass toggle, `yt-dlp` path, browser / `cookies.txt` settings saved with `0600` on Unix)
 
 ## Phase 2: Queue, Autoplay & Synced Lyrics (Completed)
+
 - [x] `src/core/queue.rs`: full queue operations (play single/list, play next, add to end, remove, clear up next) + real shuffle (restores original order) + repeat (off/all/one) + InnerTube `next` autoplay radio (`RDAMVM{video_id}`, auto-triggers when <= 2 tracks remain) + unit tests
 - [x] `src/lyrics/`: query normalizer (`normalize.rs`) + LRC parser (`lrc.rs`) + LRCLIB synced (+/-3 s duration match) + LRCLIB plain + InnerTube Lyrics fallback + `"No lyrics found"` empty state + click-to-seek + unit tests
 
 ## Phase 3: Account Login, Library & Offline Downloads (Completed)
+
 - [x] `crates/lyra-login/` + `src/auth/`: isolated cross-platform OS WebView helper (`--provider google`, `--provider spotify`, `--sp-dc`, auto-rebuilt on source mtime change, exits immediately after saving `0600` cookies; 0 MB permanent RAM in main `lyra`) + local `0600` `account_profile.json` & `account_avatar.img` cache (survives minimize-to-tray restore) + raw `Cookie:` header / `cookies.txt` / `yt-dlp --cookies-from-browser` fallback + `SAPISIDHASH` & `X-Goog-PageId` injection
 - [x] Account profile & Library view: disk-cached Google/YouTube avatar in TopBar & Settings, `@handle`, multi-channel switcher (`account/account_menu` + `account/accounts_list`), personalized Home feed, lazy-loaded Liked Music (capped 120), personal playlists, Recent History (`FEmusic_history`), sidebar playlists, and Like/Unlike sync
 - [x] `src/transfer/` (`Settings > Connections` + 3-screen `ui/transfer_view.slint`): Aeri-style `Import` card (`Sign in to Spotify`, expandable `Paste sp_dc cookie`) + 2-column Setup checklist + 4-KPI Overview table (`Matched`, `Needs a look`, `Not found`, `Duplicates, added once`) + 2-column Master-Detail `Check tracks` split pane (`CURRENT PICK`, `SONG`/`VIDEO` pills, inline `Search YouTube Music`), CJK cross-script & Katakana karaoke matcher, live Sidebar progress card, Private YTM playlist creation (`playlist/create` + `browse/edit_playlist`), and CSV/M3U export
 - [x] `src/downloader/`: sequential background `yt-dlp` + `ffmpeg` download queue (`.m4a` + embedded cover art & metadata tags) + `index.json` + local-disk offline playback (`src/audio/local_file.rs`)
 
 ## Phase 4: Cross-Platform Desktop Integration, Packaging & Hardening (Completed)
+
 - [x] `src/integrations/media_controls.rs`: `souvlaki` (MPRIS / SMTC / macOS Now Playing)
 - [x] `src/integrations/discord_rpc.rs`: zero-dependency Custom Discord Rich Presence over local IPC (custom Client ID, `{title}`/`{artist}`/`{album}` templates, live timestamps, cover art, optional YouTube Music button)
 - [x] `src/integrations/tray.rs`: Linux `zbus` `StatusNotifierItem` + `com.canonical.dbusmenu` (0 GTK3 RAM bloat) and Windows/macOS `tray-icon`, with hide-to-tray full thumbnail cache eviction + immediate `malloc_trim(0)`
@@ -41,17 +46,21 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] Cross-platform installers & multi-distro packaging (`packaging/windows/lyra.iss` with silent update support, `packaging/linux/install.sh`, `lyra.desktop`, Arch `PKGBUILD`, Debian `.deb`, Fedora `.rpm`, AppImage, macOS `.dmg`, and `.github/workflows/release.yml`)
 
 ## Phase 5: Next Milestones (Bug Fixes, Redesign, Auto-Updater, Package Managers & Exclusive Features)
+
 ### Known Bugs (Windows Tester Report — `v0.1.0-nyanko.20261229`)
+
 - [x] **Single-instance lock / duplicate process on reopen from tray:** Added zero-dep cross-platform `src/integrations/single_instance.rs` (Unix domain socket on Linux/macOS, Win32 Named Mutex + Auto-Reset Event + `SetForegroundWindow` on Windows) so relaunching Lyra restores/focuses the running instance instead of spawning a duplicate
 - [x] **Playlist Transfer custom name ignored:** Added `ShellState::maybe_autofill_transfer_name` so `TransferProgress`, `TransferReady`, and Spotify playlist selection never overwrite a user-typed custom playlist name
 - [x] **Playlist Transfer `Create playlist` button stays clickable after creation:** Guarded `on_commit_playlist_transfer` / `on_set_transfer_destination` when `committing`/`done` and replaced the bottom commit bar upon completion with a disabled `"Playlist created"` confirmation pill + `"Open & Play Playlist"` button
 
 ### Known Bugs (Windows Tester Report — `v0.1.0-nyanko.20261230`)
+
 - [x] **Bottom player bar slightly clipped on Windows:** Added `min-height: 0px` layout constraints and wrapped expanded & compact `Sidebar` playlist lists in `Flickable` so 6+ playlists never push `BottomPlayerBar` off the bottom edge on compact Windows DPI/window heights
 - [x] **Playlist Transfer `Open & Play Playlist` stuck loading + delayed Library/Sidebar refresh:** Added inline animated spinner inside the `Create playlist` button, optimistic 0 ms Sidebar/Library insertion + automatic background Sidebar/Library refresh + `library_dirty` auto-refresh on navigating to Library, fixed `on_open_created_playlist` navigation, and added automatic redirect directly into the newly created playlist (with one transient YouTube Music indexing retry)
 - [x] **Rename playlist option missing:** Added `InnertubeClient::rename_playlist` (`browse/edit_playlist` `ACTION_SET_PLAYLIST_NAME`), `Rename playlist` in `PlaylistContextMenu` (Sidebar & Library cards), `Rename` button in `CollectionView` header, and a zero-idle-RAM inline Rename dialog
 
 ### Known Bugs (Windows Tester Report — `v0.1.0`)
+
 - [x] **Lyrics `Follow active line` overshooting viewport:** Replaced hardcoded `68px`/`44px` line-height scroll math in `ui/lyrics_stage.slint` and `ui/drawer.slint` with actual laid-out active row `y` and `height` reporting (`SpicyLyricRow`/`DrawerLyricRow`), centering the active line at exact `50%` of viewport height
 - [x] **Chinese lyrics showing blank romanization when `Romaji: ON`:** Fixed `detect_song_source_lang` (song-wide script ratio excluding `・`/`ー` so stray punctuation/kana never misclassifies Chinese as `ja`, which made Google `dt=rm` return `null`), added `sl=auto` retry + unique-line deduplication + batch bisection on delimiter mismatch, and stopped caching all-empty romanization vectors in `romanize_cache`
 - [x] **Tray RAM slight bump (`3.5 MB -> 4.3 MB`):** Cleared `sidebar_playlists` in `UiModels::clear_all_for_tray()`, dropped late in-flight `ThumbLoaded` responses while `window_hidden` (preventing `200x200` HD covers from repopulating `img_cache` in tray), and skipped/cleared romanization while hidden in tray
@@ -61,21 +70,22 @@ Update this file as tasks are completed so any new chat/session can immediately 
 - [x] **Smooth Scrolling + Auto Low-End Hardware Detection:** Added target-based smooth wheel/lyrics scrolling (`145ms` main stage, `135ms` manual / `280ms` auto-follow in `SpicyLyricsStage`, 0 KB extra RAM, 0% idle CPU) with a `Smooth Scrolling` toggle in `Settings > Appearance` and zero-dep CPU/RAM hardware detection (`<= 4 threads` or `<= 4 GB RAM` automatically defaults `smooth_scrolling` and `hq_thumbnails` OFF on first run)
 
 ### Feature Requests (Tester Feedback)
-- [x] **Sharper / higher-res thumbnails option (optional toggle):** Added `Sharp Album & Playlist Covers (HD)` toggle in `Settings > Appearance` (`hq_thumbnails`, decodes square album/playlist cards at crisp `148–160 px` with `CatmullRom` while keeping compact 44px track rows `<= 96 px` and full tray eviction)
+
+- [x] **Sharper / higher-res thumbnails option (optional toggle):** Added `Sharp Album & Playlist Covers (HD)` toggle in `Settings > Appearance` (`hq_thumbnails`, decodes square album/playlist cards at `196–200 px` and Lyrics cover art at `256 px` HD / `128 px` standard with `CatmullRom`, while keeping compact 44px track rows `<= 96 px` and full tray eviction)
 - [x] **Optional Romaji / Romanization for non-alphabet lyrics:** Added `src/lyrics/romanize.rs` (zero extra crates, offline pure-Rust Hepburn Hiragana/Katakana & Hangul Revised Romanization + batched online `dt=rm` Kanji/Hanzi/Cyrillic/Thai transliteration with 4-song LRU cache evicted on tray hide) + 1-click `Romaji` pill in `SpicyLyricsStage` & `RightDrawer` + `Settings > Lyrics` toggle
-- [ ] **Mini Player:** Compact floating player window (cover art, track title, like/dislike, prev/play-pause/next)
 - [ ] **Selectable App Icon:** Settings -> Appearance option to pick window/taskbar/tray/Start menu icon (`IXO Kuro`, `IXO Ginger`, `Classic` packs already generated & archived)
-- [ ] **System Tray toggle in Settings:** Option to enable/disable minimize-to-tray behavior on close
+- [x] **System Tray toggle in Settings:** Option to enable/disable minimize-to-tray behavior on close (`close_to_tray` in `config.toml`, `Settings > System Tray`, `on_toggle_close_to_tray`)
 - [x] **Right-click context menus:** Cursor-anchored right-click & cat-menu popups across tracks and playlists (`Play next`, `Add to queue`, `Like`/`Dislike`, `Hide song`/`Hide artist`, `Add to`/`Remove from playlist`, `Delete playlist`, `Pin`/`Hide from sidebar`, `Set photo`)
 
 ### Planned Workflow & Milestones
+
 Target order: `Fix bugs -> Optimize usage -> Redesign -> Test Linux -> Release *.*.*-nyanko.yyyymmdd -> Test Windows -> Release stable (repeat if needed) -> Exclusive features`
 Efficiency rule: Keep Windows Task Manager RAM **strictly under 24 MB even with features & animations enabled** (far below Aeri ~25.6-33.0 MB; current Lyra Windows baseline ~14.5-19.6 MB). Every new feature must be zero-bloat, opt-in / lazy-loaded, and measured after changes.
 
 - [x] Optimize RAM/CPU usage further where possible before redesign (Windows `HeapCompact` + `SetProcessWorkingSetSize` working-set trim on tray/pause/stop, lazy-spawned Discord RPC worker with 256 KB stack, 256 KB tray thread stacks, adaptive audio tick rate `200/500/1000 ms`, true zero-wakeup blocking pause in audio loops, `cpal::Stream` drop on stop, `MAX_CONCURRENT_THUMBS = 2`, tighter `reqwest` idle pool, `codegen-units = 1`)
 - [x] UI Redesign & Visual Polish (Frosted-glass Dark/Light themes with smooth full-window cover-adaptive dynamic background, WCAG AA contrast clamping, customizable 3-mode Navigation Bar `Left Sidebar` / `Slim Rail` / `Top Bar`, pure-vector sculpted cat-head Play & paw Prev/Next icons, rich multi-shelf scrollable Home & Explore views, 2-column Bento Search View + live debounced `music/get_search_suggestions` dropdown, zero-CPU Skeleton Loading states, instant StartupCache hydration, smooth startup/page/scroll-reveal animations, native XDG Desktop Portal Wayland file picker, dynamic playlist `Suggested songs`, refined Spicy Lyrics, and complete `IXO Kuro` default mascot/icon pack with `IXO Ginger` & `Classic` preserved for Icon Picker)
 - [ ] Post-redesign exclusive features (all opt-in / lazy-loaded):
-  - [ ] **Interactive Nyanko Floating Island ("Lyra Island"):** Dynamic-Island-style always-on-top rounded pill shown automatically when minimized to tray (toggle in Settings + optional auto-hide on pause + Top Center / Bottom Right / Draggable positioning). Compact pill expands on hover/click into cover art, live 1-line synced lyrics, progress bar, and playback controls — featuring a **cursor-reactive Nyanko cat** (event-driven eye/ear tracking on hover, happy purr/squint when petted or hovering Like, vibing while playing, sleepy `zZz` on pause; zero idle CPU, destroyed when main window reopens, keeps Windows RAM < 24 MB)
+  - [x] **Interactive Nyanko Floating Island ("Lyra Island") + Smart Auto-Hide & Island Studio (`Settings > Lyra Island`):** Borderless, semi-transparent frosted-glass Dynamic-Island-style always-on-top capsule (`ui/island.slint`, `ui/island_settings.slint`, `src/ui/island.rs`) shown automatically when minimized to tray (0 KB RAM & 0 extra bindings on the main window). Supports **Docked Notch mode (`island_floating = false`, flush to screen edge with flat inner edge & curved outer corners)** and **Floating Mode (`island_floating = true`, detached rounded pill)**, plus **4 radically different living Island layouts** (`Nyanko Cozy` balanced frosted capsule, `Vinyl Turntable` asymmetric hi-fi deck with genuine 33⅓ RPM pixel-rotated spinning vinyl platter & pivoting mechanical tonearm + inline compact Play button, `Pulse Deck` living 14-bar audio wave spectrum & full-width split transport dock, `Lyric Cinema` giant 17px borderless 2-line editorial lyrics & whisper hairline footer) + **zero-clutter app restore** (hover-reveal frosted `↗ Open` scrim on cover art / vinyl center medallion + clickable track title with hover arrow across all 4 themes) + **WYSIWYG Live Interactive Wallpaper Preview** (`Compact` / `Expanded` switcher + live spinning Vinyl & bouncing spectrum + interactive Kuro right inside Settings) + **Island Glass Material (`Solid`, `Frosted Glass`, `Clear Glass`)**, **40%–100% Transparency slider**, and **Native Blur (`Off`, `Soft / Mica`, `Frosted / Acrylic`)** via Windows 11 DWM & Hyprland IPC. Includes **Smart Auto-Hide** (empty desktop = show, regular app = hide with screen-edge hover peek, fullscreen game/video = 100% suppress), **edge-slide spawn** on fullscreen exit (Hyprland `hl.window_rule` `move` + `animation = "slide top/bottom"` + `no_initial_focus` and Win32 off-edge slide-in so it never spawns from screen center), optional auto-hide on pause, 5 screen-edge snap presets, and smooth non-bleeding target-based scrolling in `SettingsModal`
   - [ ] Standalone Desktop Pet / Nyanko Companion (roaming/corner desktop sprite companion with idle/vibe/sleep/pet reactions, separate from the Floating Island cat)
   - [ ] Auto-Duck Volume (detect mic/Discord/video/meeting audio and smoothly lower/restore volume)
   - [ ] Local Wi-Fi Phone Remote Control via QR (lazy-started tiny HTTP/JSON remote on LAN)
