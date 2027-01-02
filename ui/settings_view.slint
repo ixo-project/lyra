@@ -4,7 +4,7 @@ import {
     DownloadIcon, SearchIcon, CloseIcon, HomeIcon, CompassIcon
 } from "icons.slint";
 import { CatHeadphoneLogo } from "cat_art.slint";
-import { IconButton, PillButton, SidebarNavItem, SettingSwitchRow, AccountChannelItem } from "components.slint";
+import { IconButton, PillButton, SidebarNavItem, SettingSwitchRow, AccountChannelItem, AutoVibeRuleItem } from "components.slint";
 import { AccountSettingsPane } from "account_settings.slint";
 import { DiscordSettingsPane } from "discord_settings.slint";
 import { TransferSettingsPane } from "transfer_settings.slint";
@@ -89,6 +89,13 @@ export component SettingsModal inherits Rectangle {
     in property <bool> has-icon-previews: false;
     in property <bool> autoplay-enabled: true;
     in property <bool> prefer-hls: false;
+    in property <int> crossfade-secs: 0;
+    in property <bool> auto-vibe-enabled: false;
+    in property <string> auto-vibe-active-app: "";
+    in property <[AutoVibeRuleItem]> auto-vibe-rules: [];
+    in-out property <string> auto-vibe-draft-app: "";
+    in property <string> auto-vibe-draft-playlist-title: "Liked Music";
+    in property <bool> auto-vibe-draft-shuffle: true;
     in property <bool> auto-duck-enabled: false;
     in property <float> auto-duck-level: 0.25;
     in property <string> auto-duck-mode: "voice_and_media";
@@ -190,6 +197,13 @@ export component SettingsModal inherits Rectangle {
     callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
+    callback set-crossfade-secs(int);
+    callback toggle-auto-vibe-enabled();
+    callback auto-vibe-cycle-playlist();
+    callback auto-vibe-toggle-draft-shuffle();
+    callback auto-vibe-use-active-app();
+    callback auto-vibe-add-rule(string);
+    callback auto-vibe-remove-rule(int);
     callback toggle-auto-duck-enabled();
     callback set-auto-duck-level(float);
     callback set-auto-duck-mode(string);
@@ -746,6 +760,67 @@ export component SettingsModal inherits Rectangle {
                                         checked: root.prefer-hls;
                                         toggled => { root.toggle-prefer-hls(); }
                                     }
+
+                                    ModalDivider {}
+
+                                    // Seamless Crossfade (3-5 s bounded overlap, 0 KB permanent RAM)
+                                    VerticalLayout {
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "Seamless Crossfade";
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.crossfade-secs == 0 ? "Off" : (root.crossfade-secs + "s overlap");
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                color: root.crossfade-secs == 0 ? Theme.text-muted : Theme.accent;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "Smoothly blend the final 3-5 seconds between consecutive tracks using a temporary bounded buffer that frees immediately after each transition (click-free on seek & skip).";
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            for cf in [
+                                                { secs: 0, label: "Off" },
+                                                { secs: 3, label: "3s" },
+                                                { secs: 4, label: "4s" },
+                                                { secs: 5, label: "5s" },
+                                            ] : Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 30px;
+                                                border-radius: Theme.radius-sm;
+                                                background: root.crossfade-secs == cf.secs ? Theme.bg-active : Theme.bg-canvas;
+                                                border-width: root.crossfade-secs == cf.secs ? 2px : 1px;
+                                                border-color: root.crossfade-secs == cf.secs ? Theme.accent : Theme.border-subtle;
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.set-crossfade-secs(cf.secs); }
+                                                }
+                                                Text {
+                                                    text: cf.label;
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    color: root.crossfade-secs == cf.secs ? Theme.accent : Theme.text-primary;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -900,6 +975,149 @@ export component SettingsModal inherits Rectangle {
                                                 }
                                             }
                                             Text { text: "75%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Auto-Vibe Game/App Trigger Playlist card (opt-in, 0% CPU when off)
+                            Rectangle {
+                                border-radius: Theme.radius-md;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border-glass;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+
+                                    SettingSwitchRow {
+                                        title: "Auto-Vibe App & Game Playlists";
+                                        description: "Detect your active game or app window (opt-in, 0% CPU when off) and automatically switch to a mapped playlist after ~5 s of focus.";
+                                        checked: root.auto-vibe-enabled;
+                                        toggled => { root.toggle-auto-vibe-enabled(); }
+                                    }
+
+                                    if root.auto-vibe-enabled : ModalDivider {}
+
+                                    if root.auto-vibe-enabled : VerticalLayout {
+                                        spacing: 10px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+                                            Text {
+                                                text: root.auto-vibe-active-app != ""
+                                                    ? ("Detected active app: " + root.auto-vibe-active-app)
+                                                    : "Add a game/app keyword (process name or window title) and map a playlist.";
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.auto-vibe-active-app != "" ? Theme.accent : Theme.text-muted;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            PillButton {
+                                                text: "Use active app";
+                                                clicked => { root.auto-vibe-use-active-app(); }
+                                            }
+                                        }
+
+                                        // Quick preset app keywords
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for preset in ["valorant", "cs2", "code", "minecraft", "blender"] : PillButton {
+                                                text: preset;
+                                                clicked => { root.auto-vibe-draft-app = preset; }
+                                            }
+                                        }
+
+                                        // Rule builder row
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 34px;
+                                                border-radius: Theme.radius-sm;
+                                                background: Theme.bg-canvas;
+                                                border-width: 1px;
+                                                border-color: Theme.border-control;
+                                                TextInput {
+                                                    x: 10px;
+                                                    y: 0px;
+                                                    width: parent.width - 20px;
+                                                    height: parent.height;
+                                                    text <=> root.auto-vibe-draft-app;
+                                                    font-size: 12px;
+                                                    color: Theme.text-primary;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                }
+                                                if root.auto-vibe-draft-app == "" : Text {
+                                                    x: 10px;
+                                                    y: 0px;
+                                                    width: parent.width - 20px;
+                                                    height: parent.height;
+                                                    text: "App/game name (e.g. valorant, cs2, code)";
+                                                    font-size: 11.5px;
+                                                    color: Theme.text-muted;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            PillButton {
+                                                text: "Playlist: " + root.auto-vibe-draft-playlist-title;
+                                                clicked => { root.auto-vibe-cycle-playlist(); }
+                                            }
+
+                                            PillButton {
+                                                text: root.auto-vibe-draft-shuffle ? "Shuffle: ON" : "Shuffle: OFF";
+                                                primary: root.auto-vibe-draft-shuffle;
+                                                clicked => { root.auto-vibe-toggle-draft-shuffle(); }
+                                            }
+
+                                            PillButton {
+                                                text: "+ Add";
+                                                primary: true;
+                                                enabled: root.auto-vibe-draft-app != "";
+                                                clicked => { root.auto-vibe-add-rule(root.auto-vibe-draft-app); }
+                                            }
+                                        }
+
+                                        if root.auto-vibe-rules.length == 0 : Text {
+                                            text: "No Auto-Vibe rules yet. Monitoring stays completely idle (0% CPU) until at least one rule is added.";
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+
+                                        for rule[idx] in root.auto-vibe-rules : Rectangle {
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.bg-canvas;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 8px;
+                                                padding-top: 7px;
+                                                padding-bottom: 7px;
+                                                spacing: 8px;
+                                                alignment: space-between;
+                                                Text {
+                                                    text: rule.app-match + "  ->  " + rule.playlist-title + (rule.shuffle ? " (Shuffle)" : "");
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    color: Theme.text-primary;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                PillButton {
+                                                    text: "Remove";
+                                                    clicked => { root.auto-vibe-remove-rule(idx); }
+                                                }
+                                            }
                                         }
                                     }
                                 }

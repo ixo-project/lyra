@@ -11,10 +11,10 @@ use crate::core::config::{
 use crate::integrations::discord_rpc::DiscordRpcConfig;
 use crate::lyrics::LyricsState;
 use crate::ui::callbacks::UiCtx;
-use crate::ui::{AppWindow, dispatch_refresh};
+use crate::ui::{AppWindow, AutoVibeRuleItem, dispatch_refresh};
 
 const SETTINGS_TABS: [(&str, &str); 14] = [
-    ("playback", "playback autoplay radio hls stream audio auto duck volume ducking mic discord call voice meeting"),
+    ("playback", "playback autoplay radio hls stream audio crossfade overlap transition auto vibe game app trigger playlist auto duck volume ducking mic discord call voice meeting"),
     ("lyrics", "lyrics autoscroll synced instrumental dots romaji pinyin romanize"),
     ("themes", "themes dark light mode night paper color"),
     ("appearance", "appearance glass frosted transparency sidebar rail topbar layout dynamic cover color cat paw icons app icon pack kuro ginger classic mascot sharp hd thumbnails smooth scroll scrolling low end device"),
@@ -607,6 +607,150 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
             s.config.prefer_hls = !s.config.prefer_hls;
             app.set_prefer_hls(s.config.prefer_hls);
             let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_set_crossfade_secs(move |secs| {
+        if let Some(app) = weak.upgrade() {
+            let normalized =
+                crate::core::config::normalize_crossfade_secs(secs.clamp(0, 5) as u8);
+            let mut s = c.state.borrow_mut();
+            s.config.crossfade_secs = normalized;
+            app.set_crossfade_secs(i32::from(normalized));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_toggle_auto_vibe_enabled(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.config.auto_vibe_enabled = !s.config.auto_vibe_enabled;
+            app.set_auto_vibe_enabled(s.config.auto_vibe_enabled);
+            if !s.config.auto_vibe_enabled {
+                s.auto_vibe_active_app.clear();
+                app.set_auto_vibe_active_app(SharedString::from(""));
+            }
+            let (_, pl_title) = s.current_auto_vibe_draft_playlist();
+            app.set_auto_vibe_draft_playlist_title(SharedString::from(pl_title));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_auto_vibe_cycle_playlist(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let count = s.auto_vibe_playlist_choices().len().max(1);
+            s.auto_vibe_draft_playlist_idx = (s.auto_vibe_draft_playlist_idx + 1) % count;
+            let (_, title) = s.current_auto_vibe_draft_playlist();
+            app.set_auto_vibe_draft_playlist_title(SharedString::from(title));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_auto_vibe_toggle_draft_shuffle(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            s.auto_vibe_draft_shuffle = !s.auto_vibe_draft_shuffle;
+            app.set_auto_vibe_draft_shuffle(s.auto_vibe_draft_shuffle);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_auto_vibe_use_active_app(move || {
+        if let Some(app) = weak.upgrade() {
+            let label = {
+                let s = c.state.borrow();
+                if !s.auto_vibe_active_app.is_empty() {
+                    s.auto_vibe_active_app.clone()
+                } else {
+                    crate::integrations::auto_vibe::detect_active_app_label()
+                }
+            };
+            if !label.is_empty() && !label.eq_ignore_ascii_case("lyra") {
+                app.set_auto_vibe_draft_app(SharedString::from(label));
+            } else {
+                app.set_settings_saved_note(SharedString::from(
+                    "Focus another app or type a keyword like valorant, cs2, or code.",
+                ));
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_auto_vibe_add_rule(move |app_kw| {
+        if let Some(app) = weak.upgrade() {
+            let needle = app_kw.trim().to_string();
+            if needle.is_empty() {
+                return;
+            }
+            let mut s = c.state.borrow_mut();
+            let (playlist_id, playlist_title) = s.current_auto_vibe_draft_playlist();
+            let shuffle = s.auto_vibe_draft_shuffle;
+            if let Some(existing) = s
+                .config
+                .auto_vibe_rules
+                .iter_mut()
+                .find(|r| r.app_match.eq_ignore_ascii_case(&needle))
+            {
+                existing.playlist_id = playlist_id;
+                existing.playlist_title = playlist_title;
+                existing.shuffle = shuffle;
+            } else if s.config.auto_vibe_rules.len() < 24 {
+                s.config.auto_vibe_rules.push(crate::core::config::AutoVibeRule {
+                    app_match: needle,
+                    playlist_id,
+                    playlist_title,
+                    shuffle,
+                });
+            }
+            let items: Vec<AutoVibeRuleItem> = s
+                .config
+                .auto_vibe_rules
+                .iter()
+                .map(|r| AutoVibeRuleItem {
+                    app_match: SharedString::from(&r.app_match),
+                    playlist_id: SharedString::from(&r.playlist_id),
+                    playlist_title: SharedString::from(&r.playlist_title),
+                    shuffle: r.shuffle,
+                })
+                .collect();
+            app.set_auto_vibe_rules(slint::ModelRc::new(slint::VecModel::from(items)));
+            app.set_auto_vibe_draft_app(SharedString::from(""));
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_auto_vibe_remove_rule(move |idx| {
+        if let Some(app) = weak.upgrade() {
+            let mut s = c.state.borrow_mut();
+            let i = idx as usize;
+            if i < s.config.auto_vibe_rules.len() {
+                s.config.auto_vibe_rules.remove(i);
+                let items: Vec<AutoVibeRuleItem> = s
+                    .config
+                    .auto_vibe_rules
+                    .iter()
+                    .map(|r| AutoVibeRuleItem {
+                        app_match: SharedString::from(&r.app_match),
+                        playlist_id: SharedString::from(&r.playlist_id),
+                        playlist_title: SharedString::from(&r.playlist_title),
+                        shuffle: r.shuffle,
+                    })
+                    .collect();
+                app.set_auto_vibe_rules(slint::ModelRc::new(slint::VecModel::from(items)));
+                let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            }
         }
     });
 

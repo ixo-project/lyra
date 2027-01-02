@@ -2207,6 +2207,41 @@ fn wire_shelves_and_playback(app: &AppWindow, ctx: &UiCtx) {
                 s.queue.clear_upcoming();
                 s.queue_page = 1;
                 s.autoplay_inflight_seed = None;
+                s.queue_vibe = crate::core::queue::RadioVibe::Normal;
+                s.vibe_steering = false;
+            }
+            c.sync(&app);
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
+    app.on_steer_vibe(move |vibe_raw| {
+        if let Some(app) = weak.upgrade() {
+            let next_vibe = crate::core::queue::RadioVibe::from_str_lossy(&vibe_raw);
+            let cmd = {
+                let mut s = c.state.borrow_mut();
+                s.queue_vibe = next_vibe;
+                if s.preview_enabled {
+                    s.vibe_steering = false;
+                    None
+                } else if let Some(track) = s.now_track.clone() {
+                    s.vibe_steering = true;
+                    s.autoplay_inflight_seed = Some(track.video_id.clone());
+                    Some(AppCommand::SteerAutoplayVibe {
+                        seed_video_id: track.video_id,
+                        seed_title: track.title,
+                        seed_artist: track.artists.join(" "),
+                        vibe: next_vibe.as_str().to_string(),
+                        replace_upcoming: true,
+                    })
+                } else {
+                    s.vibe_steering = false;
+                    None
+                }
+            };
+            if let Some(cmd) = cmd {
+                let _ = c.cmd_tx.send(cmd);
             }
             c.sync(&app);
         }

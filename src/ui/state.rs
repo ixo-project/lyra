@@ -464,6 +464,11 @@ pub struct ShellState {
     pub window_hidden: bool,
     pub window_minimized: bool,
     pub last_tick_interval_ms: u64,
+    pub queue_vibe: crate::core::queue::RadioVibe,
+    pub vibe_steering: bool,
+    pub auto_vibe_active_app: String,
+    pub auto_vibe_draft_playlist_idx: usize,
+    pub auto_vibe_draft_shuffle: bool,
 
     // Auto-Updater & What's New state (0 bytes when idle)
     pub update_checking: bool,
@@ -619,6 +624,11 @@ impl ShellState {
             window_hidden: false,
             window_minimized: false,
             last_tick_interval_ms: crate::audio::player::TICK_INTERVAL_NORMAL_MS,
+            queue_vibe: crate::core::queue::RadioVibe::Normal,
+            vibe_steering: false,
+            auto_vibe_active_app: String::new(),
+            auto_vibe_draft_playlist_idx: 0,
+            auto_vibe_draft_shuffle: true,
             update_checking: false,
             update_installing: false,
             update_ready_to_restart: false,
@@ -1187,6 +1197,28 @@ impl ShellState {
         self.queue.next_video_id()
     }
 
+    /// Returns available playlist choices (`(browse_id, title)`) for Auto-Vibe rule mapping.
+    pub fn auto_vibe_playlist_choices(&self) -> Vec<(String, String)> {
+        let mut out = vec![("VLLM".to_string(), "Liked Music".to_string())];
+        let mut seen = HashSet::new();
+        seen.insert("VLLM".to_string());
+        for card in &self.live_library_playlists {
+            if !card.id.trim().is_empty() && seen.insert(card.id.clone()) {
+                out.push((card.id.clone(), card.title.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn current_auto_vibe_draft_playlist(&self) -> (String, String) {
+        let choices = self.auto_vibe_playlist_choices();
+        let idx = self.auto_vibe_draft_playlist_idx % choices.len().max(1);
+        choices
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| ("VLLM".to_string(), "Liked Music".to_string()))
+    }
+
     /// Returns a radio seed when autoplay is enabled, Up Next has <= 2 remaining tracks,
     /// and no identical fetch is in flight.
     pub fn take_autoplay_seed_if_needed(&mut self) -> Option<String> {
@@ -1199,6 +1231,27 @@ impl ShellState {
         }
         self.autoplay_inflight_seed = Some(seed.clone());
         Some(seed)
+    }
+
+    /// Builds either a normal autoplay radio command or a vibe-steered radio command when
+    /// the user has active `"More Chill"` / `"More Hype"` steering enabled.
+    pub fn autoplay_command_for_seed(&self, seed_video_id: String) -> crate::core::AppCommand {
+        if self.queue_vibe == crate::core::queue::RadioVibe::Normal {
+            crate::core::AppCommand::LoadAutoplayRadio { seed_video_id }
+        } else {
+            let (seed_title, seed_artist) = self
+                .now_track
+                .as_ref()
+                .map(|t| (t.title.clone(), t.artists.join(" ")))
+                .unwrap_or_default();
+            crate::core::AppCommand::SteerAutoplayVibe {
+                seed_video_id,
+                seed_title,
+                seed_artist,
+                vibe: self.queue_vibe.as_str().to_string(),
+                replace_upcoming: false,
+            }
+        }
     }
 
     pub fn advance_after_end(&mut self) -> Option<Track> {

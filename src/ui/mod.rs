@@ -51,7 +51,7 @@ use crate::ui::pet::{DesktopPetController, PetAction, PetActionSink, sync_deskto
 use crate::ui::state::{
     CARD_SHELF_FETCH_WINDOW, COLLECTION_PAGE_SIZE, DOWNLOADS_PAGE_SIZE, EXPLORE_CARD_SHELF_LIMIT,
     HOME_CARD_SHELF_LIMIT, INSPECT_LIST_PAGE_SIZE, LISTEN_PAGE_SIZE, MAX_HOME_CARD_SHELVES,
-    MAX_STAGE_THUMB_BUDGET, QUEUE_PAGE_SIZE, SEARCH_CARD_SHELF_LIMIT, SIDEBAR_PLAYLIST_LIMIT,
+    MAX_STAGE_THUMB_BUDGET, SEARCH_CARD_SHELF_LIMIT, SIDEBAR_PLAYLIST_LIMIT,
     SPOTIFY_PL_PAGE_SIZE, ShellState, TRANSFER_PAGE_SIZE, filter_placeholder_by_mood,
     filter_placeholder_by_query, format_secs, paginate_flat, paginate_shelf_3x_rows,
     paginate_shelf_3x4, paginate_shelf_4x_rows, paginate_shelf_4x3,
@@ -645,6 +645,19 @@ pub fn run(
     app.set_cookies_file(SharedString::from(&initial_config.cookies_file));
     app.set_autoplay_enabled(initial_config.autoplay_enabled);
     app.set_prefer_hls(initial_config.prefer_hls);
+    app.set_crossfade_secs(i32::from(initial_config.crossfade_secs));
+    app.set_auto_vibe_enabled(initial_config.auto_vibe_enabled);
+    let initial_av_rules: Vec<AutoVibeRuleItem> = initial_config
+        .auto_vibe_rules
+        .iter()
+        .map(|r| AutoVibeRuleItem {
+            app_match: SharedString::from(&r.app_match),
+            playlist_id: SharedString::from(&r.playlist_id),
+            playlist_title: SharedString::from(&r.playlist_title),
+            shuffle: r.shuffle,
+        })
+        .collect();
+    app.set_auto_vibe_rules(ModelRc::new(VecModel::from(initial_av_rules)));
     app.set_auto_duck_enabled(initial_config.auto_duck_enabled);
     app.set_auto_duck_level(initial_config.auto_duck_level);
     app.set_auto_duck_mode(SharedString::from(&initial_config.auto_duck_mode));
@@ -2334,6 +2347,7 @@ fn apply_ui_event(
             UiSyncKind::Full
         }
         UiEvent::Notice(msg) => {
+            s.vibe_steering = false;
             s.status_notice = msg;
             UiSyncKind::Full
         }
@@ -2428,12 +2442,35 @@ fn apply_ui_event(
                     });
                 }
                 if let Some(seed) = s.take_autoplay_seed_if_needed() {
-                    let _ = cmd_tx.send(AppCommand::LoadAutoplayRadio {
-                        seed_video_id: seed,
-                    });
+                    let _ = cmd_tx.send(s.autoplay_command_for_seed(seed));
                 }
             }
             UiSyncKind::Full
+        }
+        UiEvent::PlaybackCrossfadeHandover { video_id } => {
+            if s.now_track
+                .as_ref()
+                .is_some_and(|t| t.video_id == video_id)
+                && !s.preview_enabled
+            {
+                if let Some(next_track) = s.advance_after_end() {
+                    let _ = cmd_tx.send(AppCommand::PlayTrackCrossfade { track: next_track });
+                    if let Some(upcoming_id) = s.next_queue_video_id() {
+                        let _ = cmd_tx.send(AppCommand::PrefetchTrack {
+                            video_id: upcoming_id,
+                        });
+                    }
+                    if let Some(seed) = s.take_autoplay_seed_if_needed() {
+                        let _ = cmd_tx.send(s.autoplay_command_for_seed(seed));
+                    }
+                } else {
+                    // End of queue with Repeat Off: let the outgoing tail fade to silence cleanly.
+                    s.is_playing = false;
+                    s.stream_active = false;
+                }
+                return UiSyncKind::Full;
+            }
+            UiSyncKind::None
         }
         UiEvent::PlaybackError(err) => {
             s.is_playing = false;
@@ -2497,18 +2534,43 @@ fn apply_ui_event(
         UiEvent::AutoplayLoaded {
             seed_video_id,
             tracks,
+            replace_upcoming,
+            vibe,
         } => {
             if s.autoplay_inflight_seed.as_deref() == Some(seed_video_id.as_str()) {
                 s.autoplay_inflight_seed = None;
             }
+            if replace_upcoming {
+                s.vibe_steering = false;
+            }
             if s.preview_enabled || s.queue.items().is_empty() {
-                return UiSyncKind::None;
+                return if replace_upcoming {
+                    UiSyncKind::Full
+                } else {
+                    UiSyncKind::None
+                };
             }
             let filtered: Vec<Track> = tracks
                 .into_iter()
                 .filter(|t| !s.is_track_hidden(t))
                 .collect();
-            let added = s.queue.append_radio_tracks(filtered, 20);
+            let added = if replace_upcoming {
+                s.queue.replace_upcoming_with_vibe(filtered, 36)
+            } else {
+                s.queue.append_radio_tracks(filtered, 40)
+            };
+            if replace_upcoming {
+                let vibe_label = crate::core::queue::RadioVibe::from_str_lossy(&vibe).label();
+                s.status_notice = if added > 0 {
+                    format!("Steered Up Next -> {vibe_label} ({added} tracks)")
+                } else {
+                    format!("Up Next is already tuned to {vibe_label}.")
+                };
+                if let Some(next_id) = s.next_queue_video_id() {
+                    let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
+                }
+                return UiSyncKind::Full;
+            }
             if added > 0 {
                 if let Some(next_id) = s.next_queue_video_id() {
                     let _ = cmd_tx.send(AppCommand::PrefetchTrack { video_id: next_id });
@@ -2529,6 +2591,25 @@ fn apply_ui_event(
         UiEvent::AutoDuckStatus { active, source } => {
             app.set_auto_duck_active(active);
             app.set_auto_duck_source(SharedString::from(source));
+            UiSyncKind::None
+        }
+        UiEvent::AutoVibeActiveApp(app_name) => {
+            s.auto_vibe_active_app = app_name.clone();
+            app.set_auto_vibe_active_app(SharedString::from(app_name));
+            UiSyncKind::None
+        }
+        UiEvent::AutoVibeTriggered(trigger) => {
+            if !s.preview_enabled && s.config.auto_vibe_enabled {
+                s.status_notice = format!(
+                    "Auto-Vibe ({}) -> {}",
+                    trigger.detected_app, trigger.playlist_title
+                );
+                let _ = cmd_tx.send(AppCommand::PlayCollectionNow {
+                    browse_id: trigger.playlist_id,
+                    shuffle: trigger.shuffle,
+                });
+                return UiSyncKind::Full;
+            }
             UiSyncKind::None
         }
         UiEvent::TrayControl(_)
@@ -4152,25 +4233,27 @@ fn sync_ui_inner(
     // so suggestion covers never compete with Home/Explore inside the 32-entry LRU (0 blinking!).
     let allow_bg_fetch = !show_sug;
 
-    // Sync Queue Drawer BEFORE the main stage so when open its <= 8 covers are prioritized
-    // inside `thumb_budget` without ever triggering LRU eviction against Home/Library.
+    // Sync Queue Drawer as a continuous scrollable sliding window (max 30 tracks: current + 29 upcoming).
+    // Only the first 12 tracks request new covers per sync so the 32-entry LRU never evicts Home covers.
+    let visible_queue = s.queue.visible_window();
     app.set_has_queue(!s.queue.items().is_empty());
-    app.set_queue_total_count(s.queue.items().len() as i32);
+    app.set_queue_total_count(visible_queue.len() as i32);
+    app.set_queue_vibe(SharedString::from(s.queue_vibe.as_str()));
+    app.set_vibe_steering(s.vibe_steering);
     if queue_drawer_open {
-        let (page_tracks, q_page, q_total) =
-            paginate_flat(s.queue.items(), QUEUE_PAGE_SIZE, s.queue_page);
-        s.queue_page = q_page;
-        app.set_queue_page(q_page as i32);
-        app.set_queue_total_pages(q_total as i32);
-        let queue_models: Vec<TrackItem> = page_tracks
+        s.queue_page = 1;
+        app.set_queue_page(1);
+        app.set_queue_total_pages(1);
+        let queue_models: Vec<TrackItem> = visible_queue
             .iter()
-            .map(|t| {
+            .enumerate()
+            .map(|(idx, t)| {
                 to_track_item(
                     t,
                     s.liked_ids.contains(&t.video_id),
                     s.downloaded_ids.contains(&t.video_id),
                     is_placeholder,
-                    allow_bg_fetch,
+                    allow_bg_fetch && idx < 12,
                     false,
                     list_size,
                     &mut thumb_budget,

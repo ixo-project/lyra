@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { CatAssets } from "cat_art.slint";
 import {
     TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
-    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
+    AutoVibeRuleItem, TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
     SearchSuggestionQueryItem, SearchSuggestionEntityItem,
     PillButton, PlaybackState
 } from "components.slint";
@@ -25,7 +25,7 @@ import { LyraPetWindow } from "pet.slint";
 
 export {
     TrackItem, ShelfCardItem, PlaylistNavItem, HomeCardShelfItem, LyricLineItem, AccountChannelItem,
-    TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
+    AutoVibeRuleItem, TransferRowItem, TransferCandidateItem, SpotifyPlaylistItem,
     SearchSuggestionQueryItem, SearchSuggestionEntityItem,
     LyraIslandWindow, LyraPetWindow
 }
@@ -153,6 +153,15 @@ export component AppWindow inherits Window {
     in property <[TransferCandidateItem]> inspect-candidates: [];
     in-out property <bool> autoplay-enabled: true;
     in-out property <bool> prefer-hls: false;
+    in-out property <int> crossfade-secs: 0;
+    in property <string> queue-vibe: "";
+    in property <bool> vibe-steering: false;
+    in-out property <bool> auto-vibe-enabled: false;
+    in property <string> auto-vibe-active-app: "";
+    in property <[AutoVibeRuleItem]> auto-vibe-rules: [];
+    in-out property <string> auto-vibe-draft-app: "";
+    in property <string> auto-vibe-draft-playlist-title: "Liked Music";
+    in property <bool> auto-vibe-draft-shuffle: true;
     in-out property <bool> auto-duck-enabled: false;
     in-out property <float> auto-duck-level: 0.25;
     in-out property <string> auto-duck-mode: "voice_and_media";
@@ -404,6 +413,14 @@ export component AppWindow inherits Window {
     callback toggle-smooth-scrolling();
     callback toggle-autoplay();
     callback toggle-prefer-hls();
+    callback set-crossfade-secs(int);
+    callback steer-vibe(string);
+    callback toggle-auto-vibe-enabled();
+    callback auto-vibe-cycle-playlist();
+    callback auto-vibe-toggle-draft-shuffle();
+    callback auto-vibe-use-active-app();
+    callback auto-vibe-add-rule(string);
+    callback auto-vibe-remove-rule(int);
     callback toggle-auto-duck-enabled();
     callback set-auto-duck-level(float);
     callback set-auto-duck-mode(string);
@@ -1266,6 +1283,8 @@ export component AppWindow inherits Window {
                 queue-page: root.queue-page;
                 queue-total-pages: root.queue-total-pages;
                 queue-total-count: root.queue-total-count;
+                queue-vibe: root.queue-vibe;
+                vibe-steering: root.vibe-steering;
                 lyric-lines: root.lyric-lines;
                 lyrics-status: root.lyrics-status;
                 active-lyric-index: root.active-lyric-index;
@@ -1299,6 +1318,7 @@ export component AppWindow inherits Window {
                 hover-track(id) => { root.hover-track(id); }
                 remove-queue-item(id) => { root.remove-queue-item(id); }
                 clear-upcoming-queue => { root.clear-upcoming-queue(); }
+                steer-vibe(v) => { root.steer-vibe(v); }
                 queue-prev-page => { root.queue-prev-page(); }
                 queue-next-page => { root.queue-next-page(); }
                 select-lyric-line(id) => { root.select-lyric-line(id); }
@@ -1618,6 +1638,13 @@ export component AppWindow inherits Window {
             has-icon-previews: root.has-icon-previews;
             autoplay-enabled: root.autoplay-enabled;
             prefer-hls: root.prefer-hls;
+            crossfade-secs: root.crossfade-secs;
+            auto-vibe-enabled: root.auto-vibe-enabled;
+            auto-vibe-active-app: root.auto-vibe-active-app;
+            auto-vibe-rules: root.auto-vibe-rules;
+            auto-vibe-draft-app <=> root.auto-vibe-draft-app;
+            auto-vibe-draft-playlist-title: root.auto-vibe-draft-playlist-title;
+            auto-vibe-draft-shuffle: root.auto-vibe-draft-shuffle;
             auto-duck-enabled: root.auto-duck-enabled;
             auto-duck-level: root.auto-duck-level;
             auto-duck-mode: root.auto-duck-mode;
@@ -1717,6 +1744,13 @@ export component AppWindow inherits Window {
             toggle-smooth-scrolling => { root.toggle-smooth-scrolling(); }
             toggle-autoplay => { root.toggle-autoplay(); }
             toggle-prefer-hls => { root.toggle-prefer-hls(); }
+            set-crossfade-secs(s) => { root.set-crossfade-secs(s); }
+            toggle-auto-vibe-enabled => { root.toggle-auto-vibe-enabled(); }
+            auto-vibe-cycle-playlist => { root.auto-vibe-cycle-playlist(); }
+            auto-vibe-toggle-draft-shuffle => { root.auto-vibe-toggle-draft-shuffle(); }
+            auto-vibe-use-active-app => { root.auto-vibe-use-active-app(); }
+            auto-vibe-add-rule(a) => { root.auto-vibe-add-rule(a); }
+            auto-vibe-remove-rule(i) => { root.auto-vibe-remove-rule(i); }
             toggle-auto-duck-enabled => { root.toggle-auto-duck-enabled(); }
             set-auto-duck-level(v) => { root.set-auto-duck-level(v); }
             set-auto-duck-mode(m) => { root.set-auto-duck-mode(m); }
