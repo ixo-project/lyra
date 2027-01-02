@@ -1,3 +1,4 @@
+pub mod auto_vibe;
 pub mod discord_rpc;
 pub mod hotkey;
 pub mod media_controls;
