@@ -1,10 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::innertube::Track;
 
-/// Trigger autoplay radio when this many or fewer tracks remain after the current track.
-pub const AUTOPLAY_THRESHOLD: usize = 2;
+/// Trigger autoplay radio refill when upcoming tracks + reserve fall to or below this count.
+pub const AUTOPLAY_THRESHOLD: usize = 12;
+/// Maximum scrollable Up Next window shown in the Queue drawer (active track + 29 upcoming).
+pub const QUEUE_VISIBLE_WINDOW: usize = 30;
+/// Target number of upcoming tracks kept queued after the currently playing song.
+pub const QUEUE_UPCOMING_TARGET: usize = QUEUE_VISIBLE_WINDOW - 1;
+const RADIO_RESERVE_CAP: usize = 20;
+const MAX_PLAYED_HISTORY_KEPT: usize = 10;
 const RECENT_HISTORY_CAP: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,6 +19,40 @@ pub enum RepeatMode {
     Off,
     All,
     One,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RadioVibe {
+    #[default]
+    Normal,
+    Chill,
+    Hype,
+}
+
+impl RadioVibe {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "",
+            Self::Chill => "chill",
+            Self::Hype => "hype",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chill" => Self::Chill,
+            "hype" => Self::Hype,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Balanced",
+            Self::Chill => "More Chill",
+            Self::Hype => "More Hype",
+        }
+    }
 }
 
 impl RepeatMode {
@@ -47,6 +87,7 @@ impl RepeatMode {
 pub struct PlaybackQueue {
     items: Vec<Track>,
     original_order: Vec<Track>,
+    radio_reserve: VecDeque<Track>,
     current_idx: Option<usize>,
     shuffle: bool,
     repeat: RepeatMode,
@@ -67,6 +108,7 @@ impl PlaybackQueue {
         Self {
             items: Vec::new(),
             original_order: Vec::new(),
+            radio_reserve: VecDeque::new(),
             current_idx: None,
             shuffle: false,
             repeat: RepeatMode::Off,
@@ -77,6 +119,20 @@ impl PlaybackQueue {
 
     pub fn items(&self) -> &[Track] {
         &self.items
+    }
+
+    /// Returns the scrollable Up Next sliding window: current track plus up to 29 upcoming tracks
+    /// (max `QUEUE_VISIBLE_WINDOW = 30` tracks).
+    pub fn visible_window(&self) -> &[Track] {
+        if self.items.is_empty() {
+            return &[];
+        }
+        let start = self
+            .current_idx
+            .unwrap_or(0)
+            .min(self.items.len().saturating_sub(1));
+        let end = (start + QUEUE_VISIBLE_WINDOW).min(self.items.len());
+        &self.items[start..end]
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -107,15 +163,51 @@ impl PlaybackQueue {
         }
     }
 
-    /// Returns a seed video ID when autoplay radio should fetch more recommendations.
+    /// Returns a seed video ID when autoplay radio should fetch more recommendations so the
+    /// rolling 30-track Up Next window stays topped up without back-to-back double fetches.
     pub fn autoplay_seed(&self) -> Option<String> {
-        if self.items.is_empty() || self.remaining_after_current() > AUTOPLAY_THRESHOLD {
+        if self.items.is_empty() {
             return None;
         }
-        self.items
-            .last()
+        let upcoming = self.remaining_after_current();
+        let reserve = self.radio_reserve.len();
+        if upcoming + reserve > AUTOPLAY_THRESHOLD {
+            return None;
+        }
+        self.radio_reserve
+            .back()
+            .or_else(|| self.items.last())
             .or_else(|| self.current())
             .map(|t| t.video_id.clone())
+    }
+
+    fn prune_old_played_history(&mut self) {
+        if self.repeat != RepeatMode::Off || self.shuffle {
+            return;
+        }
+        let Some(cur) = self.current_idx else {
+            return;
+        };
+        if cur > MAX_PLAYED_HISTORY_KEPT {
+            let drop_count = cur - MAX_PLAYED_HISTORY_KEPT;
+            self.items.drain(..drop_count);
+            self.original_order = self.items.clone();
+            self.current_idx = Some(MAX_PLAYED_HISTORY_KEPT);
+        }
+    }
+
+    fn top_up_from_reserve(&mut self) {
+        while self.remaining_after_current() < QUEUE_UPCOMING_TARGET {
+            let Some(track) = self.radio_reserve.pop_front() else {
+                break;
+            };
+            if self.items.iter().any(|t| t.video_id == track.video_id) {
+                continue;
+            }
+            self.items.push(track.clone());
+            self.original_order.push(track);
+        }
+        self.prune_old_played_history();
     }
 
     pub fn next_video_id(&self) -> Option<String> {
@@ -128,6 +220,7 @@ impl PlaybackQueue {
         self.record_recent(&track.video_id);
         self.items = vec![track.clone()];
         self.original_order = vec![track];
+        self.radio_reserve.clear();
         self.current_idx = Some(0);
     }
 
@@ -166,6 +259,7 @@ impl PlaybackQueue {
         self.record_recent(&chosen.video_id);
         self.original_order = tracks.clone();
         self.items = tracks;
+        self.radio_reserve.clear();
         self.current_idx = Some(idx);
         if self.shuffle {
             self.apply_shuffle_keeping_current();
@@ -178,6 +272,7 @@ impl PlaybackQueue {
         if let Some(pos) = self.items.iter().position(|t| t.video_id == track.video_id) {
             self.current_idx = Some(pos);
             self.record_recent(&track.video_id);
+            self.top_up_from_reserve();
             false
         } else {
             self.play_single(track);
@@ -226,6 +321,7 @@ impl PlaybackQueue {
         {
             self.current_idx = Some(cur - 1);
         }
+        self.top_up_from_reserve();
         true
     }
 
@@ -237,6 +333,7 @@ impl PlaybackQueue {
         if let Some(track) = self.items.get(cur).cloned() {
             self.items = vec![track.clone()];
             self.original_order = vec![track];
+            self.radio_reserve.clear();
             self.current_idx = Some(0);
         }
     }
@@ -244,12 +341,17 @@ impl PlaybackQueue {
     pub fn clear_all(&mut self) {
         self.items.clear();
         self.original_order.clear();
+        self.radio_reserve.clear();
         self.current_idx = None;
     }
 
-    /// Appends radio/autoplay tracks, skipping duplicates already in the queue or recently played.
+    /// Appends radio/autoplay tracks up to the 30-track visible Up Next window, storing extra
+    /// unique tracks in `radio_reserve` so each advance immediately tops up `+1` track.
     pub fn append_radio_tracks(&mut self, candidates: Vec<Track>, max_add: usize) -> usize {
         let mut seen: HashSet<String> = self.items.iter().map(|t| t.video_id.clone()).collect();
+        for t in &self.radio_reserve {
+            seen.insert(t.video_id.clone());
+        }
         for id in &self.recent_ids {
             seen.insert(id.clone());
         }
@@ -259,13 +361,34 @@ impl PlaybackQueue {
             if added >= max_add {
                 break;
             }
-            if seen.insert(track.video_id.clone()) {
+            if !seen.insert(track.video_id.clone()) {
+                continue;
+            }
+            if self.remaining_after_current() < QUEUE_UPCOMING_TARGET {
                 self.items.push(track.clone());
                 self.original_order.push(track);
+                added += 1;
+            } else if self.radio_reserve.len() < RADIO_RESERVE_CAP {
+                self.radio_reserve.push_back(track);
                 added += 1;
             }
         }
         added
+    }
+
+    /// Replaces all upcoming tracks after the currently playing song with freshly steered
+    /// vibe-radio candidates (keeping the current track playing uninterrupted).
+    pub fn replace_upcoming_with_vibe(&mut self, candidates: Vec<Track>, max_add: usize) -> usize {
+        let Some(cur) = self.current_idx else {
+            return 0;
+        };
+        if cur >= self.items.len() {
+            return 0;
+        }
+        self.items.truncate(cur + 1);
+        self.original_order = self.items.clone();
+        self.radio_reserve.clear();
+        self.append_radio_tracks(candidates, max_add)
     }
 
     pub fn toggle_shuffle(&mut self) -> bool {
@@ -298,6 +421,9 @@ impl PlaybackQueue {
         self.current_idx = Some(next_idx);
         let next = self.items[next_idx].clone();
         self.record_recent(&next.video_id);
+        if delta > 0 {
+            self.top_up_from_reserve();
+        }
         Some(next)
     }
 
@@ -315,6 +441,7 @@ impl PlaybackQueue {
             self.current_idx = Some(cur + 1);
             let next = self.items[cur + 1].clone();
             self.record_recent(&next.video_id);
+            self.top_up_from_reserve();
             Some(next)
         } else if self.repeat == RepeatMode::All {
             self.current_idx = Some(0);
@@ -421,29 +548,48 @@ mod tests {
     }
 
     #[test]
+    fn replace_upcoming_with_vibe_preserves_current_and_swaps_tail() {
+        let mut q = PlaybackQueue::with_seed(9);
+        q.play_list(vec![mk_track("a"), mk_track("b"), mk_track("c")], 0);
+        let added = q.replace_upcoming_with_vibe(
+            vec![mk_track("a"), mk_track("chill1"), mk_track("chill2")],
+            10,
+        );
+        assert_eq!(added, 2);
+        let ids: Vec<&str> = q.items().iter().map(|t| t.video_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "chill1", "chill2"]);
+        assert_eq!(q.current().unwrap().video_id, "a");
+    }
+
+    #[test]
     fn autoplay_triggers_at_threshold_and_deduplicates_radio_tracks() {
         let mut q = PlaybackQueue::with_seed(9);
         q.play_single(mk_track("seed1"));
         assert!(q.remaining_after_current() <= AUTOPLAY_THRESHOLD);
         assert_eq!(q.autoplay_seed().as_deref(), Some("seed1"));
 
-        let added = q.append_radio_tracks(
-            vec![
-                mk_track("seed1"), // duplicate of current
-                mk_track("r1"),
-                mk_track("r2"),
-                mk_track("r2"), // duplicate within radio list
-                mk_track("r3"),
-                mk_track("r4"),
-            ],
-            20,
-        );
-        assert_eq!(added, 4);
-        assert_eq!(q.remaining_after_current(), 4);
+        // Feed 34 unique radio tracks: fills visible window to 30 (1 current + 29 upcoming)
+        // and stores the extra 5 in radio_reserve so advancing immediately tops up +1!
+        let mut batch = vec![mk_track("seed1"), mk_track("r1"), mk_track("r1")];
+        for i in 2..=34 {
+            batch.push(mk_track(&format!("r{i}")));
+        }
+        let added = q.append_radio_tracks(batch, 40);
+        assert_eq!(added, 34);
+        assert_eq!(q.visible_window().len(), super::QUEUE_VISIBLE_WINDOW);
+        assert_eq!(q.remaining_after_current(), super::QUEUE_UPCOMING_TARGET);
         assert_eq!(q.autoplay_seed(), None);
 
-        q.advance_after_end(); // r1 (3 left)
-        q.advance_after_end(); // r2 (2 left -> triggers!)
-        assert_eq!(q.autoplay_seed().as_deref(), Some("r4"));
+        // Advancing 1 track (-1 from top) immediately pulls +1 from radio_reserve!
+        assert_eq!(q.advance_after_end().unwrap().video_id, "r1");
+        assert_eq!(q.visible_window().len(), super::QUEUE_VISIBLE_WINDOW);
+        assert_eq!(q.remaining_after_current(), super::QUEUE_UPCOMING_TARGET);
+        assert_eq!(q.visible_window().last().unwrap().video_id, "r30");
+
+        // Advance until total remaining + reserve hits AUTOPLAY_THRESHOLD -> triggers fresh refill!
+        for _ in 0..22 {
+            q.advance_after_end();
+        }
+        assert_eq!(q.autoplay_seed().as_deref(), Some("r34"));
     }
 }

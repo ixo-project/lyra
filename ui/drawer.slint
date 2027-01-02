@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { CloseIcon, ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
+import { CloseIcon } from "icons.slint";
 import {
     TrackItem, LyricLineItem, IconButton, PillButton, MoodChip, TrackGridRow, StateBanner
 } from "components.slint";
@@ -276,6 +276,8 @@ export component RightDrawer inherits Rectangle {
     in property <int> queue-page: 1;
     in property <int> queue-total-pages: 1;
     in property <int> queue-total-count: 0;
+    in property <string> queue-vibe: "";
+    in property <bool> vibe-steering: false;
     in property <[LyricLineItem]> lyric-lines: [];
     in property <string> lyrics-status: "empty";
     in property <int> active-lyric-index: -1;
@@ -296,6 +298,7 @@ export component RightDrawer inherits Rectangle {
     callback hover-track(string);
     callback remove-queue-item(string);
     callback clear-upcoming-queue();
+    callback steer-vibe(string);
     callback queue-prev-page();
     callback queue-next-page();
     callback select-lyric-line(int);
@@ -374,31 +377,24 @@ export component RightDrawer inherits Rectangle {
                         }
                     }
 
-                    if root.queue-total-pages > 1 : HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: "Page " + root.queue-page + " / " + root.queue-total-pages;
-                            font-size: 11px;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            IconButton {
-                                label: "Previous queue page";
-                                size: 24px;
-                                bordered: true;
-                                enabled: root.queue-page > 1;
-                                clicked => { root.queue-prev-page(); }
-                                ChevronLeftIcon { tint: Theme.text-primary; icon-size: 12px; }
+                    // One-Click Vibe Steering ("More Chill" / "More Hype")
+                    if root.now-id != "" : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        MoodChip {
+                            text: (root.vibe-steering && root.queue-vibe == "chill") ? "Chilling..." : "More Chill";
+                            active: root.queue-vibe == "chill";
+                            clicked => {
+                                root.steer-vibe(root.queue-vibe == "chill" ? "" : "chill");
                             }
-                            IconButton {
-                                label: "Next queue page";
-                                size: 24px;
-                                bordered: true;
-                                enabled: root.queue-page < root.queue-total-pages;
-                                clicked => { root.queue-next-page(); }
-                                ChevronRightIcon { tint: Theme.text-primary; icon-size: 12px; }
+                        }
+
+                        MoodChip {
+                            text: (root.vibe-steering && root.queue-vibe == "hype") ? "Hyping..." : "More Hype";
+                            active: root.queue-vibe == "hype";
+                            clicked => {
+                                root.steer-vibe(root.queue-vibe == "hype" ? "" : "hype");
                             }
                         }
                     }

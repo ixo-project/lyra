@@ -850,12 +850,20 @@ impl InnertubeClient {
 
     /// Fetches YouTube Music's personalized Up Next / Radio mix (`RDAMVM{video_id}`) for autoplay.
     pub async fn radio(&self, video_id: &str) -> Result<Vec<Track>, InnertubeError> {
+        self.radio_with_params(video_id, "wAEB8gECeAE%3D").await
+    }
+
+    async fn radio_with_params(
+        &self,
+        video_id: &str,
+        params: &str,
+    ) -> Result<Vec<Track>, InnertubeError> {
         let mut body = Map::new();
         body.insert(
             "playlistId".to_string(),
             Value::String(format!("RDAMVM{video_id}")),
         );
-        body.insert("params".to_string(), Value::String("wAEB8gECeAE%3D".to_string()));
+        body.insert("params".to_string(), Value::String(params.to_string()));
         body.insert("isAudioOnly".to_string(), Value::Bool(true));
         body.insert("enablePersistentPlaylistPanel".to_string(), Value::Bool(true));
         body.insert(
@@ -867,6 +875,63 @@ impl InnertubeClient {
         drop(json);
         crate::core::mem::trim_heap();
         Ok(tracks)
+    }
+
+    /// Steers YouTube Music autoplay radio toward a calmer ("chill") or more energetic ("hype")
+    /// vibe anchored on the current track's artist/seed.
+    pub async fn radio_with_vibe(
+        &self,
+        video_id: &str,
+        seed_title: &str,
+        seed_artist: &str,
+        vibe: &str,
+    ) -> Result<Vec<Track>, InnertubeError> {
+        let vibe_norm = vibe.trim().to_ascii_lowercase();
+        if vibe_norm != "chill" && vibe_norm != "hype" {
+            return self.radio(video_id).await;
+        }
+
+        // 1) Query YouTube Music Up Next mood tuner params (Chill/Downbeat vs Upbeat/Workout).
+        let tuner_params = if vibe_norm == "chill" {
+            "wAEB8gECeAY%3D"
+        } else {
+            "wAEB8gECeAc%3D"
+        };
+        let radio_tracks = self
+            .radio_with_params(video_id, tuner_params)
+            .await
+            .unwrap_or_default();
+
+        // 2) Blend with a seed-anchored song search so steering produces a genuine mood shift
+        //    even when YouTube Music's mood chip returns an identical generic mix.
+        let anchor = if !seed_artist.trim().is_empty() {
+            seed_artist.trim()
+        } else {
+            seed_title.trim()
+        };
+        let query = if vibe_norm == "chill" {
+            if anchor.is_empty() {
+                "chill acoustic mellow songs".to_string()
+            } else {
+                format!("{anchor} chill acoustic mellow")
+            }
+        } else if anchor.is_empty() {
+            "upbeat energetic hype songs".to_string()
+        } else {
+            format!("{anchor} upbeat energetic hype")
+        };
+        let search_tracks = self
+            .search(&query, SearchFilter::Songs)
+            .await
+            .map(|p| p.tracks)
+            .unwrap_or_default();
+
+        Ok(merge_vibe_candidates(
+            video_id,
+            &vibe_norm,
+            search_tracks,
+            radio_tracks,
+        ))
     }
 
     /// Fetches YouTube Music's timed lyrics via `ANDROID_MUSIC` (`fields`-projected so the
@@ -929,5 +994,148 @@ impl InnertubeClient {
             .await
             .map_err(|e| InnertubeError::Parse(e.to_string()))?;
         Ok(parse_lyrics_response(&json))
+    }
+}
+
+pub fn score_vibe_track(track: &Track, vibe: &str) -> i32 {
+    let hay = format!(
+        "{} {} {}",
+        track.title.to_ascii_lowercase(),
+        track.artists.join(" ").to_ascii_lowercase(),
+        track.album.as_deref().unwrap_or("").to_ascii_lowercase()
+    );
+    if vibe == "chill" {
+        let mut score = 0;
+        for kw in [
+            "chill",
+            "acoustic",
+            "lofi",
+            "lo-fi",
+            "mellow",
+            "unplugged",
+            "piano",
+            "soft",
+            "slow",
+            "ballad",
+            "ambient",
+            "stripped",
+        ] {
+            if hay.contains(kw) {
+                score += 3;
+            }
+        }
+        for bad in [
+            "sped up",
+            "nightcore",
+            "hardstyle",
+            "phonk",
+            "bass boosted",
+            "workout",
+            "gym",
+            "club mix",
+        ] {
+            if hay.contains(bad) {
+                score -= 5;
+            }
+        }
+        score
+    } else {
+        let mut score = 0;
+        for kw in [
+            "remix",
+            "upbeat",
+            "hype",
+            "energetic",
+            "club",
+            "dance",
+            "rock",
+            "live",
+            "party",
+            "festival",
+            "edm",
+            "fast",
+            "workout",
+        ] {
+            if hay.contains(kw) {
+                score += 3;
+            }
+        }
+        for bad in [
+            "lofi",
+            "lo-fi",
+            "sleep",
+            "lullaby",
+            "rain",
+            "study",
+            "ambient",
+            "slowed",
+            "acoustic",
+        ] {
+            if hay.contains(bad) {
+                score -= 4;
+            }
+        }
+        score
+    }
+}
+
+pub fn merge_vibe_candidates(
+    seed_video_id: &str,
+    vibe: &str,
+    search_tracks: Vec<Track>,
+    radio_tracks: Vec<Track>,
+) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(seed_video_id.to_string());
+
+    let mut scored: Vec<(i32, usize, Track)> = Vec::new();
+    for (idx, t) in search_tracks.into_iter().take(12).enumerate() {
+        if seen.insert(t.video_id.clone()) {
+            let score = score_vibe_track(&t, vibe) + 2;
+            scored.push((score, idx, t));
+        }
+    }
+    for (idx, t) in radio_tracks.into_iter().take(14).enumerate() {
+        if seen.insert(t.video_id.clone()) {
+            let score = score_vibe_track(&t, vibe);
+            scored.push((score, 100 + idx, t));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, t)| t).take(16).collect()
+}
+
+#[cfg(test)]
+mod vibe_tests {
+    use super::{merge_vibe_candidates, score_vibe_track};
+    use crate::innertube::Track;
+
+    fn mk(id: &str, title: &str) -> Track {
+        Track {
+            video_id: id.to_string(),
+            title: title.to_string(),
+            artists: vec!["Artist".to_string()],
+            album: None,
+            duration_secs: Some(200),
+            thumbnail_url: None,
+            is_video: false,
+        }
+    }
+
+    #[test]
+    fn vibe_steering_scores_chill_and_hype_distinctly() {
+        let acoustic = mk("c1", "Midnight Rain (Acoustic Chill)");
+        let remix = mk("h1", "Electric Pulse (Club Remix)");
+        assert!(score_vibe_track(&acoustic, "chill") > score_vibe_track(&remix, "chill"));
+        assert!(score_vibe_track(&remix, "hype") > score_vibe_track(&acoustic, "hype"));
+
+        let merged = merge_vibe_candidates(
+            "seed",
+            "chill",
+            vec![remix.clone(), acoustic.clone()],
+            vec![mk("seed", "Seed")],
+        );
+        assert_eq!(merged.first().map(|t| t.video_id.as_str()), Some("c1"));
+        assert!(!merged.iter().any(|t| t.video_id == "seed"));
     }
 }
