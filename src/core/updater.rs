@@ -26,11 +26,12 @@ const AUR_RPC_INFO_URL: &str = "https://aur.archlinux.org/rpc/v5/info";
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "Major Windows CPU & RAM Fix for Lyra Island: eliminated the 0ms redraw spin loop, paced overlay animations & spectrum updates, and switched Win32 layered rendering to zero-allocation direct-DIB clearing (no more ~12% CPU spike or steady RAM creep in tray mode).",
-    "Resizable Lyra Island (Settings > Lyra Island): scale the Island between 70% and 130% (with 75% / 90% / 100% / 115% quick presets) to match any monitor resolution or DPI — including synced Nyanko Desktop Pet roof detection.",
-    "True Edge-Slide In/Out Animation: Lyra Island now slides smoothly out from its snapped screen edge when appearing and tucks back into the edge when hiding (with taskbar-safe Win32 UpdateLayeredWindow clipping so bottom-anchored Islands never bleed over the taskbar).",
-    "Lyra Island Hover, Play & Taskbar Minimize Fixes: Island now appears automatically on normal taskbar Minimize (_) as well as Hide to Tray (with RAM trimming), no longer gets stuck expanded or blocks Play clicks after track-change peeks, and excludes normal maximized apps from borderless-game suppression.",
-    "Standalone Nyanko Desktop Pet Drag & Throw Fix: fixed picking up and throwing Nyanko while Lyra is in Windows tray mode with wider head/ear grab hitbox and smoother arc physics.",
+    "Major Windows CPU & RAM Fix for Lyra Island: eliminated the 0ms redraw spin loop, paced overlay animations, and switched Win32 layered rendering to zero-allocation direct-DIB clearing (no more ~12% CPU spike or steady RAM creep in tray mode).",
+    "Resizable Lyra Island & Edge-Slide Animation (Settings > Lyra Island): scale the Island from 70% to 130% (75% / 90% / 100% / 115% presets), smooth edge-slide show/hide with taskbar-safe Win32 clipping, Live Preview header clipping fix, and automatic appearance on normal taskbar Minimize (_).",
+    "Auto-Vibe App & Game Trigger Playlists (Settings > Playback): opt-in active window/process detector (0 threads / 0% CPU when off) with ~5s focus debounce and session latch to automatically switch playlists when launching games or apps.",
+    "Seamless Crossfade (Settings > Playback): opt-in 3s / 4s / 5s equal-power cosine/sine overlap across HTTP streams, HLS, and offline files using a temporary bounded tail buffer freed immediately after transition (0 KB permanent RAM growth).",
+    "One-Click Vibe Steering & Rolling 30-Track Queue: tap More Chill / More Hype chips in the Queue panel to steer upcoming tracks without interrupting playback; replaced pagination with a smooth scrollable 30-track window that auto-refills +1 as songs advance.",
+    "Desktop Pet Tray Drag Fix & Optional Windows Firewall Rule: fixed picking up/throwing Nyanko in Windows tray mode with a wider hitbox, and added an optional Phone Remote firewall checkbox (TCP 39472, private networks) to the Windows installer.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
