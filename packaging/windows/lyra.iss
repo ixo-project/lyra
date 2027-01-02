@@ -56,6 +56,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "remotefirewall"; Description: "Allow Local Wi-Fi Phone Remote through Windows Firewall (TCP port 39472, private networks)"; GroupDescription: "Optional Network Integration:"; Flags: unchecked; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#SourceDir}\lyra.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
@@ -66,10 +67,16 @@ Name: "{autoprograms}\Lyra"; Filename: "{app}\lyra.exe"; IconFilename: "{app}\ly
 Name: "{autodesktop}\Lyra"; Filename: "{app}\lyra.exe"; IconFilename: "{app}\lyra.exe"; Tasks: desktopicon
 
 [Run]
+; Optional Windows Firewall rule for Local Wi-Fi Phone Remote (only when installer runs elevated and user opts in).
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Lyra Phone Remote"""; Flags: runhidden; Tasks: remotefirewall; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Lyra Phone Remote"" dir=in action=allow protocol=TCP localport=39472 profile=private"; Flags: runhidden; Tasks: remotefirewall; Check: IsAdminInstallMode
 ; Interactive install: offer Launch Lyra checkbox on finish page.
 Filename: "{app}\lyra.exe"; Description: "{cm:LaunchProgram,Lyra}"; Flags: nowait postinstall skipifsilent
 ; Silent auto-update: relaunch Lyra automatically without showing any wizard.
 Filename: "{app}\lyra.exe"; Flags: nowait postinstall skipifnotsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Lyra Phone Remote"""; RunOnceId: "RemoveLyraRemoteFirewall"; Flags: runhidden; Check: IsAdminInstallMode
 
 [Code]
 procedure SHChangeNotify(wEventId: Integer; uFlags: Cardinal; dwItem1: Cardinal; dwItem2: Cardinal);
