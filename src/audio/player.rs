@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +32,46 @@ pub const TICK_INTERVAL_FAST_MS: u64 = 200;
 pub const TICK_INTERVAL_NORMAL_MS: u64 = 500;
 pub const TICK_INTERVAL_TRAY_MS: u64 = 1000;
 
+/// Strict upper bound on temporary crossfade tail buffer size (~2.4 MB worst-case at 60 kHz stereo,
+/// ~1.92 MB at 48 kHz stereo for 5 s). Allocated ONLY during the final 3-5 s of a track when
+/// crossfade is enabled, and immediately freed + heap-trimmed once the transition completes.
+const MAX_CROSSFADE_TAIL_SAMPLES: usize = 600_000;
+
+/// Sample-accurate equal-power crossfade state handed from the decode thread to the cpal callback.
+pub(crate) struct FadeOutTail {
+    pub(crate) samples: Vec<f32>,
+    pub(crate) pos: usize,
+    pub(crate) total_frames: usize,
+    pub(crate) fade_in_frame: usize,
+    pub(crate) fade_in_total: usize,
+    pub(crate) start_at_stream_frame: u64,
+}
+
+impl FadeOutTail {
+    pub(crate) fn new(samples: Vec<f32>, channels: usize, start_at_stream_frame: u64) -> Self {
+        let ch = channels.max(1);
+        let total_frames = (samples.len() / ch).max(1);
+        Self {
+            samples,
+            pos: 0,
+            total_frames,
+            fade_in_frame: 0,
+            fade_in_total: total_frames,
+            start_at_stream_frame,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn equal_power_gains(&self, ch: usize) -> (f32, f32) {
+        let frame_a = self.pos / ch.max(1);
+        let t_a = (frame_a as f32 / self.total_frames.max(1) as f32).clamp(0.0, 1.0);
+        let gain_a = (t_a * std::f32::consts::FRAC_PI_2).cos();
+        let t_b = (self.fade_in_frame as f32 / self.fade_in_total.max(1) as f32).clamp(0.0, 1.0);
+        let gain_b = (t_b * std::f32::consts::FRAC_PI_2).sin();
+        (gain_a, gain_b)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AudioCommand {
     PlayUrl {
@@ -43,6 +83,7 @@ pub enum AudioCommand {
         duration_secs: Option<u32>,
         attempt: u8,
         start_at_secs: f32,
+        crossfade_in: bool,
     },
     PlayHls {
         video_id: String,
@@ -51,12 +92,14 @@ pub enum AudioCommand {
         headers: Vec<(String, String)>,
         duration_secs: Option<u32>,
         start_at_secs: f32,
+        crossfade_in: bool,
     },
     PlayFile {
         video_id: String,
         path: PathBuf,
         duration_secs: Option<u32>,
         start_at_secs: f32,
+        crossfade_in: bool,
     },
     Pause,
     Resume,
@@ -78,6 +121,11 @@ pub enum AudioEvent {
     Ended {
         video_id: String,
     },
+    /// Emitted when the final 3-5 s of `video_id` have been captured into the bounded crossfade
+    /// tail buffer so the next track can start fading in without waiting for silence.
+    CrossfadeHandover {
+        video_id: String,
+    },
     NeedRefresh403 {
         video_id: String,
         attempt: u8,
@@ -96,6 +144,7 @@ pub struct AudioEngine {
     active_stream: Arc<Mutex<Option<Arc<StreamShared>>>>,
     cancel_hls: Arc<AtomicBool>,
     tick_interval_ms: Arc<AtomicU64>,
+    crossfade_secs: Arc<AtomicU8>,
 }
 
 impl AudioEngine {
@@ -113,12 +162,14 @@ impl AudioEngine {
         let active_stream = Arc::new(Mutex::new(None));
         let cancel_hls = Arc::new(AtomicBool::new(false));
         let tick_interval_ms = Arc::new(AtomicU64::new(TICK_INTERVAL_NORMAL_MS));
+        let crossfade_secs = Arc::new(AtomicU8::new(0));
 
         let paused_t = Arc::clone(&paused);
         let gain_t = Arc::clone(&gain_bits);
         let active_t = Arc::clone(&active_stream);
         let cancel_t = Arc::clone(&cancel_hls);
         let tick_t = Arc::clone(&tick_interval_ms);
+        let cf_t = Arc::clone(&crossfade_secs);
         let _ = thread::Builder::new()
             .name("lyra-audio".to_string())
             .stack_size(1024 * 1024)
@@ -132,6 +183,7 @@ impl AudioEngine {
                     active_t,
                     cancel_t,
                     tick_t,
+                    cf_t,
                     on_event,
                 );
             });
@@ -146,12 +198,18 @@ impl AudioEngine {
             active_stream,
             cancel_hls,
             tick_interval_ms,
+            crossfade_secs,
         }
     }
 
     pub fn set_tick_interval_ms(&self, ms: u64) {
         let clamped = ms.clamp(TICK_INTERVAL_FAST_MS, TICK_INTERVAL_TRAY_MS);
         self.tick_interval_ms.store(clamped, Ordering::Relaxed);
+    }
+
+    pub fn set_crossfade_secs(&self, secs: u8) {
+        let normalized = crate::core::config::normalize_crossfade_secs(secs);
+        self.crossfade_secs.store(normalized, Ordering::Relaxed);
     }
 
     fn abort_active_stream(&self) {
@@ -180,11 +238,13 @@ impl AudioEngine {
                 self.muted.store(*m, Ordering::Relaxed);
                 self.update_effective_gain();
             }
-            AudioCommand::PlayUrl { .. }
-            | AudioCommand::PlayHls { .. }
-            | AudioCommand::PlayFile { .. } => {
+            AudioCommand::PlayUrl { crossfade_in, .. }
+            | AudioCommand::PlayHls { crossfade_in, .. }
+            | AudioCommand::PlayFile { crossfade_in, .. } => {
                 self.paused.store(false, Ordering::Release);
-                self.abort_active_stream();
+                if !crossfade_in {
+                    self.abort_active_stream();
+                }
             }
             AudioCommand::SeekRatio(_) => {}
         }
@@ -215,24 +275,127 @@ pub(crate) struct ActiveOutput {
     pub(crate) sample_rate: u32,
     pub(crate) channels: usize,
     pub(crate) pcm_prod: ringbuf::HeapProd<f32>,
-    /// Frames actually consumed by the sound card callback (drives the progress bar).
+    /// Frames actually consumed by the sound card callback for the active song (drives progress bar).
     pub(crate) played_frames: Arc<AtomicU64>,
-    /// Set by the decode thread to clear buffered PCM in the cpal callback on seek/stop/switch.
+    /// Cumulative frames pushed into `pcm_prod` since last flush (for sample-exact crossfade handoff).
+    stream_frames_pushed: u64,
+    /// Cumulative frames popped from `pcm_cons` since last flush.
+    stream_frames_played: Arc<AtomicU64>,
+    /// Set by the decode thread to clear buffered PCM & active crossfade tail on seek/stop/switch.
     flush_pcm: Arc<AtomicBool>,
+    pending_tail: Arc<Mutex<Option<FadeOutTail>>>,
+    has_pending_tail: Arc<AtomicBool>,
+    retire_tail: Arc<Mutex<Option<Vec<f32>>>>,
 }
 
 impl ActiveOutput {
-    /// Requests the cpal callback to drop buffered PCM samples immediately and waits briefly
-    /// so subsequent writes cannot race with the consumer-side clear.
-    pub(crate) fn flush_pcm(&self) {
-        if self.pcm_prod.is_empty() {
+
+    /// Reaps any completed crossfade tail buffer returned by the audio callback and trims heap
+    /// immediately so crossfade leaves zero permanent RAM footprint.
+    pub(crate) fn reap_retired_tail(&self) {
+        if let Ok(mut guard) = self.retire_tail.try_lock()
+            && let Some(old) = guard.take()
+        {
+            drop(old);
+            crate::core::mem::trim_heap_now();
+        }
+    }
+
+    /// Pushes interleaved PCM samples to the output ring buffer while tracking exact stream frames
+    /// for sample-accurate crossfade handover.
+    pub(crate) fn push_pcm_slice(&mut self, slice: &[f32]) -> usize {
+        self.reap_retired_tail();
+        let pushed = self.pcm_prod.push_slice(slice);
+        if pushed > 0 {
+            self.stream_frames_pushed = self
+                .stream_frames_pushed
+                .saturating_add((pushed / self.channels.max(1)) as u64);
+        }
+        pushed
+    }
+
+    /// Returns `true` when the active track should enter bounded tail capture for Seamless Crossfade.
+    pub(crate) fn should_begin_crossfade_tail(
+        elapsed_secs: f32,
+        total_secs: Option<u32>,
+        crossfade_secs: u8,
+    ) -> bool {
+        if crossfade_secs < 3 {
+            return false;
+        }
+        let Some(dur) = total_secs else {
+            return false;
+        };
+        if dur < u32::from(crossfade_secs) * 2 + 4 {
+            return false;
+        }
+        elapsed_secs >= (dur as f32 - f32::from(crossfade_secs) - 0.15)
+    }
+
+    pub(crate) fn max_crossfade_tail_samples(&self, crossfade_secs: u8) -> usize {
+        let secs = crossfade_secs.min(5) as usize;
+        (secs * self.sample_rate as usize * self.channels.max(1)).min(MAX_CROSSFADE_TAIL_SAMPLES)
+    }
+
+    /// Installs the captured final 3-5 s of the outgoing track into the real-time mixer without
+    /// flushing buffered pre-tail PCM, and emits `CrossfadeHandover` (or falls back to normal
+    /// `Ended` if the captured tail is shorter than 0.25 s).
+    pub(crate) fn finish_crossfade_tail<F>(
+        &mut self,
+        tail_samples: Vec<f32>,
+        video_id: &str,
+        on_event: &F,
+    ) where
+        F: Fn(AudioEvent),
+    {
+        let ch = self.channels.max(1);
+        let min_samples = (self.sample_rate as usize * ch) / 4;
+        if tail_samples.len() < min_samples {
+            if !tail_samples.is_empty() {
+                let mut offset = 0;
+                while offset < tail_samples.len() {
+                    let pushed = self.push_pcm_slice(&tail_samples[offset..]);
+                    if pushed > 0 {
+                        offset += pushed;
+                    } else {
+                        thread::sleep(Duration::from_millis(12));
+                    }
+                }
+            }
+            on_event(AudioEvent::Ended {
+                video_id: video_id.to_string(),
+            });
             return;
         }
+
+        let aligned_len = (tail_samples.len() / ch) * ch;
+        let mut aligned = tail_samples;
+        aligned.truncate(aligned_len);
+        let tail = FadeOutTail::new(aligned, ch, self.stream_frames_pushed);
+        if let Ok(mut guard) = self.pending_tail.lock() {
+            *guard = Some(tail);
+            self.has_pending_tail.store(true, Ordering::Release);
+        }
+        on_event(AudioEvent::CrossfadeHandover {
+            video_id: video_id.to_string(),
+        });
+    }
+
+    /// Requests the cpal callback to drop buffered PCM samples AND any active crossfade tail
+    /// immediately so seek, manual skip, and stop remain 100% click-free with zero bleed.
+    pub(crate) fn flush_pcm(&mut self) {
+        if let Ok(mut guard) = self.pending_tail.lock() {
+            *guard = None;
+        }
+        self.has_pending_tail.store(false, Ordering::Release);
         self.flush_pcm.store(true, Ordering::Release);
         let deadline = Instant::now() + Duration::from_millis(50);
         while self.flush_pcm.load(Ordering::Acquire) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(2));
         }
+        self.stream_frames_pushed = 0;
+        self.stream_frames_played.store(0, Ordering::Relaxed);
+        self.reap_retired_tail();
     }
 
     /// Best-effort hardware/PipeWire stream pause so idle/paused audio does not wake
@@ -250,6 +413,96 @@ impl ActiveOutput {
             self.stream_paused = false;
         }
     }
+}
+
+/// Mixes one output frame (`ch_count` samples) from `pcm_cons` and any active `FadeOutTail`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn pop_and_mix_frame(
+    pcm_cons: &mut ringbuf::HeapCons<f32>,
+    active_tail: &mut Option<FadeOutTail>,
+    standalone_fade_in: &mut Option<(usize, usize)>,
+    retire_tail: &Mutex<Option<Vec<f32>>>,
+    stream_frames_played: &AtomicU64,
+    played_cb: &AtomicU64,
+    ch_count: usize,
+    frame_scratch: &mut [f32; 8],
+) -> bool {
+    let ch = ch_count.clamp(1, 8);
+    if let Some(tail) = active_tail.as_mut() {
+        let cur_stream = stream_frames_played.load(Ordering::Relaxed);
+        if cur_stream < tail.start_at_stream_frame {
+            if pcm_cons.occupied_len() >= ch {
+                let mut popped = 0;
+                for slot in frame_scratch.iter_mut().take(ch) {
+                    if let Some(v) = pcm_cons.try_pop() {
+                        *slot = v;
+                        popped += 1;
+                    } else {
+                        *slot = 0.0;
+                    }
+                }
+                if popped == ch {
+                    stream_frames_played.fetch_add(1, Ordering::Relaxed);
+                    played_cb.fetch_add(1, Ordering::Relaxed);
+                    return true;
+                }
+            }
+            // Pre-tail drained early: snap handoff point to current frame seamlessly.
+            tail.start_at_stream_frame = cur_stream;
+        }
+
+        let (gain_a, gain_b) = tail.equal_power_gains(ch);
+        let has_b = pcm_cons.occupied_len() >= ch;
+        for (c, slot) in frame_scratch.iter_mut().take(ch).enumerate() {
+            let sa = tail.samples.get(tail.pos + c).copied().unwrap_or(0.0);
+            let sb = if has_b {
+                pcm_cons.try_pop().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            *slot = (sa * gain_a + sb * gain_b).clamp(-1.0, 1.0);
+        }
+        if has_b {
+            tail.fade_in_frame = (tail.fade_in_frame + 1).min(tail.fade_in_total);
+            stream_frames_played.fetch_add(1, Ordering::Relaxed);
+            played_cb.fetch_add(1, Ordering::Relaxed);
+        }
+        tail.pos += ch;
+        if tail.pos + ch > tail.samples.len() {
+            let finished = active_tail.take().unwrap();
+            if finished.fade_in_frame < finished.fade_in_total {
+                *standalone_fade_in = Some((finished.fade_in_frame, finished.fade_in_total));
+            }
+            if let Ok(mut guard) = retire_tail.try_lock() {
+                *guard = Some(finished.samples);
+            }
+        }
+        return true;
+    }
+
+    if pcm_cons.occupied_len() >= ch {
+        let mut scale = 1.0f32;
+        if let Some((cur, total)) = standalone_fade_in.as_mut() {
+            let t = (*cur as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
+            scale = (t * std::f32::consts::FRAC_PI_2).sin();
+            *cur += 1;
+            if *cur >= *total {
+                *standalone_fade_in = None;
+            }
+        }
+        for slot in frame_scratch.iter_mut().take(ch) {
+            *slot = pcm_cons.try_pop().unwrap_or(0.0) * scale;
+        }
+        stream_frames_played.fetch_add(1, Ordering::Relaxed);
+        played_cb.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
+
+    for slot in frame_scratch.iter_mut().take(ch) {
+        *slot = 0.0;
+    }
+    false
 }
 
 fn open_cpal_output(
@@ -275,8 +528,16 @@ fn open_cpal_output(
     let (pcm_prod, mut pcm_cons) = pcm_rb.split();
     let played_frames = Arc::new(AtomicU64::new(0));
     let played_cb = Arc::clone(&played_frames);
+    let stream_frames_played = Arc::new(AtomicU64::new(0));
+    let stream_played_cb = Arc::clone(&stream_frames_played);
     let flush_pcm = Arc::new(AtomicBool::new(false));
     let flush_cb = Arc::clone(&flush_pcm);
+    let pending_tail: Arc<Mutex<Option<FadeOutTail>>> = Arc::new(Mutex::new(None));
+    let pending_tail_cb = Arc::clone(&pending_tail);
+    let has_pending_tail = Arc::new(AtomicBool::new(false));
+    let has_pending_cb = Arc::clone(&has_pending_tail);
+    let retire_tail: Arc<Mutex<Option<Vec<f32>>>> = Arc::new(Mutex::new(None));
+    let retire_tail_cb = Arc::clone(&retire_tail);
 
     let err_fn = |err| {
         eprintln!("cpal stream error: {err}");
@@ -288,6 +549,9 @@ fn open_cpal_output(
     let release_alpha = 1.0 - (-1.0 / (sr_f * 0.42)).exp();
     let mut smooth_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
     let ch_count = channels.max(1);
+    let mut active_tail: Option<FadeOutTail> = None;
+    let mut standalone_fade_in: Option<(usize, usize)> = None;
+    let mut frame_scratch = [0.0f32; 8];
 
     let stream = match sample_format {
         cpal::SampleFormat::F32 => device.build_output_stream(
@@ -295,6 +559,13 @@ fn open_cpal_output(
             move |out: &mut [f32], _| {
                 if flush_cb.load(Ordering::Acquire) {
                     pcm_cons.clear();
+                    if let Some(old) = active_tail.take()
+                        && let Ok(mut g) = retire_tail_cb.try_lock()
+                    {
+                        *g = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    stream_played_cb.store(0, Ordering::Relaxed);
                     flush_cb.store(false, Ordering::Release);
                     out.fill(0.0);
                     return;
@@ -303,13 +574,46 @@ fn open_cpal_output(
                     out.fill(0.0);
                     return;
                 }
+                if has_pending_cb.load(Ordering::Acquire)
+                    && let Ok(mut g) = pending_tail_cb.try_lock()
+                    && let Some(t) = g.take()
+                {
+                    if let Some(old) = active_tail.replace(t)
+                        && let Ok(mut rg) = retire_tail_cb.try_lock()
+                    {
+                        *rg = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    has_pending_cb.store(false, Ordering::Release);
+                }
+
                 let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
-                let read = pcm_cons.pop_slice(out);
-                played_cb.fetch_add((read / ch_count) as u64, Ordering::Relaxed);
-                if (smooth_gain - target_gain).abs() < 0.0005 {
-                    smooth_gain = target_gain;
-                    for sample in &mut out[..read] {
-                        *sample *= smooth_gain;
+
+                if active_tail.is_none() && standalone_fade_in.is_none() {
+                    let read = pcm_cons.pop_slice(out);
+                    let frames = (read / ch_count) as u64;
+                    played_cb.fetch_add(frames, Ordering::Relaxed);
+                    stream_played_cb.fetch_add(frames, Ordering::Relaxed);
+                    if (smooth_gain - target_gain).abs() < 0.0005 {
+                        smooth_gain = target_gain;
+                        for sample in &mut out[..read] {
+                            *sample *= smooth_gain;
+                        }
+                    } else {
+                        let alpha = if target_gain < smooth_gain {
+                            attack_alpha
+                        } else {
+                            release_alpha
+                        };
+                        for frame in out[..read].chunks_mut(ch_count) {
+                            smooth_gain += (target_gain - smooth_gain) * alpha;
+                            for sample in frame {
+                                *sample *= smooth_gain;
+                            }
+                        }
+                    }
+                    if read < out.len() {
+                        out[read..].fill(0.0);
                     }
                 } else {
                     let alpha = if target_gain < smooth_gain {
@@ -317,15 +621,26 @@ fn open_cpal_output(
                     } else {
                         release_alpha
                     };
-                    for frame in out[..read].chunks_mut(ch_count) {
-                        smooth_gain += (target_gain - smooth_gain) * alpha;
-                        for sample in frame {
-                            *sample *= smooth_gain;
+                    for frame in out.chunks_mut(ch_count) {
+                        pop_and_mix_frame(
+                            &mut pcm_cons,
+                            &mut active_tail,
+                            &mut standalone_fade_in,
+                            &retire_tail_cb,
+                            &stream_played_cb,
+                            &played_cb,
+                            ch_count,
+                            &mut frame_scratch,
+                        );
+                        if (smooth_gain - target_gain).abs() < 0.0005 {
+                            smooth_gain = target_gain;
+                        } else {
+                            smooth_gain += (target_gain - smooth_gain) * alpha;
+                        }
+                        for (c, slot) in frame.iter_mut().enumerate() {
+                            *slot = frame_scratch[c.min(7)] * smooth_gain;
                         }
                     }
-                }
-                if read < out.len() {
-                    out[read..].fill(0.0);
                 }
             },
             err_fn,
@@ -336,6 +651,13 @@ fn open_cpal_output(
             move |out: &mut [i16], _| {
                 if flush_cb.load(Ordering::Acquire) {
                     pcm_cons.clear();
+                    if let Some(old) = active_tail.take()
+                        && let Ok(mut g) = retire_tail_cb.try_lock()
+                    {
+                        *g = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    stream_played_cb.store(0, Ordering::Relaxed);
                     flush_cb.store(false, Ordering::Release);
                     out.fill(0);
                     return;
@@ -344,32 +666,45 @@ fn open_cpal_output(
                     out.fill(0);
                     return;
                 }
+                if has_pending_cb.load(Ordering::Acquire)
+                    && let Ok(mut g) = pending_tail_cb.try_lock()
+                    && let Some(t) = g.take()
+                {
+                    if let Some(old) = active_tail.replace(t)
+                        && let Ok(mut rg) = retire_tail_cb.try_lock()
+                    {
+                        *rg = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    has_pending_cb.store(false, Ordering::Release);
+                }
                 let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
                 let alpha = if target_gain < smooth_gain {
                     attack_alpha
                 } else {
                     release_alpha
                 };
-                let mut got = 0usize;
                 for frame in out.chunks_mut(ch_count) {
+                    pop_and_mix_frame(
+                        &mut pcm_cons,
+                        &mut active_tail,
+                        &mut standalone_fade_in,
+                        &retire_tail_cb,
+                        &stream_played_cb,
+                        &played_cb,
+                        ch_count,
+                        &mut frame_scratch,
+                    );
                     if (smooth_gain - target_gain).abs() < 0.0005 {
                         smooth_gain = target_gain;
                     } else {
                         smooth_gain += (target_gain - smooth_gain) * alpha;
                     }
-                    for slot in frame {
-                        let s = match pcm_cons.try_pop() {
-                            Some(v) => {
-                                got += 1;
-                                v
-                            }
-                            None => 0.0,
-                        };
-                        let scaled = (s * smooth_gain).clamp(-1.0, 1.0);
+                    for (c, slot) in frame.iter_mut().enumerate() {
+                        let scaled = (frame_scratch[c.min(7)] * smooth_gain).clamp(-1.0, 1.0);
                         *slot = (scaled * i16::MAX as f32) as i16;
                     }
                 }
-                played_cb.fetch_add((got / ch_count) as u64, Ordering::Relaxed);
             },
             err_fn,
             None,
@@ -379,6 +714,13 @@ fn open_cpal_output(
             move |out: &mut [u16], _| {
                 if flush_cb.load(Ordering::Acquire) {
                     pcm_cons.clear();
+                    if let Some(old) = active_tail.take()
+                        && let Ok(mut g) = retire_tail_cb.try_lock()
+                    {
+                        *g = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    stream_played_cb.store(0, Ordering::Relaxed);
                     flush_cb.store(false, Ordering::Release);
                     out.fill(u16::MAX / 2);
                     return;
@@ -387,32 +729,46 @@ fn open_cpal_output(
                     out.fill(u16::MAX / 2);
                     return;
                 }
+                if has_pending_cb.load(Ordering::Acquire)
+                    && let Ok(mut g) = pending_tail_cb.try_lock()
+                    && let Some(t) = g.take()
+                {
+                    if let Some(old) = active_tail.replace(t)
+                        && let Ok(mut rg) = retire_tail_cb.try_lock()
+                    {
+                        *rg = Some(old.samples);
+                    }
+                    standalone_fade_in = None;
+                    has_pending_cb.store(false, Ordering::Release);
+                }
                 let target_gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
                 let alpha = if target_gain < smooth_gain {
                     attack_alpha
                 } else {
                     release_alpha
                 };
-                let mut got = 0usize;
                 for frame in out.chunks_mut(ch_count) {
+                    pop_and_mix_frame(
+                        &mut pcm_cons,
+                        &mut active_tail,
+                        &mut standalone_fade_in,
+                        &retire_tail_cb,
+                        &stream_played_cb,
+                        &played_cb,
+                        ch_count,
+                        &mut frame_scratch,
+                    );
                     if (smooth_gain - target_gain).abs() < 0.0005 {
                         smooth_gain = target_gain;
                     } else {
                         smooth_gain += (target_gain - smooth_gain) * alpha;
                     }
-                    for slot in frame {
-                        let s = match pcm_cons.try_pop() {
-                            Some(v) => {
-                                got += 1;
-                                v
-                            }
-                            None => 0.0,
-                        };
-                        let scaled = (s * smooth_gain).clamp(-1.0, 1.0) * 0.5 + 0.5;
+                    for (c, slot) in frame.iter_mut().enumerate() {
+                        let scaled =
+                            (frame_scratch[c.min(7)] * smooth_gain).clamp(-1.0, 1.0) * 0.5 + 0.5;
                         *slot = (scaled * u16::MAX as f32) as u16;
                     }
                 }
-                played_cb.fetch_add((got / ch_count) as u64, Ordering::Relaxed);
             },
             err_fn,
             None,
@@ -434,7 +790,12 @@ fn open_cpal_output(
         channels,
         pcm_prod,
         played_frames,
+        stream_frames_pushed: 0,
+        stream_frames_played,
         flush_pcm,
+        pending_tail,
+        has_pending_tail,
+        retire_tail,
     })
 }
 
@@ -448,6 +809,7 @@ fn audio_thread_main<F>(
     active_stream: Arc<Mutex<Option<Arc<StreamShared>>>>,
     cancel_hls: Arc<AtomicBool>,
     tick_interval_ms: Arc<AtomicU64>,
+    crossfade_secs: Arc<AtomicU8>,
     on_event: F,
 ) where
     F: Fn(AudioEvent) + Send + 'static,
@@ -487,6 +849,7 @@ fn audio_thread_main<F>(
                 duration_secs,
                 attempt,
                 start_at_secs,
+                crossfade_in,
             } => {
                 if output.is_none() {
                     match open_cpal_output(Arc::clone(&paused), Arc::clone(&gain_bits)) {
@@ -499,7 +862,9 @@ fn audio_thread_main<F>(
                 }
                 if let Some(out) = output.as_mut() {
                     out.set_stream_paused(false);
-                    out.flush_pcm();
+                    if !crossfade_in {
+                        out.flush_pcm();
+                    }
                     out.played_frames.store(0, Ordering::Relaxed);
                     pending = play_stream_url(
                         &rt,
@@ -508,6 +873,7 @@ fn audio_thread_main<F>(
                         &paused,
                         &active_stream,
                         &tick_interval_ms,
+                        &crossfade_secs,
                         out,
                         &video_id,
                         &url,
@@ -522,6 +888,7 @@ fn audio_thread_main<F>(
                     if let Ok(mut guard) = active_stream.lock() {
                         *guard = None;
                     }
+                    out.reap_retired_tail();
                     crate::core::mem::trim_heap();
                 }
             }
@@ -532,6 +899,7 @@ fn audio_thread_main<F>(
                 headers,
                 duration_secs,
                 start_at_secs,
+                crossfade_in,
             } => {
                 if output.is_none() {
                     match open_cpal_output(Arc::clone(&paused), Arc::clone(&gain_bits)) {
@@ -545,7 +913,9 @@ fn audio_thread_main<F>(
                 if let Some(out) = output.as_mut() {
                     cancel_hls.store(false, Ordering::Release);
                     out.set_stream_paused(false);
-                    out.flush_pcm();
+                    if !crossfade_in {
+                        out.flush_pcm();
+                    }
                     out.played_frames.store(0, Ordering::Relaxed);
                     pending = play_hls_segments(
                         &rt,
@@ -554,6 +924,7 @@ fn audio_thread_main<F>(
                         &paused,
                         &cancel_hls,
                         &tick_interval_ms,
+                        &crossfade_secs,
                         out,
                         &video_id,
                         &segments,
@@ -563,6 +934,7 @@ fn audio_thread_main<F>(
                         start_at_secs,
                         &on_event,
                     );
+                    out.reap_retired_tail();
                     crate::core::mem::trim_heap();
                 }
             }
@@ -571,6 +943,7 @@ fn audio_thread_main<F>(
                 path,
                 duration_secs,
                 start_at_secs,
+                crossfade_in,
             } => {
                 if output.is_none() {
                     match open_cpal_output(Arc::clone(&paused), Arc::clone(&gain_bits)) {
@@ -583,12 +956,15 @@ fn audio_thread_main<F>(
                 }
                 if let Some(out) = output.as_mut() {
                     out.set_stream_paused(false);
-                    out.flush_pcm();
+                    if !crossfade_in {
+                        out.flush_pcm();
+                    }
                     out.played_frames.store(0, Ordering::Relaxed);
                     pending = play_local_file(
                         &cmd_rx,
                         &paused,
                         &tick_interval_ms,
+                        &crossfade_secs,
                         out,
                         &video_id,
                         &path,
@@ -596,6 +972,7 @@ fn audio_thread_main<F>(
                         start_at_secs,
                         &on_event,
                     );
+                    out.reap_retired_tail();
                     crate::core::mem::trim_heap();
                 }
             }
@@ -628,6 +1005,7 @@ fn play_stream_url<F>(
     paused: &Arc<AtomicBool>,
     active_stream: &Arc<Mutex<Option<Arc<StreamShared>>>>,
     tick_interval_ms: &Arc<AtomicU64>,
+    crossfade_secs: &Arc<AtomicU8>,
     out: &mut ActiveOutput,
     video_id: &str,
     url: &str,
@@ -773,6 +1151,8 @@ where
 
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let mut resampled: Vec<f32> = Vec::new();
+    let mut crossfade_tail: Option<Vec<f32>> = None;
+    let mut crossfade_tail_cap: usize = 0;
     let mut last_pos_emit = Instant::now() - Duration::from_secs(1);
     let mut first_packet = true;
     // Position = seek base + frames the sound card really played (no decode-ahead jitter).
@@ -813,6 +1193,7 @@ where
         }
 
         if let Some(ratio) = pending_seek.take() {
+            crossfade_tail = None;
             perform_seek(
                 format.as_mut(),
                 decoder.as_mut(),
@@ -865,9 +1246,13 @@ where
                 if err.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
                 shared.abort();
-                on_event(AudioEvent::Ended {
-                    video_id: video_id.to_string(),
-                });
+                if let Some(tail) = crossfade_tail.take() {
+                    out.finish_crossfade_tail(tail, video_id, on_event);
+                } else {
+                    on_event(AudioEvent::Ended {
+                        video_id: video_id.to_string(),
+                    });
+                }
                 return None;
             }
             Err(SymphoniaError::ResetRequired) => {
@@ -913,11 +1298,12 @@ where
         let src_channels = spec.channels.count().max(1);
         let src_rate = spec.rate;
 
-        // Emit on first decoded packet and at the adaptive tick cadence (200 ms Lyrics / 500 ms open / 1000 ms tray).
+        let played = out.played_frames.load(Ordering::Relaxed);
+        let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
+
+        // Emit on first decoded packet and at the adaptive tick cadence (100 ms Beat-Pulse / 200 ms Lyrics / 500 ms open / 1000 ms tray).
         let emit_interval = Duration::from_millis(tick_interval_ms.load(Ordering::Relaxed));
         if first_packet || last_pos_emit.elapsed() >= emit_interval {
-            let played = out.played_frames.load(Ordering::Relaxed);
-            let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
             let elapsed_ms = (elapsed_f32 * 1000.0) as u64;
             let elapsed_secs = elapsed_f32 as u32;
             let ratio = total_secs
@@ -949,6 +1335,27 @@ where
             out.sample_rate,
             &mut resampled,
         );
+
+        if crossfade_tail.is_none() {
+            let cf_secs = crossfade_secs.load(Ordering::Relaxed);
+            if ActiveOutput::should_begin_crossfade_tail(elapsed_f32, total_secs, cf_secs) {
+                crossfade_tail_cap = out.max_crossfade_tail_samples(cf_secs);
+                crossfade_tail = Some(Vec::with_capacity(crossfade_tail_cap.min(262_144)));
+            }
+        }
+        if let Some(tail) = crossfade_tail.as_mut() {
+            let remaining = crossfade_tail_cap.saturating_sub(tail.len());
+            let take = resampled.len().min(remaining);
+            tail.extend_from_slice(&resampled[..take]);
+            if tail.len() >= crossfade_tail_cap {
+                shared.abort();
+                if let Some(captured) = crossfade_tail.take() {
+                    out.finish_crossfade_tail(captured, video_id, on_event);
+                }
+                return None;
+            }
+            continue;
+        }
 
         let mut offset = 0;
         while offset < resampled.len() {
@@ -1006,7 +1413,7 @@ where
                 }
             }
             out.set_stream_paused(false);
-            let pushed = out.pcm_prod.push_slice(&resampled[offset..]);
+            let pushed = out.push_pcm_slice(&resampled[offset..]);
             if pushed > 0 {
                 offset += pushed;
             } else {
@@ -1020,7 +1427,7 @@ where
 pub(crate) fn perform_seek<F>(
     format: &mut dyn symphonia::core::formats::FormatReader,
     decoder: &mut dyn symphonia::core::codecs::Decoder,
-    out: &ActiveOutput,
+    out: &mut ActiveOutput,
     video_id: &str,
     track_id: u32,
     time_base: Option<symphonia::core::units::TimeBase>,
@@ -1137,7 +1544,13 @@ pub fn adapt_and_resample(
 
 #[cfg(test)]
 mod tests {
-    use super::adapt_and_resample;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use ringbuf::HeapRb;
+    use ringbuf::traits::{Producer, Split};
+
+    use super::{ActiveOutput, FadeOutTail, adapt_and_resample, pop_and_mix_frame};
 
     #[test]
     fn resampler_converts_mono_and_stereo_rates_cleanly() {
@@ -1152,5 +1565,63 @@ mod tests {
         let stereo = vec![0.25f32, -0.25, 0.75, -0.75];
         adapt_and_resample(&stereo, 2, 48_000, 2, 48_000, &mut out);
         assert_eq!(out, stereo);
+    }
+
+    #[test]
+    fn crossfade_equal_power_mix_stays_unity_energy_and_bounds_tail() {
+        assert!(!ActiveOutput::should_begin_crossfade_tail(170.0, Some(180), 0));
+        assert!(!ActiveOutput::should_begin_crossfade_tail(8.0, Some(10), 4));
+        assert!(ActiveOutput::should_begin_crossfade_tail(176.0, Some(180), 4));
+
+        // 4 stereo frames of Track A pre-tail (0.2), then 4 frames of Track B (1.0),
+        // with a 4-frame Track A tail (1.0) starting at frame 4.
+        let rb = HeapRb::<f32>::new(64);
+        let (mut prod, mut cons) = rb.split();
+        prod.push_slice(&[0.2f32; 8]); // 4 stereo frames pre-tail
+        prod.push_slice(&[1.0f32; 8]); // 4 stereo frames Track B
+
+        let mut active_tail = Some(FadeOutTail::new(vec![1.0f32; 8], 2, 4));
+        let mut standalone_fade_in = None;
+        let retire = Mutex::new(None);
+        let stream_played = AtomicU64::new(0);
+        let played = AtomicU64::new(0);
+        let mut scratch = [0.0f32; 8];
+
+        // First 4 frames must play Track A pre-tail unmodified.
+        for _ in 0..4 {
+            assert!(pop_and_mix_frame(
+                &mut cons,
+                &mut active_tail,
+                &mut standalone_fade_in,
+                &retire,
+                &stream_played,
+                &played,
+                2,
+                &mut scratch,
+            ));
+            assert!((scratch[0] - 0.2).abs() < 1e-5);
+        }
+        assert_eq!(stream_played.load(Ordering::Relaxed), 4);
+
+        // Next 4 frames mix Track A fade-out (cos) + Track B fade-in (sin) with equal power.
+        for i in 0..4 {
+            let (ga, gb) = active_tail.as_ref().unwrap().equal_power_gains(2);
+            assert!((ga * ga + gb * gb - 1.0).abs() < 1e-4, "frame {i}: equal power");
+            assert!(pop_and_mix_frame(
+                &mut cons,
+                &mut active_tail,
+                &mut standalone_fade_in,
+                &retire,
+                &stream_played,
+                &played,
+                2,
+                &mut scratch,
+            ));
+            assert!(scratch[0] >= 0.99 && scratch[0] <= 1.0);
+        }
+
+        // Tail finished and retired for non-RT deallocation!
+        assert!(active_tail.is_none());
+        assert!(retire.lock().unwrap().is_some());
     }
 }

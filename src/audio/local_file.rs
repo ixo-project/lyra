@@ -1,11 +1,10 @@
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ringbuf::traits::Producer;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -25,6 +24,7 @@ pub(crate) fn play_local_file<F>(
     cmd_rx: &mpsc::Receiver<AudioCommand>,
     paused: &Arc<AtomicBool>,
     tick_interval_ms: &Arc<AtomicU64>,
+    crossfade_secs: &Arc<AtomicU8>,
     out: &mut ActiveOutput,
     video_id: &str,
     path: &Path,
@@ -106,6 +106,8 @@ where
 
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let mut resampled: Vec<f32> = Vec::new();
+    let mut crossfade_tail: Option<Vec<f32>> = None;
+    let mut crossfade_tail_cap: usize = 0;
     let mut last_pos_emit = Instant::now() - Duration::from_secs(1);
     let mut first_packet = true;
     let mut base_secs: f32 = 0.0;
@@ -142,6 +144,7 @@ where
         }
 
         if let Some(ratio) = pending_seek.take() {
+            crossfade_tail = None;
             perform_seek(
                 format.as_mut(),
                 decoder.as_mut(),
@@ -190,9 +193,13 @@ where
             Err(SymphoniaError::IoError(err))
                 if err.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
-                on_event(AudioEvent::Ended {
-                    video_id: video_id.to_string(),
-                });
+                if let Some(tail) = crossfade_tail.take() {
+                    out.finish_crossfade_tail(tail, video_id, on_event);
+                } else {
+                    on_event(AudioEvent::Ended {
+                        video_id: video_id.to_string(),
+                    });
+                }
                 return None;
             }
             Err(SymphoniaError::ResetRequired) => {
@@ -218,10 +225,11 @@ where
         let src_channels = spec.channels.count().max(1);
         let src_rate = spec.rate;
 
+        let played = out.played_frames.load(Ordering::Relaxed);
+        let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
+
         let emit_interval = Duration::from_millis(tick_interval_ms.load(Ordering::Relaxed));
         if first_packet || last_pos_emit.elapsed() >= emit_interval {
-            let played = out.played_frames.load(Ordering::Relaxed);
-            let elapsed_f32 = (base_secs + played as f32 / out.sample_rate.max(1) as f32).max(0.0);
             let ratio = total_secs
                 .filter(|&d| d > 0)
                 .map(|d| (elapsed_f32 / d as f32).clamp(0.0, 1.0))
@@ -249,6 +257,26 @@ where
             out.sample_rate,
             &mut resampled,
         );
+
+        if crossfade_tail.is_none() {
+            let cf_secs = crossfade_secs.load(Ordering::Relaxed);
+            if ActiveOutput::should_begin_crossfade_tail(elapsed_f32, total_secs, cf_secs) {
+                crossfade_tail_cap = out.max_crossfade_tail_samples(cf_secs);
+                crossfade_tail = Some(Vec::with_capacity(crossfade_tail_cap.min(262_144)));
+            }
+        }
+        if let Some(tail) = crossfade_tail.as_mut() {
+            let remaining = crossfade_tail_cap.saturating_sub(tail.len());
+            let take = resampled.len().min(remaining);
+            tail.extend_from_slice(&resampled[..take]);
+            if tail.len() >= crossfade_tail_cap {
+                if let Some(captured) = crossfade_tail.take() {
+                    out.finish_crossfade_tail(captured, video_id, on_event);
+                }
+                return None;
+            }
+            continue;
+        }
 
         let mut offset = 0;
         while offset < resampled.len() {
@@ -301,7 +329,7 @@ where
                 }
             }
             out.set_stream_paused(false);
-            let pushed = out.pcm_prod.push_slice(&resampled[offset..]);
+            let pushed = out.push_pcm_slice(&resampled[offset..]);
             if pushed > 0 {
                 offset += pushed;
             } else {
