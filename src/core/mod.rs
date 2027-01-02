@@ -86,9 +86,17 @@ pub enum AppCommand {
     CopyToClipboard { text: String, label: String },
     FetchThumb { url: String, kind: ThumbSize },
     PlayTrack { track: Track },
+    PlayTrackCrossfade { track: Track },
     PlayTrackAt { track: Track, start_at_secs: f32 },
     SaveSession(Option<SavedSession>),
     LoadAutoplayRadio { seed_video_id: String },
+    SteerAutoplayVibe {
+        seed_video_id: String,
+        seed_title: String,
+        seed_artist: String,
+        vibe: String,
+        replace_upcoming: bool,
+    },
     PrefetchTrack { video_id: String },
     HoverPrefetchTrack { video_id: String },
     SetTrackLiked { video_id: String, liked: bool },
@@ -235,6 +243,9 @@ pub enum UiEvent {
     PlaybackEnded {
         video_id: String,
     },
+    PlaybackCrossfadeHandover {
+        video_id: String,
+    },
     PlaybackError(String),
     LyricsLoaded {
         video_id: String,
@@ -247,6 +258,8 @@ pub enum UiEvent {
     AutoplayLoaded {
         seed_video_id: String,
         tracks: Vec<Track>,
+        replace_upcoming: bool,
+        vibe: String,
     },
     PreferHlsEnabled,
     MediaControl(crate::integrations::media_controls::MediaAction),
@@ -258,6 +271,8 @@ pub enum UiEvent {
         active: bool,
         source: String,
     },
+    AutoVibeTriggered(crate::integrations::auto_vibe::AutoVibeTrigger),
+    AutoVibeActiveApp(String),
     ConfigSaved(Result<(), String>),
     UpdateChecked {
         manual: bool,
@@ -685,6 +700,7 @@ fn dispatch_resolved_stream(
     fallback_duration_secs: Option<u32>,
     attempt: u8,
     start_at_secs: f32,
+    crossfade_in: bool,
 ) {
     let duration_secs = stream.duration_secs.or(fallback_duration_secs);
     if let Some(segments) = stream.hls_segments {
@@ -695,6 +711,7 @@ fn dispatch_resolved_stream(
             headers: stream.headers,
             duration_secs,
             start_at_secs,
+            crossfade_in,
         });
     } else {
         audio.send(AudioCommand::PlayUrl {
@@ -706,6 +723,7 @@ fn dispatch_resolved_stream(
             duration_secs,
             attempt,
             start_at_secs,
+            crossfade_in,
         });
     }
 }
@@ -787,6 +805,9 @@ where
     let initial_cookies_file = initial_config.cookies_file.clone();
     let initial_page_id = initial_config.account_page_id.clone();
     let initial_prefer_hls = initial_config.prefer_hls;
+    let initial_crossfade_secs = initial_config.crossfade_secs;
+    let initial_auto_vibe_enabled = initial_config.auto_vibe_enabled;
+    let initial_auto_vibe_rules = initial_config.auto_vibe_rules.clone();
     let initial_duck_cfg = crate::audio::AutoDuckConfig {
         enabled: initial_config.auto_duck_enabled,
         duck_level: initial_config.auto_duck_level,
@@ -962,6 +983,17 @@ where
                 let _ = audio_ev_tx.send(ev);
             },
         ));
+        audio.set_crossfade_secs(initial_crossfade_secs);
+        let auto_vibe = {
+            let emit_trig = Arc::clone(&emit);
+            let emit_app = Arc::clone(&emit);
+            let mon = crate::integrations::auto_vibe::AutoVibeMonitor::new(
+                move |trigger| emit_trig(UiEvent::AutoVibeTriggered(trigger)),
+                move |app_name| emit_app(UiEvent::AutoVibeActiveApp(app_name)),
+            );
+            mon.configure(initial_auto_vibe_enabled, initial_auto_vibe_rules);
+            mon
+        };
         let mut auto_duck = {
             let audio_duck = Arc::clone(&audio);
             let emit_duck = Arc::clone(&emit);
@@ -998,6 +1030,9 @@ where
                         }),
                         AudioEvent::Ended { video_id } => {
                             emit_audio(UiEvent::PlaybackEnded { video_id });
+                        }
+                        AudioEvent::CrossfadeHandover { video_id } => {
+                            emit_audio(UiEvent::PlaybackCrossfadeHandover { video_id });
                         }
                         AudioEvent::Error(msg) => emit_audio(UiEvent::PlaybackError(msg)),
                         AudioEvent::NeedRefresh403 {
@@ -1036,6 +1071,7 @@ where
                                                 known_dur,
                                                 attempt,
                                                 resume_secs,
+                                                false,
                                             );
                                         }
                                     }
@@ -1524,6 +1560,7 @@ where
                             path: local_path,
                             duration_secs: track.duration_secs,
                             start_at_secs,
+                            crossfade_in: false,
                         });
                         continue;
                     }
@@ -1553,6 +1590,83 @@ where
                                         track.duration_secs,
                                         0,
                                         start_at_secs,
+                                        false,
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                let still_selected = active_check
+                                    .read()
+                                    .ok()
+                                    .and_then(|g| g.as_ref().map(|(id, _)| id == &track.video_id))
+                                    .unwrap_or(false);
+                                if still_selected {
+                                    emit(UiEvent::PlaybackError(err.to_string()));
+                                }
+                            }
+                        }
+                        crate::core::mem::trim_heap();
+                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                        crate::core::mem::trim_heap_now();
+                    }));
+                }
+                AppCommand::PlayTrackCrossfade { track } => {
+                    auto_duck.set_playing(true);
+                    last_play_at = Some(std::time::Instant::now());
+
+                    if let Ok(mut guard) = active_play.write() {
+                        *guard = Some((track.video_id.clone(), track.duration_secs));
+                    }
+                    if let Some(prev) = active_play_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = active_lyrics_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = active_romanize_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = active_prefetch_task.take() {
+                        prev.abort();
+                    }
+                    if let Some(prev) = hover_prefetch_task.take() {
+                        prev.abort();
+                    }
+                    // Intentionally do NOT send AudioCommand::Stop: the outgoing track's bounded
+                    // fade-out tail continues playing seamlessly in the audio callback while
+                    // this track fades in.
+                    if let Some(local_path) = downloader.local_file_for(&track.video_id) {
+                        audio.send(AudioCommand::PlayFile {
+                            video_id: track.video_id,
+                            path: local_path,
+                            duration_secs: track.duration_secs,
+                            start_at_secs: 0.0,
+                            crossfade_in: true,
+                        });
+                        continue;
+                    }
+
+                    let resolver = Arc::clone(&resolver);
+                    let audio = Arc::clone(&audio);
+                    let emit = Arc::clone(&emit);
+                    let active_check = Arc::clone(&active_play);
+                    active_play_task = Some(worker_handle.spawn(async move {
+                        match resolver.resolve(&track.video_id).await {
+                            Ok(stream) => {
+                                let still_selected = active_check
+                                    .read()
+                                    .ok()
+                                    .and_then(|g| g.as_ref().map(|(id, _)| id == &track.video_id))
+                                    .unwrap_or(false);
+                                if still_selected {
+                                    dispatch_resolved_stream(
+                                        &audio,
+                                        track.video_id,
+                                        stream,
+                                        track.duration_secs,
+                                        0,
+                                        0.0,
+                                        true,
                                     );
                                 }
                             }
@@ -1605,6 +1719,7 @@ where
                             path: local_path,
                             duration_secs: track.duration_secs,
                             start_at_secs,
+                            crossfade_in: false,
                         });
                         continue;
                     }
@@ -1629,6 +1744,7 @@ where
                                         track.duration_secs,
                                         0,
                                         start_at_secs,
+                                        false,
                                     );
                                 }
                             }
@@ -1664,7 +1780,50 @@ where
                             emit(UiEvent::AutoplayLoaded {
                                 seed_video_id,
                                 tracks,
+                                replace_upcoming: false,
+                                vibe: String::new(),
                             });
+                        }
+                        crate::core::mem::trim_heap_now();
+                    }));
+                }
+                AppCommand::SteerAutoplayVibe {
+                    seed_video_id,
+                    seed_title,
+                    seed_artist,
+                    vibe,
+                    replace_upcoming,
+                } => {
+                    if let Some(prev) = active_radio_task.take() {
+                        prev.abort();
+                    }
+                    let client = Arc::clone(&client);
+                    let emit = Arc::clone(&emit);
+                    active_radio_task = Some(worker_handle.spawn(async move {
+                        if !replace_upcoming {
+                            tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                        }
+                        match client
+                            .radio_with_vibe(&seed_video_id, &seed_title, &seed_artist, &vibe)
+                            .await
+                        {
+                            Ok(tracks) if !tracks.is_empty() => {
+                                emit(UiEvent::AutoplayLoaded {
+                                    seed_video_id,
+                                    tracks,
+                                    replace_upcoming,
+                                    vibe,
+                                });
+                            }
+                            Ok(_) if replace_upcoming => {
+                                emit(UiEvent::Notice(
+                                    "Could not find matching vibe tracks right now.".to_string(),
+                                ));
+                            }
+                            Err(err) if replace_upcoming => {
+                                emit(UiEvent::Notice(format!("Vibe steering failed: {err}")));
+                            }
+                            _ => {}
                         }
                         crate::core::mem::trim_heap_now();
                     }));
@@ -2301,6 +2460,8 @@ where
                 }
                 AppCommand::UpdateConfig(cfg) => {
                     let cfg = *cfg;
+                    audio.set_crossfade_secs(cfg.crossfade_secs);
+                    auto_vibe.configure(cfg.auto_vibe_enabled, cfg.auto_vibe_rules.clone());
                     auto_duck.update_config(crate::audio::AutoDuckConfig {
                         enabled: cfg.auto_duck_enabled,
                         duck_level: cfg.auto_duck_level,

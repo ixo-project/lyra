@@ -131,10 +131,28 @@ pub const DEFAULT_ISLAND_OPACITY: f32 = 0.82;
 pub const DEFAULT_ISLAND_SCALE: f32 = 1.0;
 pub const DEFAULT_AUTO_DUCK_LEVEL: f32 = 0.25;
 pub const DEFAULT_AUTO_DUCK_MODE: &str = "voice_and_media";
+pub const DEFAULT_CROSSFADE_SECS: u8 = 0;
 pub const DEFAULT_PET_COAT: &str = "kuro";
 pub const DEFAULT_PET_MODE: &str = "roam";
 pub const DEFAULT_PET_CORNER: &str = "bottom_right";
 pub const DEFAULT_PET_SIZE: &str = "medium";
+
+pub fn normalize_crossfade_secs(secs: u8) -> u8 {
+    match secs {
+        0 => 0,
+        1..=3 => 3,
+        4 => 4,
+        _ => 5,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoVibeRule {
+    pub app_match: String,
+    pub playlist_id: String,
+    pub playlist_title: String,
+    pub shuffle: bool,
+}
 
 pub fn normalize_auto_duck_mode(raw: &str) -> String {
     match raw.trim() {
@@ -266,6 +284,9 @@ pub struct AppConfig {
     pub volume: f32,
     pub prefer_hls: bool,
     pub autoplay_enabled: bool,
+    pub crossfade_secs: u8,
+    pub auto_vibe_enabled: bool,
+    pub auto_vibe_rules: Vec<AutoVibeRule>,
     pub auto_duck_enabled: bool,
     pub auto_duck_level: f32,
     pub auto_duck_mode: String,
@@ -339,6 +360,9 @@ impl Default for AppConfig {
             volume: 0.8,
             prefer_hls: false,
             autoplay_enabled: true,
+            crossfade_secs: DEFAULT_CROSSFADE_SECS,
+            auto_vibe_enabled: false,
+            auto_vibe_rules: Vec::new(),
             auto_duck_enabled: false,
             auto_duck_level: DEFAULT_AUTO_DUCK_LEVEL,
             auto_duck_mode: DEFAULT_AUTO_DUCK_MODE.to_string(),
@@ -520,6 +544,12 @@ impl AppConfig {
         let auto_duck_level = clamp_auto_duck_level(self.auto_duck_level);
         let escaped_auto_duck_mode =
             escape_toml_str(&normalize_auto_duck_mode(&self.auto_duck_mode));
+        let crossfade_secs = normalize_crossfade_secs(self.crossfade_secs);
+        let escaped_auto_vibe_rules = if self.auto_vibe_rules.is_empty() {
+            String::new()
+        } else {
+            escape_toml_str(&serde_json::to_string(&self.auto_vibe_rules).unwrap_or_default())
+        };
         let escaped_pet_coat = escape_toml_str(&normalize_pet_coat(&self.pet_coat));
         let escaped_pet_mode = escape_toml_str(&normalize_pet_mode(&self.pet_mode));
         let escaped_pet_corner = escape_toml_str(&normalize_pet_corner(&self.pet_corner));
@@ -549,6 +579,9 @@ account_page_id = \"{}\"\n\
 volume = {:.2}\n\
 prefer_hls = {}\n\
 autoplay_enabled = {}\n\
+crossfade_secs = {}\n\
+auto_vibe_enabled = {}\n\
+auto_vibe_rules = \"{}\"\n\
 auto_duck_enabled = {}\n\
 auto_duck_level = {:.2}\n\
 auto_duck_mode = \"{}\"\n\
@@ -615,6 +648,9 @@ last_seen_version = \"{}\"\n",
             volume,
             self.prefer_hls,
             self.autoplay_enabled,
+            crossfade_secs,
+            self.auto_vibe_enabled,
+            escaped_auto_vibe_rules,
             self.auto_duck_enabled,
             auto_duck_level,
             escaped_auto_duck_mode,
@@ -752,6 +788,30 @@ last_seen_version = \"{}\"\n",
                 "autoplay_enabled" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.autoplay_enabled = b;
+                    }
+                }
+                "crossfade_secs" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.crossfade_secs = normalize_crossfade_secs(n);
+                    }
+                }
+                "auto_vibe_enabled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_vibe_enabled = b;
+                    }
+                }
+                "auto_vibe_rules" => {
+                    let raw_json = unescape_toml_str(val);
+                    if !raw_json.trim().is_empty()
+                        && let Ok(parsed) = serde_json::from_str::<Vec<AutoVibeRule>>(&raw_json)
+                    {
+                        cfg.auto_vibe_rules = parsed
+                            .into_iter()
+                            .filter(|r| {
+                                !r.app_match.trim().is_empty() && !r.playlist_id.trim().is_empty()
+                            })
+                            .take(24)
+                            .collect();
                     }
                 }
                 "auto_duck_enabled" => {
@@ -1012,6 +1072,14 @@ mod tests {
             volume: 0.65,
             prefer_hls: true,
             autoplay_enabled: false,
+            crossfade_secs: 4,
+            auto_vibe_enabled: true,
+            auto_vibe_rules: vec![super::AutoVibeRule {
+                app_match: "valorant".to_string(),
+                playlist_id: "VLLM".to_string(),
+                playlist_title: "Liked Music".to_string(),
+                shuffle: true,
+            }],
             auto_duck_enabled: true,
             auto_duck_level: 0.30,
             auto_duck_mode: "voice_only".to_string(),
@@ -1082,6 +1150,9 @@ mod tests {
         assert!((decoded.volume - 0.65).abs() < 0.01);
         assert_eq!(decoded.prefer_hls, original.prefer_hls);
         assert_eq!(decoded.autoplay_enabled, original.autoplay_enabled);
+        assert_eq!(decoded.crossfade_secs, 4);
+        assert!(decoded.auto_vibe_enabled);
+        assert_eq!(decoded.auto_vibe_rules, original.auto_vibe_rules);
         assert!(decoded.auto_duck_enabled);
         assert!((decoded.auto_duck_level - 0.30).abs() < 0.01);
         assert_eq!(decoded.auto_duck_mode, "voice_only");
@@ -1151,6 +1222,9 @@ mod tests {
         assert!(super::is_low_end_hardware(8, Some(4096)));
         assert!(!super::is_low_end_hardware(8, Some(16384)));
         assert!(decoded.autoplay_enabled);
+        assert_eq!(decoded.crossfade_secs, 0);
+        assert!(!decoded.auto_vibe_enabled);
+        assert!(decoded.auto_vibe_rules.is_empty());
         assert!(!decoded.auto_duck_enabled);
         assert!((decoded.auto_duck_level - 0.25).abs() < 0.01);
         assert_eq!(decoded.auto_duck_mode, "voice_and_media");
