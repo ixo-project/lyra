@@ -116,6 +116,7 @@ export component SettingsModal inherits Rectangle {
     in property <string> island-theme: "nyanko";
     in property <string> island-glass-style: "frosted";
     in property <float> island-opacity: 0.82;
+    in property <float> island-scale: 1.0;
     in property <string> island-blur-mode: "frosted";
     in property <float> island-preview-spin-deg: 0.0;
     in property <int> island-preview-wave-tick: 0;
@@ -211,6 +212,7 @@ export component SettingsModal inherits Rectangle {
     callback set-island-theme(string);
     callback set-island-glass-style(string);
     callback set-island-opacity(float);
+    callback set-island-scale(float);
     callback set-island-blur-mode(string);
     callback island-preview-active(bool);
     callback toggle-pet-enabled();
@@ -1086,6 +1088,7 @@ export component SettingsModal inherits Rectangle {
                             island-theme: root.island-theme;
                             island-glass-style: root.island-glass-style;
                             island-opacity: root.island-opacity;
+                            island-scale: root.island-scale;
                             island-blur-mode: root.island-blur-mode;
                             preview-spin-deg: root.island-preview-spin-deg;
                             preview-wave-tick: root.island-preview-wave-tick;
@@ -1114,6 +1117,7 @@ export component SettingsModal inherits Rectangle {
                             set-island-theme(t) => { root.set-island-theme(t); }
                             set-island-glass-style(g) => { root.set-island-glass-style(g); }
                             set-island-opacity(o) => { root.set-island-opacity(o); }
+                            set-island-scale(sc) => { root.set-island-scale(sc); }
                             set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
                         }
 

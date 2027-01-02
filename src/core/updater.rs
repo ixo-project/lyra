@@ -26,12 +26,11 @@ const AUR_RPC_INFO_URL: &str = "https://aur.archlinux.org/rpc/v5/info";
 /// Curated built-in highlights for the current build so "What's New" always renders
 /// cleanly even offline or immediately after an update.
 pub const BUNDLED_WHATS_NEW: &[&str] = &[
-    "Native per-pixel transparent Lyra Island on Linux Wayland (zwlr_layer_shell_v1) and Windows (UpdateLayeredWindow): Docked Notch fuses flush against the screen edge with clean curved shoulders and zero box artifacts.",
-    "Game Overlay & Quick Peek Hotkey (Settings > Lyra Island): choose Hide in games, Summon in games, or Always on top, bind Alt + ~ / Alt + X (or a custom shortcut / Hyprland lyra --toggle-island bind), and get 3-second click-through track HUD peeks.",
-    "Standalone Nyanko Desktop Pet (Settings > Desktop Pet): roams across the full screen edge, climbs onto bottom-docked Lyra Island, supports pick-up/drag with falling and landing physics, click-to-wave quick controls (2nd click or outside click hides buttons cleanly), and idles at ~0.0% CPU.",
-    "Local Wi-Fi Phone Remote via QR (Settings > Phone Remote): scan a QR code from iPhone or Android to control playback, seek, volume, queue, synced lyrics + Romaji, YouTube Music search, Lyra Island, and Nyanko Pet over LAN with zero extra apps and automatic UFW/firewalld setup hints.",
-    "Auto-Duck Volume (Settings > Playback): smoothly lowers music during voice calls, active microphones, or external videos (PipeWire/PulseAudio, Windows WASAPI, macOS pmset) and restores cleanly after silence.",
-    "Selectable App Icon & Linux/Arch AUR Updater Fix: switch icons between IXO Kuro, IXO Ginger, and Classic; verifies live AUR RPC versions before suggesting paru/yay and shows a Restart Lyra prompt when /usr/bin/lyra updates on disk.",
+    "Major Windows CPU & RAM Fix for Lyra Island: eliminated the 0ms redraw spin loop, paced overlay animations & spectrum updates, and switched Win32 layered rendering to zero-allocation direct-DIB clearing (no more ~12% CPU spike or steady RAM creep in tray mode).",
+    "Resizable Lyra Island (Settings > Lyra Island): scale the Island between 70% and 130% (with 75% / 90% / 100% / 115% quick presets) to match any monitor resolution or DPI — including synced Nyanko Desktop Pet roof detection.",
+    "True Edge-Slide In/Out Animation: Lyra Island now slides smoothly out from its snapped screen edge when appearing and tucks back into the edge when hiding (with taskbar-safe Win32 UpdateLayeredWindow clipping so bottom-anchored Islands never bleed over the taskbar).",
+    "Lyra Island Hover, Play & Taskbar Minimize Fixes: Island now appears automatically on normal taskbar Minimize (_) as well as Hide to Tray (with RAM trimming), no longer gets stuck expanded or blocks Play clicks after track-change peeks, and excludes normal maximized apps from borderless-game suppression.",
+    "Standalone Nyanko Desktop Pet Drag & Throw Fix: fixed picking up and throwing Nyanko while Lyra is in Windows tray mode with wider head/ear grab hitbox and smoother arc physics.",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

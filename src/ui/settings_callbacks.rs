@@ -950,6 +950,21 @@ pub(super) fn wire_settings(app: &AppWindow, ctx: &UiCtx) {
 
     let weak = app.as_weak();
     let c = ctx.clone();
+    app.on_set_island_scale(move |scale| {
+        if let Some(app) = weak.upgrade() {
+            let clamped = crate::core::config::clamp_island_scale(scale);
+            let mut s = c.state.borrow_mut();
+            s.config.island_scale = clamped;
+            app.set_island_scale(clamped);
+            let _ = c.cmd_tx.send(AppCommand::UpdateConfig(Box::new(s.config.clone())));
+            if c.island.borrow().is_visible() {
+                crate::ui::island::sync_island(&c.island, &mut s, &c.cmd_tx, &c.island_sink);
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let c = ctx.clone();
     app.on_set_island_blur_mode(move |mode| {
         if let Some(app) = weak.upgrade() {
             let normalized = crate::core::config::normalize_island_blur_mode(&mode);

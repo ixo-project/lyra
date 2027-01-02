@@ -35,13 +35,18 @@ pub const NOTCH_EAR_PX: f32 = 18.0;
 
 const COLLAPSE_GRACE_MS: u64 = 380;
 const INITIAL_HOVER_GUARD_MS: u64 = 240;
+const HOVER_WATCHDOG_MS: u64 = 300;
 const SMART_POLL_MS: u64 = 450;
 const EDGE_PEEK_HOLD_MS: u64 = 1800;
 const TRACK_PEEK_HOLD_MS: u64 = 3000;
 const MANUAL_SUMMON_IDLE_HIDE_MS: u64 = 4500;
 const MORPH_DURATION_MS: f32 = 185.0;
-const MOTION_TICK_MS: u64 = 55;
+const SLIDE_IN_DURATION_MS: f32 = 195.0;
+const SLIDE_OUT_DURATION_MS: f32 = 165.0;
+const MORPH_TICK_MS: u64 = 24;
+const MOTION_TICK_MS: u64 = 110;
 const VINYL_LABEL_PX: u32 = 64;
+const VINYL_COMPACT_LABEL_PX: u32 = 32;
 const PET_COMBO_WINDOW_MS: u64 = 2600;
 const RUB_WINDOW_MS: u64 = 900;
 
@@ -98,6 +103,7 @@ pub struct IslandController {
     native_surface: Option<NativeIslandHandle>,
     expanded: bool,
     hovered: bool,
+    hiding: bool,
     squishing: bool,
     treating: bool,
     hidden_by_smart: bool,
@@ -109,9 +115,11 @@ pub struct IslandController {
     opened_at: Option<Instant>,
     current_w: f32,
     current_h: f32,
+    slide_offset: f32,
     position_mode: String,
     island_theme: String,
     island_floating: bool,
+    island_scale: f32,
     smart_hide: bool,
     window_hidden: bool,
     game_mode: String,
@@ -129,6 +137,8 @@ pub struct IslandController {
     last_artist: String,
     last_lyric: String,
     last_lyric_status: String,
+    last_lyric_progress: f32,
+    last_progress_ratio: f32,
     last_elapsed_secs: Option<u32>,
     last_duration_secs: Option<u32>,
     last_playing: Option<bool>,
@@ -140,6 +150,7 @@ pub struct IslandController {
     last_island_position: String,
     last_glass_style: String,
     last_glass_opacity: f32,
+    last_island_scale: f32,
     last_blur_mode: String,
     last_click_through: Option<bool>,
     spin_deg: f32,
@@ -153,7 +164,10 @@ pub struct IslandController {
     rub_reversals: u8,
     last_rub_at: Option<Instant>,
     collapse_timer: Option<slint::Timer>,
+    hover_guard_timer: Option<slint::Timer>,
+    hover_watchdog_timer: Option<slint::Timer>,
     morph_timer: Option<slint::Timer>,
+    slide_timer: Option<slint::Timer>,
     motion_timer: Option<slint::Timer>,
     reaction_timer: Option<slint::Timer>,
     treat_timer: Option<slint::Timer>,
@@ -169,6 +183,7 @@ impl IslandController {
             native_surface: None,
             expanded: false,
             hovered: false,
+            hiding: false,
             squishing: false,
             treating: false,
             hidden_by_smart: false,
@@ -180,9 +195,11 @@ impl IslandController {
             opened_at: None,
             current_w: COMPACT_WIDTH,
             current_h: COMPACT_HEIGHT,
+            slide_offset: 0.0,
             position_mode: "top_center".to_string(),
             island_theme: "nyanko".to_string(),
             island_floating: false,
+            island_scale: 1.0,
             smart_hide: true,
             window_hidden: false,
             game_mode: "hide".to_string(),
@@ -200,6 +217,8 @@ impl IslandController {
             last_artist: String::new(),
             last_lyric: String::new(),
             last_lyric_status: String::new(),
+            last_lyric_progress: -1.0,
+            last_progress_ratio: -1.0,
             last_elapsed_secs: None,
             last_duration_secs: None,
             last_playing: None,
@@ -211,6 +230,7 @@ impl IslandController {
             last_island_position: String::new(),
             last_glass_style: String::new(),
             last_glass_opacity: -1.0,
+            last_island_scale: -1.0,
             last_blur_mode: String::new(),
             last_click_through: None,
             spin_deg: 0.0,
@@ -224,7 +244,10 @@ impl IslandController {
             rub_reversals: 0,
             last_rub_at: None,
             collapse_timer: None,
+            hover_guard_timer: None,
+            hover_watchdog_timer: None,
             morph_timer: None,
+            slide_timer: None,
             motion_timer: None,
             reaction_timer: None,
             treat_timer: None,
@@ -242,8 +265,13 @@ impl IslandController {
     /// so the Desktop Pet can climb onto and perch on top of it instead of hiding behind it.
     pub fn live_obstacle(&self, logical_screen_w: f32) -> Option<IslandDockObstacle> {
         self.window.as_ref()?;
+        if self.hiding {
+            return None;
+        }
+        let ui_s = crate::core::config::clamp_island_scale(self.island_scale);
         let is_bottom = !is_top_position(&self.position_mode);
-        let body_w = self.current_w.max(COMPACT_WIDTH);
+        let body_w = self.current_w.max(COMPACT_WIDTH) * ui_s;
+        let body_h = self.current_h.max(COMPACT_HEIGHT) * ui_s;
         let side_m = 12.0;
         let left_x = match self.position_mode.as_str() {
             "bottom_left" => side_m,
@@ -254,7 +282,7 @@ impl IslandController {
         Some(IslandDockObstacle {
             left_x,
             right_x: left_x + body_w,
-            top_from_bottom: bot_margin + self.current_h.max(COMPACT_HEIGHT),
+            top_from_bottom: (bot_margin + body_h - self.slide_offset).max(0.0),
             is_bottom,
         })
     }
@@ -263,6 +291,7 @@ impl IslandController {
     pub fn on_entered_tray(&mut self) {
         self.expanded = false;
         self.hovered = false;
+        self.hiding = false;
         self.squishing = false;
         self.treating = false;
         self.hidden_by_smart = false;
@@ -271,10 +300,14 @@ impl IslandController {
         self.track_peek_until = None;
         self.track_peek_timer = None;
         self.summon_auto_hide_timer = None;
+        self.hover_guard_timer = None;
+        self.hover_watchdog_timer = None;
+        self.slide_timer = None;
         self.peek_until = None;
         self.opened_at = None;
         self.current_w = COMPACT_WIDTH;
         self.current_h = COMPACT_HEIGHT;
+        self.slide_offset = 0.0;
     }
 
     fn reset_ui_diff_state(&mut self) {
@@ -283,6 +316,8 @@ impl IslandController {
         self.last_artist.clear();
         self.last_lyric.clear();
         self.last_lyric_status.clear();
+        self.last_lyric_progress = -1.0;
+        self.last_progress_ratio = -1.0;
         self.last_elapsed_secs = None;
         self.last_duration_secs = None;
         self.last_playing = None;
@@ -294,6 +329,7 @@ impl IslandController {
         self.last_island_position.clear();
         self.last_glass_style.clear();
         self.last_glass_opacity = -1.0;
+        self.last_island_scale = -1.0;
         self.last_blur_mode.clear();
         self.last_click_through = None;
     }
@@ -302,17 +338,22 @@ impl IslandController {
     /// Smart Auto-Hide temporarily hides the Island behind an app or fullscreen game).
     fn destroy_window_only(&mut self) {
         self.collapse_timer = None;
+        self.hover_guard_timer = None;
+        self.hover_watchdog_timer = None;
         self.morph_timer = None;
+        self.slide_timer = None;
         self.motion_timer = None;
         self.reaction_timer = None;
         self.treat_timer = None;
         self.expanded = false;
         self.hovered = false;
+        self.hiding = false;
         self.squishing = false;
         self.treating = false;
         self.opened_at = None;
         self.current_w = COMPACT_WIDTH;
         self.current_h = COMPACT_HEIGHT;
+        self.slide_offset = 0.0;
         self.pet_combo = 0;
         self.rub_reversals = 0;
         self.last_rub_x = None;
@@ -413,7 +454,7 @@ impl IslandController {
         if !s.config.island_enabled {
             return false;
         }
-        if !s.window_hidden {
+        if !s.is_window_backgrounded() {
             return self.manual_summon
                 || self
                     .track_peek_until
@@ -435,7 +476,7 @@ impl IslandController {
         let track_peek_active = self
             .track_peek_until
             .is_some_and(|deadline| Instant::now() < deadline);
-        if !s.window_hidden {
+        if !s.is_window_backgrounded() {
             return track_peek_active
                 && self.in_fullscreen_game
                 && s.config.island_game_mode == "summon";
@@ -537,9 +578,11 @@ pub fn evaluate_game_visibility(
                     click_through: false,
                 }
             } else if track_peek_active {
+                // Keep desktop track-change peeks interactive so users can immediately hover or
+                // click Play/Pause; click-through is reserved for fullscreen games above.
                 IslandVisibilityDecision {
                     visible: true,
-                    click_through: true,
+                    click_through: false,
                 }
             } else {
                 IslandVisibilityDecision {
@@ -813,13 +856,18 @@ fn sync_motion_timer(ctrl_rc: &Rc<RefCell<IslandController>>, is_playing: bool) 
             };
             match ctrl.island_theme.as_str() {
                 "vinyl" => {
-                    ctrl.spin_deg = (ctrl.spin_deg + 5.5) % 360.0;
+                    ctrl.spin_deg = (ctrl.spin_deg + 11.0) % 360.0;
                     let deg = ctrl.spin_deg;
+                    let label_px = if ctrl.expanded {
+                        VINYL_LABEL_PX
+                    } else {
+                        VINYL_COMPACT_LABEL_PX
+                    };
                     let vinyl_img = render_rotated_vinyl_image(
                         ctrl.cover_rgba
                             .as_ref()
                             .map(|(w, h, b)| (*w, *h, b.as_slice())),
-                        VINYL_LABEL_PX,
+                        label_px,
                         deg,
                     );
                     win.set_spin_deg(deg);
@@ -844,21 +892,186 @@ fn build_surface_layout(
     floating: bool,
     body_w: f32,
     body_h: f32,
+    ui_scale: f32,
     click_through: bool,
 ) -> IslandSurfaceLayout {
+    let s = crate::core::config::clamp_island_scale(ui_scale);
     let ear = if floating { 0.0 } else { NOTCH_EAR_PX };
     IslandSurfaceLayout {
         namespace: "lyra-island".to_string(),
         position_mode: mode.to_string(),
         floating,
-        logical_w: (body_w + ear * 2.0).round().max(1.0) as u32,
-        logical_h: body_h.round().max(1.0) as u32,
-        ear_px: ear.round() as u32,
+        logical_w: ((body_w + ear * 2.0) * s).round().max(1.0) as u32,
+        logical_h: (body_h * s).round().max(1.0) as u32,
+        ear_px: (ear * s).round() as u32,
+        ui_scale: s,
         margin_x: 0,
         margin_y: 0,
         custom_input_rect: None,
         click_through,
     }
+}
+
+fn edge_gap_logical(floating: bool, is_top: bool) -> f32 {
+    if !floating {
+        0.0
+    } else if is_top {
+        6.0
+    } else {
+        10.0
+    }
+}
+
+/// Computes the hidden slide-out offset (in surface logical px) needed so the Island
+/// disappears completely behind its snapped screen edge with zero peeking sliver.
+fn hidden_slide_offset_logical(body_h: f32, ui_scale: f32, floating: bool, is_top: bool) -> f32 {
+    let s = crate::core::config::clamp_island_scale(ui_scale);
+    (body_h * s).round() + edge_gap_logical(floating, is_top)
+}
+
+/// Interpolates the edge slide offset (`0.0` visible, `max_offset` tucked off-screen).
+/// Slide-in uses cubic ease-out; slide-out uses cubic ease-in so it ducks briskly into the edge.
+pub fn interpolate_edge_slide_offset(
+    start_offset: f32,
+    target_offset: f32,
+    progress: f32,
+    slide_in: bool,
+) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    let eased = if slide_in {
+        1.0 - (1.0 - t).powi(3)
+    } else {
+        t.powi(3)
+    };
+    start_offset + (target_offset - start_offset) * eased
+}
+
+fn apply_island_slide_offset(
+    ctrl: &IslandController,
+    win: &LyraIslandWindow,
+    offset_logical: f32,
+) {
+    let ui_s = crate::core::config::clamp_island_scale(ctrl.island_scale);
+    let ear = if ctrl.island_floating {
+        0.0
+    } else {
+        NOTCH_EAR_PX
+    };
+    let is_top = is_top_position(&ctrl.position_mode);
+    if let Some(handle) = ctrl.native_surface.as_ref() {
+        #[cfg(target_os = "windows")]
+        {
+            let dpi = handle.scale_factor();
+            let pw = ((ctrl.current_w + ear * 2.0) * ui_s * dpi).round() as i32;
+            let ph = (ctrl.current_h * ui_s * dpi).round() as i32;
+            let area = primary_work_area();
+            let (ax, ay) = compute_anchor_position(
+                &ctrl.position_mode,
+                area,
+                pw,
+                ph,
+                ctrl.island_floating,
+            );
+            let off_px = (offset_logical * dpi).round() as i32;
+            let gap_px = (edge_gap_logical(ctrl.island_floating, is_top) * dpi).round() as i32;
+            handle.set_position_physical(ax, ay);
+            handle.set_slide_clip_physical(off_px, gap_px, is_top);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (win, ear, is_top);
+            handle.set_slide_offset_logical(offset_logical.round().max(0.0) as i32);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        let _ = (handle, win, ear, is_top, offset_logical);
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            let scale = win.window().scale_factor().max(1.0);
+            let pw = ((ctrl.current_w + ear * 2.0) * ui_s * scale).round() as i32;
+            let ph = (ctrl.current_h * ui_s * scale).round() as i32;
+            let area = primary_work_area();
+            let (ax, ay) = compute_anchor_position(
+                &ctrl.position_mode,
+                area,
+                pw,
+                ph,
+                ctrl.island_floating,
+            );
+            let off_px = (offset_logical * scale).round() as i32;
+            let cur_y = if is_top { ay - off_px } else { ay + off_px };
+            win.window().set_position(PhysicalPosition::new(ax, cur_y));
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (win, ear, is_top, ui_s, offset_logical);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlideFinish {
+    StayVisible,
+    DestroyWindowOnly,
+    DestroyAll,
+}
+
+fn start_edge_slide(
+    ctrl_rc: &Rc<RefCell<IslandController>>,
+    win_weak: slint::Weak<LyraIslandWindow>,
+    start_offset: f32,
+    target_offset: f32,
+    slide_in: bool,
+    finish: SlideFinish,
+) {
+    let duration_ms = if slide_in {
+        SLIDE_IN_DURATION_MS
+    } else {
+        SLIDE_OUT_DURATION_MS
+    };
+    {
+        let mut ctrl = ctrl_rc.borrow_mut();
+        ctrl.slide_timer = None;
+        ctrl.hiding = !slide_in;
+        ctrl.slide_offset = start_offset;
+        if let Some(w) = win_weak.upgrade() {
+            apply_island_slide_offset(&ctrl, &w, start_offset);
+        }
+    }
+    let started = Instant::now();
+    let timer = slint::Timer::default();
+    let ctrl_weak = Rc::downgrade(ctrl_rc);
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(MORPH_TICK_MS),
+        move || {
+            let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) else {
+                return;
+            };
+            let t = (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).clamp(0.0, 1.0);
+            let cur_off =
+                interpolate_edge_slide_offset(start_offset, target_offset, t, slide_in);
+            let done_finish = {
+                let mut ctrl = c.borrow_mut();
+                ctrl.slide_offset = cur_off;
+                apply_island_slide_offset(&ctrl, &w, cur_off);
+                if t >= 1.0 {
+                    ctrl.slide_timer = None;
+                    Some(finish)
+                } else {
+                    None
+                }
+            };
+            match done_finish {
+                Some(SlideFinish::DestroyWindowOnly) => {
+                    c.borrow_mut().destroy_window_only();
+                }
+                Some(SlideFinish::DestroyAll) => {
+                    c.borrow_mut().destroy();
+                }
+                Some(SlideFinish::StayVisible) | None => {}
+            }
+        },
+    );
+    ctrl_rc.borrow_mut().slide_timer = Some(timer);
 }
 
 fn arm_manual_summon_auto_hide(ctrl_rc: &Rc<RefCell<IslandController>>, sink: &ActionSink) {
@@ -922,7 +1135,7 @@ pub fn toggle_manual_summon(
         let ctrl = ctrl_rc.borrow();
         if ctrl.manual_summon {
             Mode::Dismiss
-        } else if !ctrl.is_visible() || ctrl.click_through_active {
+        } else if !ctrl.is_visible() || ctrl.hiding || ctrl.click_through_active {
             Mode::SummonInteractive
         } else {
             Mode::ToggleExpand(!ctrl.expanded)
@@ -979,7 +1192,7 @@ pub fn trigger_track_change_peek(
     if in_game && s.config.island_game_mode == "hide" {
         return;
     }
-    if !s.window_hidden && !(in_game && s.config.island_game_mode == "summon") {
+    if !s.is_window_backgrounded() && !(in_game && s.config.island_game_mode == "summon") {
         return;
     }
     {
@@ -991,7 +1204,7 @@ pub fn trigger_track_change_peek(
         }
         ctrl.track_peek_until = Some(Instant::now() + Duration::from_millis(TRACK_PEEK_HOLD_MS));
         ctrl.hidden_by_smart = false;
-        ctrl.click_through_active = true;
+        ctrl.click_through_active = in_game;
     }
 
     let timer = slint::Timer::default();
@@ -1021,6 +1234,7 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
         mode,
         island_theme,
         floating,
+        island_scale,
         blur_mode,
         glass_style,
         glass_opacity,
@@ -1038,6 +1252,10 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
         };
         ctrl.expanded = target_expanded;
         ctrl.morph_timer = None;
+        if target_expanded {
+            ctrl.last_lyric_progress = -1.0;
+            ctrl.last_progress_ratio = -1.0;
+        }
         let (tw, th) = if target_expanded {
             (EXPANDED_WIDTH, EXPANDED_HEIGHT)
         } else {
@@ -1049,6 +1267,7 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
             ctrl.position_mode.clone(),
             ctrl.island_theme.clone(),
             ctrl.island_floating,
+            ctrl.island_scale,
             ctrl.blur_mode.clone(),
             ctrl.glass_style.clone(),
             ctrl.glass_opacity,
@@ -1071,8 +1290,8 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
         let alpha = effective_glass_alpha(&glass_style, glass_opacity);
         let (tuck_top, tuck_bottom) = hyprland_apply_state(
             &mode,
-            target_w.round() as i32,
-            target_h.round() as i32,
+            (target_w * island_scale).round() as i32,
+            (target_h * island_scale).round() as i32,
             blur_on,
             &island_theme,
             floating,
@@ -1094,7 +1313,7 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
     let ctrl_weak = Rc::downgrade(ctrl_rc);
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(16),
+        Duration::from_millis(MORPH_TICK_MS),
         move || {
             let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) else {
                 return;
@@ -1106,11 +1325,22 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
             let cur_h = start_h + (target_h - start_h) * eased;
 
             if has_native_surface {
-                let (handle, click_through) = {
+                let (handle, click_through, slide_off) = {
                     let ctrl = c.borrow();
-                    (ctrl.native_surface.clone(), ctrl.click_through_active)
+                    (
+                        ctrl.native_surface.clone(),
+                        ctrl.click_through_active,
+                        ctrl.slide_offset,
+                    )
                 };
-                let layout = build_surface_layout(&mode, floating, cur_w, cur_h, click_through);
+                let layout = build_surface_layout(
+                    &mode,
+                    floating,
+                    cur_w,
+                    cur_h,
+                    island_scale,
+                    click_through,
+                );
                 if let Some(handle) = handle {
                     #[cfg(target_os = "windows")]
                     {
@@ -1119,8 +1349,14 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
                         let ph = (layout.logical_h as f32 * scale).round() as i32;
                         let area = primary_work_area();
                         let (ax, ay) = compute_anchor_position(&mode, area, pw, ph, floating);
+                        let is_top = is_top_position(&mode);
+                        let off_px = (slide_off * scale).round() as i32;
+                        let gap_px = (edge_gap_logical(floating, is_top) * scale).round() as i32;
                         handle.set_position_physical(ax, ay);
+                        handle.set_slide_clip_physical(off_px, gap_px, is_top);
                     }
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = slide_off;
                     handle.configure(&layout);
                 }
             } else {
@@ -1129,8 +1365,8 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
                 let extra_w = if floating { 0.0 } else { WIN_NOTCH_EAR_PX * 2.0 };
                 #[cfg(not(target_os = "windows"))]
                 let extra_w = 0.0;
-                let pw = ((cur_w + extra_w) * scale).round() as u32;
-                let ph = (cur_h * scale).round() as u32;
+                let pw = ((cur_w + extra_w) * island_scale * scale).round() as u32;
+                let ph = (cur_h * island_scale * scale).round() as u32;
                 let area = primary_work_area();
                 let (ax, ay) =
                     compute_anchor_position(&mode, area, pw as i32, ph as i32, floating);
@@ -1141,21 +1377,36 @@ fn animate_island_expand(ctrl_rc: &Rc<RefCell<IslandController>>, target_expande
                     w.window(),
                     pw as i32,
                     ph as i32,
-                    scale,
+                    scale * island_scale,
                     is_top_position(&mode),
                     floating,
                 );
             }
 
-            let mut ctrl = c.borrow_mut();
-            ctrl.current_w = cur_w;
-            ctrl.current_h = cur_h;
-            if t >= 1.0 {
-                ctrl.morph_timer = None;
-                if !target_expanded {
-                    drop(ctrl);
-                    crate::core::mem::trim_heap();
+            let mut collapse_after_morph = false;
+            {
+                let mut ctrl = c.borrow_mut();
+                ctrl.current_w = cur_w;
+                ctrl.current_h = cur_h;
+                if t >= 1.0 {
+                    ctrl.morph_timer = None;
+                    if target_expanded {
+                        if ctrl.hovered
+                            && !ctrl.squishing
+                            && !ctrl.treating
+                            && is_cursor_inside_island_rect(&ctrl, 8.0) == Some(false)
+                        {
+                            ctrl.hovered = false;
+                            collapse_after_morph = true;
+                        }
+                    } else {
+                        drop(ctrl);
+                        crate::core::mem::trim_heap();
+                    }
                 }
+            }
+            if collapse_after_morph {
+                animate_island_expand(&c, false);
             }
         },
     );
@@ -1176,8 +1427,9 @@ pub fn sync_island(
         ctrl.position_mode = s.config.island_position.clone();
         ctrl.island_theme = s.config.island_theme.clone();
         ctrl.island_floating = s.config.island_floating;
+        ctrl.island_scale = crate::core::config::clamp_island_scale(s.config.island_scale);
         ctrl.smart_hide = s.config.island_smart_hide;
-        ctrl.window_hidden = s.window_hidden;
+        ctrl.window_hidden = s.is_window_backgrounded();
         ctrl.game_mode = s.config.island_game_mode.clone();
         ctrl.game_click_through = s.config.island_game_click_through;
         ctrl.blur_mode = s.config.island_blur_mode.clone();
@@ -1234,7 +1486,38 @@ pub fn sync_island(
 
     let should_show = ctrl_rc.borrow().should_show(s);
     if !should_show {
-        if ctrl_rc.borrow().is_visible() {
+        let slide_out_info = {
+            let mut ctrl = ctrl_rc.borrow_mut();
+            if !ctrl.is_visible() {
+                None
+            } else if ctrl.hiding {
+                // Already sliding back into the screen edge; let the timer finish cleanly.
+                return;
+            } else {
+                ctrl.collapse_timer = None;
+                ctrl.hover_guard_timer = None;
+                ctrl.hover_watchdog_timer = None;
+                ctrl.morph_timer = None;
+                ctrl.hovered = false;
+                let target_off = hidden_slide_offset_logical(
+                    ctrl.current_h,
+                    ctrl.island_scale,
+                    ctrl.island_floating,
+                    is_top_position(&ctrl.position_mode),
+                );
+                let finish = if monitor_smart {
+                    SlideFinish::DestroyWindowOnly
+                } else {
+                    SlideFinish::DestroyAll
+                };
+                ctrl.window
+                    .as_ref()
+                    .map(|w| (w.as_weak(), ctrl.slide_offset, target_off, finish))
+            }
+        };
+        if let Some((win_weak, start_off, target_off, finish)) = slide_out_info {
+            start_edge_slide(ctrl_rc, win_weak, start_off, target_off, false, finish);
+        } else if ctrl_rc.borrow().is_visible() {
             if monitor_smart {
                 ctrl_rc.borrow_mut().destroy_window_only();
             } else {
@@ -1242,6 +1525,19 @@ pub fn sync_island(
             }
         }
         return;
+    }
+
+    // Reverse smoothly back out from the screen edge if visibility flipped true mid slide-out!
+    let resume_slide_in = {
+        let ctrl = ctrl_rc.borrow();
+        if ctrl.is_visible() && ctrl.hiding {
+            ctrl.window.as_ref().map(|w| (w.as_weak(), ctrl.slide_offset))
+        } else {
+            None
+        }
+    };
+    if let Some((win_weak, cur_off)) = resume_slide_in {
+        start_edge_slide(ctrl_rc, win_weak, cur_off, 0.0, true, SlideFinish::StayVisible);
     }
 
     // Automatically request lyrics for the active track while Lyra Island is visible
@@ -1272,6 +1568,7 @@ pub fn sync_island(
     let island_pos = s.config.island_position.as_str();
     let glass_style = s.config.island_glass_style.as_str();
     let glass_opacity = s.config.island_opacity;
+    let island_scale = crate::core::config::clamp_island_scale(s.config.island_scale);
     let blur_mode = s.config.island_blur_mode.as_str();
 
     let mut pending_native_configure: Option<(
@@ -1280,6 +1577,7 @@ pub fn sync_island(
         String,
         bool,
         bool,
+        f32,
     )> = None;
 
     let click_through = ctrl.click_through_active;
@@ -1290,6 +1588,7 @@ pub fn sync_island(
         || ctrl.last_island_position != island_pos
         || ctrl.last_glass_style != glass_style
         || (ctrl.last_glass_opacity - glass_opacity).abs() > 0.005
+        || (ctrl.last_island_scale - island_scale).abs() > 0.005
         || ctrl.last_blur_mode != blur_mode
         || ctrl.last_click_through != Some(click_through);
     if theme_changed {
@@ -1300,6 +1599,7 @@ pub fn sync_island(
         ctrl.last_island_position = island_pos.to_string();
         ctrl.last_glass_style = glass_style.to_string();
         ctrl.last_glass_opacity = glass_opacity;
+        ctrl.last_island_scale = island_scale;
         ctrl.last_blur_mode = blur_mode.to_string();
         ctrl.last_click_through = Some(click_through);
         win.set_dark_mode(dark_mode);
@@ -1337,6 +1637,7 @@ pub fn sync_island(
                 island_floating,
                 ctrl.current_w,
                 ctrl.current_h,
+                island_scale,
                 click_through,
             );
             let blur_on = blur_mode != "off" && glass_style != "solid";
@@ -1346,6 +1647,7 @@ pub fn sync_island(
                 island_pos.to_string(),
                 island_floating,
                 blur_on,
+                ctrl.slide_offset,
             ));
         } else {
             apply_island_backdrop(
@@ -1362,8 +1664,8 @@ pub fn sync_island(
                 let ear_px = if island_floating { 0.0 } else { WIN_NOTCH_EAR_PX };
                 win.set_edge_pad_x(ear_px);
                 let scale = win.window().scale_factor().max(1.0);
-                let pw = ((ctrl.current_w + ear_px * 2.0) * scale).round() as u32;
-                let ph = (ctrl.current_h * scale).round() as u32;
+                let pw = ((ctrl.current_w + ear_px * 2.0) * island_scale * scale).round() as u32;
+                let ph = (ctrl.current_h * island_scale * scale).round() as u32;
                 let area = primary_work_area();
                 let (ax, ay) = compute_anchor_position(
                     island_pos,
@@ -1372,13 +1674,19 @@ pub fn sync_island(
                     ph as i32,
                     island_floating,
                 );
+                let off_px = (ctrl.slide_offset * scale).round() as i32;
+                let cur_y = if is_top_position(island_pos) {
+                    ay - off_px
+                } else {
+                    ay + off_px
+                };
                 win.window().set_size(PhysicalSize::new(pw, ph));
-                win.window().set_position(PhysicalPosition::new(ax, ay));
+                win.window().set_position(PhysicalPosition::new(ax, cur_y));
                 apply_win32_notch_region(
                     win.window(),
                     pw as i32,
                     ph as i32,
-                    scale,
+                    scale * island_scale,
                     is_top_position(island_pos),
                     island_floating,
                 );
@@ -1389,8 +1697,8 @@ pub fn sync_island(
                 let alpha = effective_glass_alpha(glass_style, glass_opacity);
                 let (tuck_top, tuck_bottom) = hyprland_apply_state(
                     island_pos,
-                    ctrl.current_w.round() as i32,
-                    ctrl.current_h.round() as i32,
+                    (ctrl.current_w * island_scale).round() as i32,
+                    (ctrl.current_h * island_scale).round() as i32,
                     blur_on,
                     island_theme,
                     island_floating,
@@ -1453,12 +1761,20 @@ pub fn sync_island(
         ctrl.last_lyric_status = lyric_view.status.clone();
         win.set_lyric_status(SharedString::from(&lyric_view.status));
     }
-    win.set_lyric_progress(lyric_view.progress);
+    if ctrl.expanded
+        && ((ctrl.last_lyric_progress - lyric_view.progress).abs() >= 0.004
+            || (lyric_view.progress == 0.0 && ctrl.last_lyric_progress != 0.0)
+            || (lyric_view.progress >= 0.999 && ctrl.last_lyric_progress < 0.999))
+    {
+        ctrl.last_lyric_progress = lyric_view.progress;
+        win.set_lyric_progress(lyric_view.progress);
+    }
 
     let total_secs = s
         .live_duration_secs
         .or_else(|| s.now_track.as_ref().and_then(|t| t.duration_secs));
-    if ctrl.last_elapsed_secs != Some(s.elapsed_secs) {
+    let elapsed_changed = ctrl.last_elapsed_secs != Some(s.elapsed_secs);
+    if elapsed_changed {
         ctrl.last_elapsed_secs = Some(s.elapsed_secs);
         win.set_elapsed_label(SharedString::from(format_secs(s.elapsed_secs)));
         if s.is_playing {
@@ -1471,7 +1787,15 @@ pub fn sync_island(
         let label = total_secs.map(format_secs).unwrap_or_else(|| "0:00".into());
         win.set_duration_label(SharedString::from(label));
     }
-    win.set_progress_ratio(s.progress_ratio.clamp(0.0, 1.0));
+    let ratio = s.progress_ratio.clamp(0.0, 1.0);
+    if (ctrl.expanded || elapsed_changed)
+        && ((ctrl.last_progress_ratio - ratio).abs() >= 0.004
+            || (ratio == 0.0 && ctrl.last_progress_ratio != 0.0)
+            || (ratio >= 0.999 && ctrl.last_progress_ratio < 0.999))
+    {
+        ctrl.last_progress_ratio = ratio;
+        win.set_progress_ratio(ratio);
+    }
 
     // Fetch at most ONE tiny cover (`<= 96 px`) for the active track, or reuse cached image.
     match thumb_url {
@@ -1514,7 +1838,9 @@ pub fn sync_island(
     }
     let is_playing = s.is_playing;
     drop(ctrl_guard);
-    if let Some((handle, layout, island_pos, island_floating, blur_on)) = pending_native_configure {
+    if let Some((handle, layout, island_pos, island_floating, blur_on, slide_off)) =
+        pending_native_configure
+    {
         #[cfg(target_os = "windows")]
         {
             let scale = handle.scale_factor();
@@ -1522,10 +1848,14 @@ pub fn sync_island(
             let ph = (layout.logical_h as f32 * scale).round() as i32;
             let area = primary_work_area();
             let (ax, ay) = compute_anchor_position(&island_pos, area, pw, ph, island_floating);
+            let is_top = is_top_position(&island_pos);
+            let off_px = (slide_off * scale).round() as i32;
+            let gap_px = (edge_gap_logical(island_floating, is_top) * scale).round() as i32;
             handle.set_position_physical(ax, ay);
+            handle.set_slide_clip_physical(off_px, gap_px, is_top);
         }
         #[cfg(not(target_os = "windows"))]
-        let _ = (&island_pos, island_floating);
+        let _ = (&island_pos, island_floating, slide_off);
         handle.configure(&layout);
         #[cfg(target_os = "linux")]
         hyprland_apply_layer_blur(blur_on);
@@ -1610,18 +1940,161 @@ fn schedule_treat_step(
     ctrl_rc.borrow_mut().treat_timer = Some(timer);
 }
 
+/// Checks whether the OS pointer currently sits inside the live Island bounds (plus a small
+/// tolerance margin). Returns `None` on platforms without global cursor queries.
+fn is_cursor_inside_island_rect(ctrl: &IslandController, pad_logical: f32) -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(lp_point: *mut Point) -> i32;
+        }
+        let (rx, ry, rw, rh, scale) = if let Some(handle) = ctrl.native_surface.as_ref() {
+            let (x, y, w, h) = handle.physical_rect()?;
+            (x, y, w, h, handle.scale_factor())
+        } else {
+            let win = ctrl.window.as_ref()?;
+            let pos = win.window().position();
+            let sz = win.window().size();
+            (
+                pos.x,
+                pos.y,
+                sz.width as i32,
+                sz.height as i32,
+                win.window().scale_factor().max(1.0),
+            )
+        };
+        let mut pt = Point { x: 0, y: 0 };
+        // SAFETY: Stack-allocated Win32 `POINT` passed to `GetCursorPos`.
+        if unsafe { GetCursorPos(&mut pt as *mut Point) } == 0 {
+            return None;
+        }
+        let pad = (pad_logical * scale).round() as i32;
+        Some(
+            pt.x >= rx - pad
+                && pt.x <= rx + rw + pad
+                && pt.y >= ry - pad
+                && pt.y <= ry + rh + pad,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (cx, cy) = global_cursor_pos_logical(1.0)?;
+        let area = primary_overlay_bounds();
+        let ui_s = crate::core::config::clamp_island_scale(ctrl.island_scale);
+        let ear = if ctrl.island_floating {
+            0.0
+        } else {
+            NOTCH_EAR_PX
+        };
+        let total_w = ((ctrl.current_w + ear * 2.0) * ui_s).round() as i32;
+        let total_h = (ctrl.current_h * ui_s).round() as i32;
+        let (ax, ay) = compute_anchor_position(
+            &ctrl.position_mode,
+            area,
+            total_w,
+            total_h,
+            ctrl.island_floating,
+        );
+        Some(
+            cx >= ax as f32 - pad_logical
+                && cx <= (ax + total_w) as f32 + pad_logical
+                && cy >= ay as f32 - pad_logical
+                && cy <= (ay + total_h) as f32 + pad_logical,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (ctrl, pad_logical);
+        None
+    }
+}
+
+/// Runs a lightweight 300 ms cursor watchdog ONLY while the Island is hovered or expanded
+/// (0% CPU at rest) so missed `WM_MOUSELEAVE` or unmounted `TouchArea` hover flags can NEVER
+/// leave Lyra Island stuck open.
+fn ensure_hover_watchdog(ctrl_rc: &Rc<RefCell<IslandController>>, sink: &ActionSink) {
+    if ctrl_rc
+        .try_borrow()
+        .is_ok_and(|c| c.hover_watchdog_timer.is_some() || (!c.expanded && !c.hovered))
+    {
+        return;
+    }
+    let timer = slint::Timer::default();
+    let ctrl_weak = Rc::downgrade(ctrl_rc);
+    let sink_clone = Rc::clone(sink);
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(HOVER_WATCHDOG_MS),
+        move || {
+            let Some(c) = ctrl_weak.upgrade() else {
+                return;
+            };
+            let (should_collapse, arm_summon_hide) = {
+                let Ok(mut ctrl) = c.try_borrow_mut() else {
+                    return;
+                };
+                if !ctrl.is_visible() || (!ctrl.expanded && !ctrl.hovered) {
+                    ctrl.hover_watchdog_timer = None;
+                    return;
+                }
+                if ctrl.squishing || ctrl.treating || ctrl.morph_timer.is_some() {
+                    return;
+                }
+                let cursor_outside = is_cursor_inside_island_rect(&ctrl, 8.0) == Some(false);
+                if cursor_outside {
+                    ctrl.hovered = false;
+                    ctrl.collapse_timer = None;
+                    let collapse = ctrl.expanded;
+                    let arm_hide = ctrl.manual_summon && ctrl.summon_auto_hide_timer.is_none();
+                    if !collapse {
+                        ctrl.hover_watchdog_timer = None;
+                    }
+                    (collapse, arm_hide)
+                } else if !ctrl.hovered && ctrl.expanded && ctrl.collapse_timer.is_none() {
+                    (true, false)
+                } else {
+                    (false, false)
+                }
+            };
+            if arm_summon_hide {
+                arm_manual_summon_auto_hide(&c, &sink_clone);
+            }
+            if should_collapse {
+                animate_island_expand(&c, false);
+            }
+        },
+    );
+    if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+        ctrl.hover_watchdog_timer = Some(timer);
+    }
+}
+
 fn create_island_window(
     ctrl_rc: &Rc<RefCell<IslandController>>,
     s: &ShellState,
     sink: &ActionSink,
 ) {
     let initial_click_through = ctrl_rc.borrow().click_through_active;
+    let island_scale = crate::core::config::clamp_island_scale(s.config.island_scale);
     let initial_layout = build_surface_layout(
         &s.config.island_position,
         s.config.island_floating,
         COMPACT_WIDTH,
         COMPACT_HEIGHT,
+        island_scale,
         initial_click_through,
+    );
+    let start_slide_off = hidden_slide_offset_logical(
+        COMPACT_HEIGHT,
+        island_scale,
+        s.config.island_floating,
+        is_top_position(&s.config.island_position),
     );
     let Ok((win, native_surface)) =
         create_island_window_with_native_surface(&initial_layout, LyraIslandWindow::new)
@@ -1655,7 +2128,7 @@ fn create_island_window(
         win.set_has_cover(true);
     }
 
-    // Smooth hover-to-expand + graceful debounced collapse on the single persistent window
+    // Smooth hover-to-expand + graceful debounced collapse + cursor watchdog on the single window
     {
         let ctrl_weak = Rc::downgrade(ctrl_rc);
         let sink_hover = Rc::clone(sink);
@@ -1664,31 +2137,107 @@ fn create_island_window(
                 return;
             };
             if inside {
-                let needs_expand = {
+                enum HoverEnter {
+                    None,
+                    ExpandNow,
+                    DeferAfterGuard(Duration),
+                }
+                let action = {
                     let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() else {
                         return;
                     };
-                    let in_startup_guard = ctrl.opened_at.is_some_and(|t| {
-                        t.elapsed() < Duration::from_millis(INITIAL_HOVER_GUARD_MS)
-                    });
-                    if in_startup_guard {
-                        false
+                    ctrl.hovered = true;
+                    ctrl.collapse_timer = None;
+                    ctrl.summon_auto_hide_timer = None;
+                    let resume_slide = if ctrl.hiding {
+                        ctrl.hidden_by_smart = false;
+                        ctrl.peek_until =
+                            Some(Instant::now() + Duration::from_millis(EDGE_PEEK_HOLD_MS));
+                        ctrl.window
+                            .as_ref()
+                            .map(|w| (w.as_weak(), ctrl.slide_offset))
                     } else {
-                        ctrl.hovered = true;
-                        ctrl.collapse_timer = None;
-                        ctrl.summon_auto_hide_timer = None;
-                        !ctrl.expanded
+                        None
+                    };
+                    if let Some((w, off)) = resume_slide {
+                        drop(ctrl);
+                        start_edge_slide(
+                            &ctrl_rc,
+                            w,
+                            off,
+                            0.0,
+                            true,
+                            SlideFinish::StayVisible,
+                        );
+                        let Ok(ctrl) = ctrl_rc.try_borrow() else {
+                            return;
+                        };
+                        if ctrl.expanded {
+                            HoverEnter::None
+                        } else {
+                            HoverEnter::DeferAfterGuard(Duration::from_millis(200))
+                        }
+                    } else if ctrl.expanded {
+                        HoverEnter::None
+                    } else if let Some(opened) = ctrl.opened_at
+                        && opened.elapsed() < Duration::from_millis(INITIAL_HOVER_GUARD_MS)
+                    {
+                        let guard = Duration::from_millis(INITIAL_HOVER_GUARD_MS);
+                        HoverEnter::DeferAfterGuard(
+                            guard.saturating_sub(opened.elapsed()) + Duration::from_millis(20),
+                        )
+                    } else {
+                        HoverEnter::ExpandNow
                     }
                 };
-                if needs_expand {
-                    animate_island_expand(&ctrl_rc, true);
+                match action {
+                    HoverEnter::None => {}
+                    HoverEnter::ExpandNow => {
+                        animate_island_expand(&ctrl_rc, true);
+                    }
+                    HoverEnter::DeferAfterGuard(delay) => {
+                        let timer = slint::Timer::default();
+                        let ctrl_guard = Rc::downgrade(&ctrl_rc);
+                        let sink_guard = Rc::clone(&sink_hover);
+                        timer.start(slint::TimerMode::SingleShot, delay, move || {
+                            let Some(c) = ctrl_guard.upgrade() else {
+                                return;
+                            };
+                            let should_expand = {
+                                let Ok(mut ctrl) = c.try_borrow_mut() else {
+                                    return;
+                                };
+                                ctrl.hover_guard_timer = None;
+                                if ctrl.hovered
+                                    && !ctrl.expanded
+                                    && is_cursor_inside_island_rect(&ctrl, 6.0) != Some(false)
+                                {
+                                    true
+                                } else {
+                                    if is_cursor_inside_island_rect(&ctrl, 6.0) == Some(false) {
+                                        ctrl.hovered = false;
+                                    }
+                                    false
+                                }
+                            };
+                            if should_expand {
+                                animate_island_expand(&c, true);
+                                ensure_hover_watchdog(&c, &sink_guard);
+                            }
+                        });
+                        if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
+                            ctrl.hover_guard_timer = Some(timer);
+                        }
+                    }
                 }
+                ensure_hover_watchdog(&ctrl_rc, &sink_hover);
             } else {
                 let (should_arm, is_manual_summon) = {
                     let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() else {
                         return;
                     };
                     ctrl.hovered = false;
+                    ctrl.hover_guard_timer = None;
                     (ctrl.expanded, ctrl.manual_summon)
                 };
                 if is_manual_summon {
@@ -1717,6 +2266,7 @@ fn create_island_window(
                     if let Ok(mut ctrl) = ctrl_rc.try_borrow_mut() {
                         ctrl.collapse_timer = Some(timer);
                     }
+                    ensure_hover_watchdog(&ctrl_rc, &sink_hover);
                 }
             }
         });
@@ -1891,6 +2441,7 @@ fn create_island_window(
     win.window()
         .on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
 
+    let win_weak_for_slide = win.as_weak();
     if let Some(handle) = native_surface.as_ref() {
         let ear_pad_x = if s.config.island_floating {
             0.0
@@ -1906,10 +2457,11 @@ fn create_island_window(
             let blur_on =
                 s.config.island_blur_mode != "off" && s.config.island_glass_style != "solid";
             hyprland_apply_layer_blur(blur_on);
+            handle.set_slide_offset_logical(start_slide_off.round().max(0.0) as i32);
         }
 
         #[cfg(target_os = "windows")]
-        let win_slide_coords = {
+        {
             let scale = handle.scale_factor();
             let pw = (initial_layout.logical_w as f32 * scale).round() as i32;
             let ph = (initial_layout.logical_h as f32 * scale).round() as i32;
@@ -1921,26 +2473,15 @@ fn create_island_window(
                 ph,
                 s.config.island_floating,
             );
-            let slide_start_y = if is_top_position(&s.config.island_position) {
-                work_area.y - ph
-            } else {
-                work_area.y + work_area.h
-            };
-            handle.set_position_physical(ax, slide_start_y);
-            (ax, slide_start_y, ay)
-        };
+            let is_top = is_top_position(&s.config.island_position);
+            let off_px = (start_slide_off * scale).round() as i32;
+            let gap_px = (edge_gap_logical(s.config.island_floating, is_top) * scale).round() as i32;
+            handle.set_position_physical(ax, ay);
+            handle.set_slide_clip_physical(off_px, gap_px, is_top);
+        }
 
         let _ = win.show();
         handle.configure(&initial_layout);
-
-        #[cfg(target_os = "windows")]
-        start_win32_edge_slide_in(
-            ctrl_rc,
-            win.as_weak(),
-            win_slide_coords.0,
-            win_slide_coords.1,
-            win_slide_coords.2,
-        );
     } else {
         // Fallback path (Linux X11 / GNOME Wayland without wlr-layer-shell / macOS / Win32 fallback).
         let scale = win.window().scale_factor().max(1.0);
@@ -1962,8 +2503,8 @@ fn create_island_window(
                 effective_glass_alpha(&s.config.island_glass_style, s.config.island_opacity);
             hyprland_prepare_spawn_rule(
                 &s.config.island_position,
-                COMPACT_WIDTH.round() as i32,
-                COMPACT_HEIGHT.round() as i32,
+                (COMPACT_WIDTH * island_scale).round() as i32,
+                (COMPACT_HEIGHT * island_scale).round() as i32,
                 blur_on,
                 &s.config.island_theme,
                 s.config.island_floating,
@@ -1976,8 +2517,9 @@ fn create_island_window(
         win.set_edge_tuck_top(tuck_top as f32);
         win.set_edge_tuck_bottom(tuck_bottom as f32);
 
-        let pw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * scale).round() as u32;
-        let ph = ((COMPACT_HEIGHT + (tuck_top + tuck_bottom) as f32) * scale).round() as u32;
+        let pw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * island_scale * scale).round() as u32;
+        let ph = ((COMPACT_HEIGHT * island_scale + (tuck_top + tuck_bottom) as f32) * scale)
+            .round() as u32;
         win.window().set_size(PhysicalSize::new(pw, ph));
 
         let work_area = primary_work_area();
@@ -1991,9 +2533,9 @@ fn create_island_window(
 
         #[cfg(target_os = "windows")]
         let slide_start_y = if is_top_position(&s.config.island_position) {
-            work_area.y - ph as i32
+            ay - (start_slide_off * scale).round() as i32
         } else {
-            work_area.y + work_area.h
+            ay + (start_slide_off * scale).round() as i32
         };
         #[cfg(target_os = "windows")]
         win.window()
@@ -2014,44 +2556,56 @@ fn create_island_window(
         #[cfg(target_os = "windows")]
         {
             let real_scale = win.window().scale_factor().max(1.0);
-            let rpw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * real_scale).round() as u32;
-            let rph = (COMPACT_HEIGHT * real_scale).round() as u32;
-            let (rax, ray) = compute_anchor_position(
-                &s.config.island_position,
-                work_area,
-                rpw as i32,
-                rph as i32,
-                s.config.island_floating,
-            );
+            let rpw = ((COMPACT_WIDTH + ear_pad_x * 2.0) * island_scale * real_scale).round() as u32;
+            let rph = (COMPACT_HEIGHT * island_scale * real_scale).round() as u32;
             win.window().set_size(PhysicalSize::new(rpw, rph));
             apply_win32_notch_region(
                 win.window(),
                 rpw as i32,
                 rph as i32,
-                real_scale,
+                real_scale * island_scale,
                 is_top_position(&s.config.island_position),
                 s.config.island_floating,
             );
-            start_win32_edge_slide_in(ctrl_rc, win.as_weak(), rax, slide_start_y, ray);
         }
 
         schedule_hyprland_initial_snap(Rc::downgrade(ctrl_rc));
     }
 
-    let mut ctrl_guard = ctrl_rc.borrow_mut();
-    let ctrl = &mut *ctrl_guard;
-    ctrl.position_mode = s.config.island_position.clone();
-    ctrl.island_theme = s.config.island_theme.clone();
-    ctrl.island_floating = s.config.island_floating;
-    ctrl.blur_mode = s.config.island_blur_mode.clone();
-    ctrl.glass_style = s.config.island_glass_style.clone();
-    ctrl.glass_opacity = s.config.island_opacity;
-    ctrl.opened_at = Some(Instant::now());
-    ctrl.current_w = COMPACT_WIDTH;
-    ctrl.current_h = COMPACT_HEIGHT;
-    ctrl.expanded = false;
-    ctrl.native_surface = native_surface;
-    ctrl.window = Some(win);
+    let should_run_slide_in = native_surface.is_some() || cfg!(target_os = "windows");
+    {
+        let mut ctrl_guard = ctrl_rc.borrow_mut();
+        let ctrl = &mut *ctrl_guard;
+        ctrl.position_mode = s.config.island_position.clone();
+        ctrl.island_theme = s.config.island_theme.clone();
+        ctrl.island_floating = s.config.island_floating;
+        ctrl.island_scale = island_scale;
+        ctrl.blur_mode = s.config.island_blur_mode.clone();
+        ctrl.glass_style = s.config.island_glass_style.clone();
+        ctrl.glass_opacity = s.config.island_opacity;
+        ctrl.opened_at = Some(Instant::now());
+        ctrl.current_w = COMPACT_WIDTH;
+        ctrl.current_h = COMPACT_HEIGHT;
+        ctrl.slide_offset = if should_run_slide_in {
+            start_slide_off
+        } else {
+            0.0
+        };
+        ctrl.hiding = false;
+        ctrl.expanded = false;
+        ctrl.native_surface = native_surface;
+        ctrl.window = Some(win);
+    }
+    if should_run_slide_in {
+        start_edge_slide(
+            ctrl_rc,
+            win_weak_for_slide,
+            start_slide_off,
+            0.0,
+            true,
+            SlideFinish::StayVisible,
+        );
+    }
 }
 
 fn preset_accent_rgb(island_theme: &str, dark_mode: bool) -> [u8; 3] {
@@ -2180,48 +2734,6 @@ pub fn compute_anchor_position(
             (work_area.y + top_margin).clamp(work_area.y, max_y),
         ),
     }
-}
-
-#[cfg(target_os = "windows")]
-fn start_win32_edge_slide_in(
-    ctrl_rc: &Rc<RefCell<IslandController>>,
-    win_weak: slint::Weak<LyraIslandWindow>,
-    target_x: i32,
-    start_y: i32,
-    target_y: i32,
-) {
-    let started = Instant::now();
-    let timer = slint::Timer::default();
-    let ctrl_weak = Rc::downgrade(ctrl_rc);
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(16),
-        move || {
-            let (Some(c), Some(w)) = (ctrl_weak.upgrade(), win_weak.upgrade()) else {
-                return;
-            };
-            let t = (started.elapsed().as_secs_f32() * 1000.0 / 175.0).clamp(0.0, 1.0);
-            let eased = 1.0 - (1.0 - t).powi(3);
-            let cur_y = (start_y as f32 + (target_y - start_y) as f32 * eased).round() as i32;
-            let used_native = {
-                let ctrl = c.borrow();
-                if let Some(handle) = ctrl.native_surface.as_ref() {
-                    handle.set_position_physical(target_x, cur_y);
-                    true
-                } else {
-                    false
-                }
-            };
-            if !used_native {
-                w.window()
-                    .set_position(PhysicalPosition::new(target_x, cur_y));
-            }
-            if t >= 1.0 {
-                c.borrow_mut().morph_timer = None;
-            }
-        },
-    );
-    ctrl_rc.borrow_mut().morph_timer = Some(timer);
 }
 
 fn apply_island_backdrop(
@@ -2430,6 +2942,8 @@ pub(crate) fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> Desk
         fn GetForegroundWindow() -> isize;
         fn GetClassNameW(hwnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
         fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
         fn GetSystemMetrics(n_index: i32) -> i32;
         fn GetCursorPos(lp_point: *mut Point) -> i32;
     }
@@ -2437,6 +2951,8 @@ pub(crate) fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> Desk
     const QUNS_BUSY: i32 = 2;
     const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
     const QUNS_PRESENTATION_MODE: i32 = 4;
+    const GWL_STYLE: i32 = -16;
+    const WS_CAPTION: i32 = 0x00C0_0000;
     const SM_CXSCREEN: i32 = 0;
     const SM_CYSCREEN: i32 = 1;
 
@@ -2468,22 +2984,27 @@ pub(crate) fn query_desktop_context(mode: &str, own_hwnd: Option<isize>) -> Desk
         }
     }
 
-    // Borderless fullscreen game/video heuristic (covers entire primary screen rect)
+    // Borderless fullscreen game/video heuristic (covers entire primary screen rect, excluding
+    // normal maximized desktop windows with `WS_CAPTION` on auto-hide taskbars).
     let mut r = Rect {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
     };
-    // SAFETY: Stack-allocated `Rect` pointer + standard system metric queries.
-    let (got_rect, scr_w, scr_h) = unsafe {
+    // SAFETY: Stack-allocated `Rect` pointer + standard system metric / style queries.
+    let (got_rect, scr_w, scr_h, style, zoomed) = unsafe {
         (
             GetWindowRect(fg, &mut r as *mut Rect),
             GetSystemMetrics(SM_CXSCREEN),
             GetSystemMetrics(SM_CYSCREEN),
+            GetWindowLongW(fg, GWL_STYLE),
+            IsZoomed(fg) != 0,
         )
     };
-    if got_rect != 0
+    let normal_maximized_app = zoomed && (style & WS_CAPTION) == WS_CAPTION;
+    if !normal_maximized_app
+        && got_rect != 0
         && scr_w > 0
         && scr_h > 0
         && r.left <= 0
@@ -3087,13 +3608,14 @@ fn schedule_hyprland_initial_snap(ctrl_weak: std::rc::Weak<RefCell<IslandControl
             let Some(c) = weak.upgrade() else {
                 return;
             };
-            let (visible, mode, w, h, blur_on, theme, floating, alpha) = {
+            let (visible, mode, w, h, ui_s, blur_on, theme, floating, alpha) = {
                 let ctrl = c.borrow();
                 (
                     ctrl.is_visible(),
                     ctrl.position_mode.clone(),
-                    ctrl.current_w.round() as i32,
-                    ctrl.current_h.round() as i32,
+                    ctrl.current_w,
+                    ctrl.current_h,
+                    ctrl.island_scale,
                     ctrl.blur_mode != "off" && ctrl.glass_style != "solid",
                     ctrl.island_theme.clone(),
                     ctrl.island_floating,
@@ -3101,8 +3623,15 @@ fn schedule_hyprland_initial_snap(ctrl_weak: std::rc::Weak<RefCell<IslandControl
                 )
             };
             if visible {
-                let (tuck_top, tuck_bottom) =
-                    hyprland_apply_state(&mode, w, h, blur_on, &theme, floating, alpha);
+                let (tuck_top, tuck_bottom) = hyprland_apply_state(
+                    &mode,
+                    (w * ui_s).round() as i32,
+                    (h * ui_s).round() as i32,
+                    blur_on,
+                    &theme,
+                    floating,
+                    alpha,
+                );
                 if let Some(win) = c.borrow().window.as_ref() {
                     win.set_edge_tuck_top(tuck_top as f32);
                     win.set_edge_tuck_bottom(tuck_bottom as f32);
@@ -3444,6 +3973,24 @@ mod tests {
             t0,
         );
         assert!(d_always_ct.visible && d_always_ct.click_through);
+
+        // Desktop track-change peek (NormalApp, not a game) stays interactive so Play/hover work!
+        peek = None;
+        let d_desktop_peek = evaluate_game_visibility(
+            DesktopContext::NormalApp {
+                cursor_at_edge: false,
+            },
+            "hide",
+            true,
+            true,
+            false,
+            true,
+            false,
+            false,
+            &mut peek,
+            t0,
+        );
+        assert!(d_desktop_peek.visible && !d_desktop_peek.click_through);
     }
 
     #[test]
@@ -3482,5 +4029,39 @@ mod tests {
         let idle = active_lyric_view(&LyricsState::Idle, 5_100);
         assert_eq!(idle.line, "");
         assert_eq!(idle.status, "");
+    }
+
+    #[test]
+    fn island_scale_and_edge_slide_offset_behave_cleanly() {
+        let small = super::build_surface_layout("bottom_center", false, 364.0, 46.0, 0.75, false);
+        assert_eq!(small.logical_w, 300); // (364 + 36) * 0.75 = 300
+        assert_eq!(small.logical_h, 35);  // 46 * 0.75 = 34.5 -> 35
+        assert_eq!(small.ear_px, 14);     // 18 * 0.75 = 13.5 -> 14
+        assert!((small.ui_scale - 0.75).abs() < 0.001);
+
+        let big = super::build_surface_layout("top_center", true, 364.0, 46.0, 1.5, false);
+        assert!((big.ui_scale - 1.30).abs() < 0.001); // clamped to 130%
+        assert_eq!(big.ear_px, 0);
+
+        let hide_off = super::hidden_slide_offset_logical(46.0, 1.0, false, false);
+        assert_eq!(hide_off, 46.0);
+        let float_bot_off = super::hidden_slide_offset_logical(46.0, 1.0, true, false);
+        assert_eq!(float_bot_off, 56.0);
+        let float_top_off = super::hidden_slide_offset_logical(46.0, 1.0, true, true);
+        assert_eq!(float_top_off, 52.0);
+        // Slide-in eases out rapidly from edge (offset > half-way covered by t=0.5)
+        let mid_in = super::interpolate_edge_slide_offset(hide_off, 0.0, 0.5, true);
+        assert!(mid_in < 10.0, "slide-in should ease out quickly (got {mid_in})");
+        assert_eq!(
+            super::interpolate_edge_slide_offset(hide_off, 0.0, 1.0, true),
+            0.0
+        );
+        // Slide-out eases in gently before tucking cleanly back into screen edge
+        let mid_out = super::interpolate_edge_slide_offset(0.0, hide_off, 0.5, false);
+        assert!(mid_out < 10.0, "slide-out should accelerate into edge (got {mid_out})");
+        assert_eq!(
+            super::interpolate_edge_slide_offset(0.0, hide_off, 1.0, false),
+            hide_off
+        );
     }
 }

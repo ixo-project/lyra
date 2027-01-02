@@ -1,6 +1,6 @@
 [package]
 name = "lyra-login"
-version = "0.2.0"
+version = "0.2.1-nyanko.20270102"
 edition = "2024"
 
 [dependencies]

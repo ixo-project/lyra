@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "lyra"
-version = "0.2.0"
+version = "0.2.1-nyanko.20270102"
 dependencies = [
  "cpal",
  "directories",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "lyra-login"
-version = "0.2.0"
+version = "0.2.1-nyanko.20270102"
 dependencies = [
  "tao",
  "wry",

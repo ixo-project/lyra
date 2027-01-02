@@ -11,10 +11,52 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use slint::platform::software_renderer::{PremultipliedRgbaColor, TargetPixel};
 use slint::platform::{Clipboard, EventLoopProxy, Platform, PlatformError, WindowAdapter};
+
+/// Minimum interval between paced overlay software-renderer frames (~31 FPS).
+/// Eliminates unthrottled 0 ms `request_redraw() -> invoke_from_event_loop()` busy-spin loops
+/// while keeping fresh pointer clicks/hovers at 0 ms latency.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const OVERLAY_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(32);
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const OVERLAY_ANIM_TICK_MS: u64 = 32;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+static NEXT_OVERLAY_ADAPTER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn next_overlay_adapter_id() -> u64 {
+    NEXT_OVERLAY_ADAPTER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Computes `(dst_x, dst_y, src_y, visible_h)` for Win32 `UpdateLayeredWindow` edge-slide
+/// clipping so bottom-anchored Islands emerge straight out of the taskbar edge (zero overlap
+/// onto the taskbar) and top-anchored Islands emerge straight out of `y = 0` (zero bleed onto
+/// stacked monitors above).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub fn compute_edge_slide_clip(
+    anchor_x: i32,
+    anchor_y: i32,
+    ph: i32,
+    off_px: i32,
+    edge_gap_px: i32,
+    is_top: bool,
+) -> (i32, i32, i32, i32) {
+    let off = off_px.max(0);
+    let gap = edge_gap_px.max(0);
+    let clip = (off - gap).max(0);
+    let vis_h = (ph - clip).max(0);
+    let (dst_y, src_y) = if is_top {
+        (anchor_y - off.min(gap), clip)
+    } else {
+        (anchor_y + off, 0)
+    };
+    (anchor_x, dst_y, src_y, vis_h)
+}
 
 /// Native premultiplied `[B, G, R, A]` pixel layout shared identically by Wayland
 /// `wl_shm::Format::Argb8888` (little-endian) and Win32 `UpdateLayeredWindow` 32-bit DIBs.
@@ -163,6 +205,9 @@ pub struct IslandSurfaceLayout {
     pub logical_w: u32,
     pub logical_h: u32,
     pub ear_px: u32,
+    /// User-configurable visual scale factor (`0.70..=1.30`, `1.0` for Desktop Pet).
+    /// Scales vector geometry, fonts, icons, concave ears, and hit-testing cleanly together.
+    pub ui_scale: f32,
     /// Optional explicit logical margins for roaming/corner overlays (used by Desktop Pet).
     pub margin_x: i32,
     pub margin_y: i32,
@@ -205,9 +250,27 @@ impl NativeIslandHandle {
         let _ = (margin_x, margin_y);
     }
 
+    /// Slides a top- or bottom-docked/floating Wayland layer surface smoothly into or out of
+    /// its snapped screen edge (`offset_px = 0` fully visible, `offset_px = height` fully tucked
+    /// off-screen) with ZERO CPU software re-rasterization!
+    pub fn set_slide_offset_logical(&self, offset_px: i32) {
+        #[cfg(target_os = "linux")]
+        self.inner.set_slide_offset_logical(offset_px);
+        #[cfg(not(target_os = "linux"))]
+        let _ = offset_px;
+    }
+
     #[cfg(target_os = "windows")]
     pub fn set_position_physical(&self, x: i32, y: i32) {
         self.inner.set_position_physical(x, y);
+    }
+
+    /// Updates Win32 layered edge-slide clipping (`off_px` physical px tucked into the snapped
+    /// edge, `edge_gap_px` floating gap, `is_top` snap side) reusing the already-rendered DIB
+    /// with ZERO CPU software re-rasterization and ZERO bleed over the Windows taskbar!
+    #[cfg(target_os = "windows")]
+    pub fn set_slide_clip_physical(&self, off_px: i32, edge_gap_px: i32, is_top: bool) {
+        self.inner.set_slide_clip_physical(off_px, edge_gap_px, is_top);
     }
 
     #[cfg(target_os = "windows")]
@@ -218,6 +281,11 @@ impl NativeIslandHandle {
     #[cfg(target_os = "windows")]
     pub fn scale_factor(&self) -> f32 {
         self.inner.scale_factor()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        self.inner.physical_rect()
     }
 
     #[cfg(target_os = "linux")]
@@ -294,7 +362,7 @@ mod wayland_layer {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::{self, JoinHandle};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use slint::platform::software_renderer::{RepaintBufferType, SoftwareRenderer};
     use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent, WindowProperties};
@@ -311,7 +379,10 @@ mod wayland_layer {
         zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity},
     };
 
-    use super::{BgraPremulPixel, IslandSurfaceLayout};
+    use super::{
+        BgraPremulPixel, IslandSurfaceLayout, OVERLAY_ANIM_TICK_MS, OVERLAY_MIN_FRAME_INTERVAL,
+        next_overlay_adapter_id,
+    };
 
     const BTN_LEFT: u32 = 0x110;
     const BTN_RIGHT: u32 = 0x111;
@@ -433,9 +504,12 @@ mod wayland_layer {
         }
     }
 
-    fn layout_anchor_and_margins(layout: &IslandSurfaceLayout) -> (Anchor, i32, i32, i32, i32) {
-        let top_m = if layout.floating { 6 } else { 0 };
-        let bot_m = if layout.floating { 10 } else { 0 };
+    fn layout_anchor_and_margins(
+        layout: &IslandSurfaceLayout,
+        slide_offset_y: i32,
+    ) -> (Anchor, i32, i32, i32, i32) {
+        let top_m = (if layout.floating { 6 } else { 0 }) - slide_offset_y;
+        let bot_m = (if layout.floating { 10 } else { 0 }) - slide_offset_y;
         let side_m = 12;
         match layout.position_mode.as_str() {
             "top_right" => (Anchor::Top | Anchor::Right, top_m, side_m, 0, 0),
@@ -475,6 +549,7 @@ mod wayland_layer {
         closed: bool,
         visible: bool,
         layout: IslandSurfaceLayout,
+        slide_offset_y: i32,
         pointer_in_surface: bool,
         pointer_pressed_count: u8,
         pointer_pos: LogicalPosition,
@@ -489,7 +564,8 @@ mod wayland_layer {
             else {
                 return;
             };
-            let (anchor, top, right, bottom, left) = layout_anchor_and_margins(&self.layout);
+            let (anchor, top, right, bottom, left) =
+                layout_anchor_and_margins(&self.layout, self.slide_offset_y);
             ls.set_anchor(anchor);
             // `-1` ignores bar exclusive zones so Docked Notch attaches flush to screen edge y = 0.
             ls.set_exclusive_zone(-1);
@@ -852,7 +928,11 @@ mod wayland_layer {
                         .is_some_and(|s| s.id() == surface.id())
                     {
                         state.pointer_in_surface = true;
-                        state.pointer_pos = LogicalPosition::new(surface_x as f32, surface_y as f32);
+                        let ui_s = state.layout.ui_scale.clamp(0.70, 1.30);
+                        state.pointer_pos = LogicalPosition::new(
+                            surface_x as f32 / ui_s,
+                            surface_y as f32 / ui_s,
+                        );
                         state.pending_events.push(WindowEvent::PointerMoved {
                             position: state.pointer_pos,
                         });
@@ -874,7 +954,11 @@ mod wayland_layer {
                     ..
                 } => {
                     if state.pointer_in_surface || state.pointer_pressed_count > 0 {
-                        state.pointer_pos = LogicalPosition::new(surface_x as f32, surface_y as f32);
+                        let ui_s = state.layout.ui_scale.clamp(0.70, 1.30);
+                        state.pointer_pos = LogicalPosition::new(
+                            surface_x as f32 / ui_s,
+                            surface_y as f32 / ui_s,
+                        );
                         state.pending_events.push(WindowEvent::PointerMoved {
                             position: state.pointer_pos,
                         });
@@ -928,6 +1012,8 @@ mod wayland_layer {
         qh: QueueHandle<WaylandState>,
         state: WaylandState,
         anim_timer: Option<slint::Timer>,
+        present_timer: Option<slint::Timer>,
+        last_present: Option<Instant>,
         shutdown: Arc<AtomicBool>,
         wake_wr_fd: RawFd,
         reader_thread: Option<JoinHandle<()>>,
@@ -957,10 +1043,11 @@ mod wayland_layer {
 
         fn teardown(&mut self) {
             self.anim_timer = None;
+            self.present_timer = None;
             self.state.visible = false;
             self.state.closed = true;
             UI_WAYLAND_TARGETS.with(|cell| {
-                cell.borrow_mut().retain(|w| w.strong_count() > 0);
+                cell.borrow_mut().retain(|(_, w)| w.strong_count() > 0);
             });
             self.stop_reader();
             self.state.shm_buf = None;
@@ -984,11 +1071,13 @@ mod wayland_layer {
     }
 
     struct WaylandLayerAdapter {
+        id: u64,
+        self_weak: Weak<WaylandLayerAdapter>,
         window: slint::Window,
         renderer: SoftwareRenderer,
         needs_redraw: Cell<bool>,
         size: Cell<PhysicalSize>,
-        last_scale: Cell<i32>,
+        last_eff_scale: Cell<f32>,
         rt: RefCell<WaylandRuntime>,
         redraw_scheduled: Arc<AtomicBool>,
     }
@@ -1004,27 +1093,55 @@ mod wayland_layer {
                 }
                 rt.state.size_dirty = false;
                 let s = rt.state.scale.max(1);
+                let ui_s = rt.state.layout.ui_scale.clamp(0.70, 1.30);
                 let lw = rt.state.layout.logical_w.max(1);
                 let lh = rt.state.layout.logical_h.max(1);
-                (s, lw, lh)
+                (s, ui_s, lw, lh)
             };
-            let (s, lw, lh) = dirty_info;
+            let (s, ui_s, lw, lh) = dirty_info;
             let pw = lw * (s as u32);
             let ph = lh * (s as u32);
+            let eff_scale = (s as f32) * ui_s;
             self.size.set(PhysicalSize::new(pw, ph));
-            if self.last_scale.replace(s) != s {
+            if (self.last_eff_scale.get() - eff_scale).abs() > 0.001 {
+                self.last_eff_scale.set(eff_scale);
                 self.window
                     .dispatch_event(WindowEvent::ScaleFactorChanged {
-                        scale_factor: s as f32,
+                        scale_factor: eff_scale,
                     });
             }
             self.window.dispatch_event(WindowEvent::Resized {
-                size: LogicalSize::new(lw as f32, lh as f32),
+                size: LogicalSize::new(lw as f32 / ui_s, lh as f32 / ui_s),
             });
             self.needs_redraw.set(true);
         }
 
-        fn present_and_arm_animations(adapter: &Rc<Self>, dispatch_input: bool) {
+        fn arm_deferred_present(&self, delay: Duration) {
+            let Ok(mut rt) = self.rt.try_borrow_mut() else {
+                return;
+            };
+            if rt.anim_timer.is_some() || rt.present_timer.is_some() {
+                return;
+            }
+            let timer = slint::Timer::default();
+            let weak_ad = self.self_weak.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                delay.max(Duration::from_millis(1)),
+                move || {
+                    let Some(ad) = weak_ad.upgrade() else {
+                        return;
+                    };
+                    if let Ok(mut rt) = ad.rt.try_borrow_mut() {
+                        rt.present_timer = None;
+                    }
+                    Self::present_and_arm_animations(&ad, true, true);
+                },
+            );
+            rt.present_timer = Some(timer);
+        }
+
+        fn present_and_arm_animations(adapter: &Rc<Self>, dispatch_input: bool, force_now: bool) {
             if dispatch_input {
                 // 1. Drain Wayland queue & take any queued pointer events (drop `rt` borrow before dispatching!).
                 let pending = {
@@ -1057,43 +1174,62 @@ mod wayland_layer {
                 }
             }
 
-            // 4. Render if visible, configured, and either dirty or explicitly requested.
-            let render_dims = {
+            // 4. Render if visible, configured, dirty, and within frame-pacing budget.
+            enum RenderAction {
+                Skip,
+                Defer(Duration),
+                Render(u32, u32),
+            }
+            let action = {
                 let Ok(mut rt) = adapter.rt.try_borrow_mut() else {
                     return;
                 };
                 if !rt.state.visible || !rt.state.configured || rt.state.closed {
-                    None
+                    RenderAction::Skip
                 } else {
-                    let want = adapter.needs_redraw.replace(false) || rt.state.needs_present;
-                    if want {
+                    let want = adapter.needs_redraw.get() || rt.state.needs_present;
+                    if !want {
+                        RenderAction::Skip
+                    } else if !force_now
+                        && let Some(prev) = rt.last_present
+                        && prev.elapsed() < OVERLAY_MIN_FRAME_INTERVAL
+                    {
+                        RenderAction::Defer(OVERLAY_MIN_FRAME_INTERVAL - prev.elapsed())
+                    } else {
+                        adapter.needs_redraw.set(false);
                         rt.state.needs_present = false;
+                        rt.present_timer = None;
                         let s = rt.state.scale.max(1) as u32;
-                        Some((
+                        RenderAction::Render(
                             rt.state.layout.logical_w.max(1) * s,
                             rt.state.layout.logical_h.max(1) * s,
-                        ))
-                    } else {
-                        None
+                        )
                     }
                 }
             };
 
-            if let Some((pw, ph)) = render_dims {
-                let count = (pw as usize) * (ph as usize);
-                // Transient pixel buffer: >= 32 KB buffers munmap immediately on drop via
-                // `M_MMAP_THRESHOLD`, leaving 0 KB of persistent overlay pixel scratch in RAM!
-                let mut pixels = vec![BgraPremulPixel::TRANSPARENT; count];
-                adapter.renderer.render(&mut pixels, pw as usize);
-                if let Ok(mut rt_guard) = adapter.rt.try_borrow_mut() {
-                    let rt = &mut *rt_guard;
-                    let qh = rt.qh.clone();
-                    rt.state
-                        .upload_and_commit(&qh, &rt.conn, &pixels, pw, ph);
+            match action {
+                RenderAction::Skip => {}
+                RenderAction::Defer(delay) => {
+                    adapter.arm_deferred_present(delay);
+                }
+                RenderAction::Render(pw, ph) => {
+                    let count = (pw as usize) * (ph as usize);
+                    // Transient pixel buffer: >= 32 KB buffers munmap immediately on drop via
+                    // `M_MMAP_THRESHOLD`, leaving 0 KB of persistent overlay pixel scratch in RAM!
+                    let mut pixels = vec![BgraPremulPixel::TRANSPARENT; count];
+                    adapter.renderer.render(&mut pixels, pw as usize);
+                    if let Ok(mut rt_guard) = adapter.rt.try_borrow_mut() {
+                        let rt = &mut *rt_guard;
+                        let qh = rt.qh.clone();
+                        rt.state
+                            .upload_and_commit(&qh, &rt.conn, &pixels, pw, ph);
+                        rt.last_present = Some(Instant::now());
+                    }
                 }
             }
 
-            // 5. Arm 60fps animation timer ONLY while Slint reports active animations (0% idle CPU at rest).
+            // 5. Arm paced animation timer ONLY while Slint reports active animations (0% idle CPU at rest).
             let need_anim_tick = {
                 let Ok(rt) = adapter.rt.try_borrow() else {
                     return;
@@ -1110,13 +1246,12 @@ mod wayland_layer {
                     let weak_adapter = Rc::downgrade(adapter);
                     timer.start(
                         slint::TimerMode::Repeated,
-                        Duration::from_millis(16),
+                        Duration::from_millis(OVERLAY_ANIM_TICK_MS),
                         move || {
                             let Some(ad) = weak_adapter.upgrade() else {
                                 return;
                             };
-                            slint::platform::update_timers_and_animations();
-                            Self::present_and_arm_animations(&ad, true);
+                            Self::present_and_arm_animations(&ad, true, true);
                             let keep = ad
                                 .rt
                                 .try_borrow()
@@ -1133,13 +1268,27 @@ mod wayland_layer {
         }
 
         fn schedule_present(&self) {
+            if let Ok(rt) = self.rt.try_borrow() {
+                if rt.anim_timer.is_some() || rt.present_timer.is_some() {
+                    return;
+                }
+                if let Some(prev) = rt.last_present {
+                    let elapsed = prev.elapsed();
+                    if elapsed < OVERLAY_MIN_FRAME_INTERVAL {
+                        drop(rt);
+                        self.arm_deferred_present(OVERLAY_MIN_FRAME_INTERVAL - elapsed);
+                        return;
+                    }
+                }
+            }
             if self.redraw_scheduled.swap(true, Ordering::AcqRel) {
                 return;
             }
             let flag = Arc::clone(&self.redraw_scheduled);
+            let target_id = self.id;
             let _ = slint::invoke_from_event_loop(move || {
                 flag.store(false, Ordering::Release);
-                dispatch_on_ui_thread();
+                dispatch_wayland_target(target_id);
             });
         }
     }
@@ -1192,6 +1341,7 @@ mod wayland_layer {
                     }
                 } else {
                     rt.anim_timer = None;
+                    rt.present_timer = None;
                     rt.state.shm_buf = None;
                     if let Some(surf) = rt.state.surface.as_ref() {
                         surf.attach(None, 0, 0);
@@ -1202,15 +1352,8 @@ mod wayland_layer {
             }
             if visible {
                 self.sync_window_size_if_dirty();
-                let self_ptr = self as *const WaylandLayerAdapter;
-                let own_rc = UI_WAYLAND_TARGETS.with(|c| {
-                    c.borrow()
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .find(|ad| Rc::as_ptr(ad) == self_ptr)
-                });
-                if let Some(ad) = own_rc {
-                    Self::present_and_arm_animations(&ad, false);
+                if let Some(ad) = self.self_weak.upgrade() {
+                    Self::present_and_arm_animations(&ad, false, true);
                 } else {
                     self.schedule_present();
                 }
@@ -1240,10 +1383,12 @@ mod wayland_layer {
             let Some(ad) = self.adapter.upgrade() else {
                 return;
             };
-            {
+            let emit_exit = {
                 let mut rt = ad.rt.borrow_mut();
                 let size_changed = rt.state.layout.logical_w != layout.logical_w
-                    || rt.state.layout.logical_h != layout.logical_h;
+                    || rt.state.layout.logical_h != layout.logical_h
+                    || (rt.state.layout.ui_scale - layout.ui_scale).abs() > 0.001;
+                let entered_click_through = !rt.state.layout.click_through && layout.click_through;
                 rt.state.layout = layout.clone();
                 let qh = rt.qh.clone();
                 rt.state.apply_layer_geometry(&qh);
@@ -1256,8 +1401,18 @@ mod wayland_layer {
                     surf.commit();
                     let _ = rt.conn.flush();
                 }
+                if entered_click_through && rt.state.pointer_in_surface {
+                    rt.state.pointer_in_surface = false;
+                    rt.state.pointer_pressed_count = 0;
+                    true
+                } else {
+                    false
+                }
+            };
+            if emit_exit {
+                ad.window.dispatch_event(WindowEvent::PointerExited);
             }
-            WaylandLayerAdapter::present_and_arm_animations(&ad, false);
+            WaylandLayerAdapter::present_and_arm_animations(&ad, false, true);
         }
 
         pub fn set_margins(&self, margin_x: i32, margin_y: i32) {
@@ -1279,7 +1434,31 @@ mod wayland_layer {
                 rt.state.surface.as_ref(),
             ) {
                 let (_anchor, top, right, bottom, left) =
-                    layout_anchor_and_margins(&rt.state.layout);
+                    layout_anchor_and_margins(&rt.state.layout, rt.state.slide_offset_y);
+                ls.set_margin(top, right, bottom, left);
+                surf.commit();
+                let _ = rt.conn.flush();
+            }
+        }
+
+        pub fn set_slide_offset_logical(&self, offset_px: i32) {
+            let Some(ad) = self.adapter.upgrade() else {
+                return;
+            };
+            let Ok(mut rt) = ad.rt.try_borrow_mut() else {
+                return;
+            };
+            let clamped = offset_px.max(0);
+            if rt.state.slide_offset_y == clamped {
+                return;
+            }
+            rt.state.slide_offset_y = clamped;
+            if let (Some(ls), Some(surf)) = (
+                rt.state.layer_surface.as_ref(),
+                rt.state.surface.as_ref(),
+            ) {
+                let (_anchor, top, right, bottom, left) =
+                    layout_anchor_and_margins(&rt.state.layout, clamped);
                 ls.set_margin(top, right, bottom, left);
                 surf.commit();
                 let _ = rt.conn.flush();
@@ -1317,6 +1496,11 @@ mod wayland_layer {
             closed: false,
             visible: false,
             layout: initial_layout.clone(),
+            slide_offset_y: if initial_layout.namespace == "lyra-island" {
+                initial_layout.logical_h.max(1) as i32
+            } else {
+                0
+            },
             pointer_in_surface: false,
             pointer_pressed_count: 0,
             pointer_pos: LogicalPosition::new(0.0, 0.0),
@@ -1382,27 +1566,32 @@ mod wayland_layer {
             qh,
             state,
             anim_timer: None,
+            present_timer: None,
+            last_present: None,
             shutdown: Arc::clone(&shutdown),
             wake_wr_fd,
             reader_thread: None,
         };
 
+        let adapter_id = next_overlay_adapter_id();
         // Construct `WaylandLayerAdapter` directly via `Rc::new_cyclic` so Slint's `Window`
         // dispatches `set_visible`, `request_redraw`, and `set_size` directly onto THIS adapter!
         let adapter = Rc::new_cyclic(|weak: &Weak<WaylandLayerAdapter>| WaylandLayerAdapter {
+            id: adapter_id,
+            self_weak: weak.clone(),
             window: slint::Window::new(weak.clone()),
             renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
             needs_redraw: Cell::new(true),
             size: Cell::new(PhysicalSize::new(init_pw, init_ph)),
-            last_scale: Cell::new(0),
+            last_eff_scale: Cell::new(0.0),
             rt: RefCell::new(rt),
             redraw_scheduled,
         });
 
         UI_WAYLAND_TARGETS.with(|cell| {
             let mut list = cell.borrow_mut();
-            list.retain(|w| w.strong_count() > 0);
-            list.push(Rc::downgrade(&adapter));
+            list.retain(|(_, w)| w.strong_count() > 0);
+            list.push((adapter_id, Rc::downgrade(&adapter)));
         });
 
         let dispatch_flag = Arc::clone(&dispatch_scheduled);
@@ -1447,7 +1636,7 @@ mod wayland_layer {
                                 let df = Arc::clone(&dispatch_flag);
                                 let _ = slint::invoke_from_event_loop(move || {
                                     df.store(false, Ordering::Release);
-                                    dispatch_on_ui_thread();
+                                    dispatch_wayland_target(adapter_id);
                                 });
                             }
                         } else {
@@ -1458,7 +1647,7 @@ mod wayland_layer {
                             let df = Arc::clone(&dispatch_flag);
                             let _ = slint::invoke_from_event_loop(move || {
                                 df.store(false, Ordering::Release);
-                                dispatch_on_ui_thread();
+                                dispatch_wayland_target(adapter_id);
                             });
                         }
                         thread::sleep(Duration::from_millis(4));
@@ -1481,17 +1670,19 @@ mod wayland_layer {
     }
 
     thread_local! {
-        static UI_WAYLAND_TARGETS: RefCell<Vec<Weak<WaylandLayerAdapter>>> = const { RefCell::new(Vec::new()) };
+        static UI_WAYLAND_TARGETS: RefCell<Vec<(u64, Weak<WaylandLayerAdapter>)>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn dispatch_on_ui_thread() {
-        let live: Vec<Rc<WaylandLayerAdapter>> = UI_WAYLAND_TARGETS.with(|cell| {
+    fn dispatch_wayland_target(target_id: u64) {
+        let target: Option<Rc<WaylandLayerAdapter>> = UI_WAYLAND_TARGETS.with(|cell| {
             let mut list = cell.borrow_mut();
-            list.retain(|w| w.strong_count() > 0);
-            list.iter().filter_map(Weak::upgrade).collect()
+            list.retain(|(_, w)| w.strong_count() > 0);
+            list.iter()
+                .find(|(id, _)| *id == target_id)
+                .and_then(|(_, w)| w.upgrade())
         });
-        for ad in live {
-            WaylandLayerAdapter::present_and_arm_animations(&ad, true);
+        if let Some(ad) = target {
+            WaylandLayerAdapter::present_and_arm_animations(&ad, true, false);
         }
     }
 }
@@ -1507,7 +1698,7 @@ mod win32_layered {
     use std::rc::{Rc, Weak};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use slint::platform::software_renderer::{RepaintBufferType, SoftwareRenderer};
     use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent, WindowProperties};
@@ -1515,7 +1706,10 @@ mod win32_layered {
         LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError, WindowPosition,
     };
 
-    use super::{BgraPremulPixel, IslandSurfaceLayout};
+    use super::{
+        BgraPremulPixel, IslandSurfaceLayout, OVERLAY_ANIM_TICK_MS, OVERLAY_MIN_FRAME_INTERVAL,
+        compute_edge_slide_clip, next_overlay_adapter_id,
+    };
 
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_EX_TOPMOST: u32 = 0x0000_0008;
@@ -1535,6 +1729,7 @@ mod win32_layered {
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
     const WM_MOUSELEAVE: u32 = 0x02A3;
     const WM_MOUSEACTIVATE: u32 = 0x0021;
     const WM_SETCURSOR: u32 = 0x0020;
@@ -1733,6 +1928,7 @@ mod win32_layered {
                     let _ = DeleteDC(hdc_mem);
                     return None;
                 }
+                ptr::write_bytes(bits_ptr as *mut u8, 0, (w as usize) * (h as usize) * 4);
                 let old_bmp = SelectObject(hdc_mem, hbmp);
                 Some(Self {
                     hdc_mem,
@@ -1765,25 +1961,32 @@ mod win32_layered {
 
     struct Win32Runtime {
         hwnd: isize,
-        dib: Option<DibSurface>,
         scale: f32,
+        ui_scale: f32,
         pos_x: i32,
         pos_y: i32,
         phys_w: u32,
         phys_h: u32,
+        slide_offset_px: i32,
+        slide_edge_gap_px: i32,
+        slide_is_top: bool,
+        slide_hidden: bool,
         visible: bool,
         click_through: bool,
-        tracking_mouse: bool,
         anim_timer: Option<slint::Timer>,
+        present_timer: Option<slint::Timer>,
+        last_present: Option<Instant>,
         needs_present: bool,
         size_dirty: bool,
     }
 
     impl Win32Runtime {
-        fn apply_click_through(&mut self, click_through: bool) {
+        /// Updates `WS_EX_TRANSPARENT`. Returns `true` when transitioning `false -> true`.
+        fn apply_click_through(&mut self, click_through: bool) -> bool {
             if self.hwnd == 0 || self.click_through == click_through {
-                return;
+                return false;
             }
+            let entered = !self.click_through && click_through;
             self.click_through = click_through;
             let mut ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             if click_through {
@@ -1793,65 +1996,79 @@ mod win32_layered {
             unsafe {
                 let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
             }
+            entered
         }
 
-        fn upload_layered(&mut self, pixels: &[BgraPremulPixel], pw: u32, ph: u32) {
+        fn push_dib_to_layered_window(
+            &mut self,
+            dib: &DibSurface,
+            hdc_screen: isize,
+        ) {
             if self.hwnd == 0 {
                 return;
             }
-            // SAFETY: Valid HWND and screen DC; updates layered window with top-down 32-bit premul BGRA DIB.
+            let (dst_x, dst_y, src_y, vis_h) = compute_edge_slide_clip(
+                self.pos_x,
+                self.pos_y,
+                dib.h,
+                self.slide_offset_px,
+                self.slide_edge_gap_px,
+                self.slide_is_top,
+            );
+            // SAFETY: Valid owned HWND & screen DC + top-down 32-bit premultiplied BGRA DIB.
             unsafe {
-                let hdc_screen = GetDC(0);
-                if hdc_screen == 0 {
+                if vis_h <= 0 {
+                    if !self.slide_hidden {
+                        let _ = ShowWindow(self.hwnd, SW_HIDE);
+                        self.slide_hidden = true;
+                    }
                     return;
                 }
-                let need_dib = self
-                    .dib
-                    .as_ref()
-                    .is_none_or(|d| d.w != pw as i32 || d.h != ph as i32);
-                if need_dib {
-                    self.dib = DibSurface::new(hdc_screen, pw as i32, ph as i32);
-                }
-                if let Some(dib) = self.dib.as_ref() {
-                    let byte_len = pixels.len() * 4;
-                    ptr::copy_nonoverlapping(pixels.as_ptr() as *const u8, dib.bits, byte_len);
-                    let pt_dst = Point {
-                        x: self.pos_x,
-                        y: self.pos_y,
-                    };
-                    let sz = Size {
-                        cx: pw as i32,
-                        cy: ph as i32,
-                    };
-                    let pt_src = Point { x: 0, y: 0 };
-                    let blend = BlendFunction {
-                        blend_op: AC_SRC_OVER,
-                        blend_flags: 0,
-                        source_constant_alpha: 255,
-                        alpha_format: AC_SRC_ALPHA,
-                    };
-                    let _ = UpdateLayeredWindow(
+                let pt_dst = Point { x: dst_x, y: dst_y };
+                let sz = Size {
+                    cx: dib.w,
+                    cy: vis_h,
+                };
+                let pt_src = Point { x: 0, y: src_y };
+                let blend = BlendFunction {
+                    blend_op: AC_SRC_OVER,
+                    blend_flags: 0,
+                    source_constant_alpha: 255,
+                    alpha_format: AC_SRC_ALPHA,
+                };
+                let _ = UpdateLayeredWindow(
+                    self.hwnd,
+                    hdc_screen,
+                    &pt_dst,
+                    &sz,
+                    dib.hdc_mem,
+                    &pt_src,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                if self.slide_hidden && self.visible {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
                         self.hwnd,
-                        hdc_screen,
-                        &pt_dst,
-                        &sz,
-                        dib.hdc_mem,
-                        &pt_src,
+                        HWND_TOPMOST,
                         0,
-                        &blend,
-                        ULW_ALPHA,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                     );
+                    self.slide_hidden = false;
                 }
-                let _ = ReleaseDC(0, hdc_screen);
             }
         }
 
         fn teardown(&mut self) {
             self.anim_timer = None;
+            self.present_timer = None;
             self.visible = false;
-            self.dib = None;
             UI_WIN32_TARGETS.with(|cell| {
-                cell.borrow_mut().retain(|w| w.strong_count() > 0);
+                cell.borrow_mut().retain(|(_, w)| w.strong_count() > 0);
             });
             if self.hwnd != 0 {
                 let hwnd = self.hwnd;
@@ -1875,11 +2092,18 @@ mod win32_layered {
     }
 
     struct Win32LayeredAdapter {
+        id: u64,
+        self_weak: Weak<Win32LayeredAdapter>,
         window: slint::Window,
         renderer: SoftwareRenderer,
+        dib: RefCell<Option<DibSurface>>,
         needs_redraw: Cell<bool>,
         size: Cell<PhysicalSize>,
-        last_scale: Cell<f32>,
+        dpi_scale: Cell<f32>,
+        input_scale: Cell<f32>,
+        last_eff_scale: Cell<f32>,
+        tracking_mouse: Cell<bool>,
+        pressed_left: Cell<bool>,
         rt: RefCell<Win32Runtime>,
         redraw_scheduled: Arc<AtomicBool>,
     }
@@ -1894,49 +2118,127 @@ mod win32_layered {
                     return;
                 }
                 rt.size_dirty = false;
-                (rt.scale.max(1.0), rt.phys_w.max(1), rt.phys_h.max(1))
+                (
+                    rt.scale.max(1.0),
+                    rt.ui_scale.clamp(0.70, 1.30),
+                    rt.phys_w.max(1),
+                    rt.phys_h.max(1),
+                )
             };
-            let (scale, pw, ph) = info;
+            let (scale, ui_scale, pw, ph) = info;
+            let eff_scale = scale * ui_scale;
+            self.dpi_scale.set(scale);
+            self.input_scale.set(eff_scale);
             self.size.set(PhysicalSize::new(pw, ph));
-            if (self.last_scale.get() - scale).abs() > 0.001 {
-                self.last_scale.set(scale);
+            if (self.last_eff_scale.get() - eff_scale).abs() > 0.001 {
+                self.last_eff_scale.set(eff_scale);
                 self.window
                     .dispatch_event(WindowEvent::ScaleFactorChanged {
-                        scale_factor: scale,
+                        scale_factor: eff_scale,
                     });
             }
             self.window.dispatch_event(WindowEvent::Resized {
-                size: LogicalSize::new(pw as f32 / scale, ph as f32 / scale),
+                size: LogicalSize::new(pw as f32 / eff_scale, ph as f32 / eff_scale),
             });
             self.needs_redraw.set(true);
         }
 
-        fn present_and_arm_animations(adapter: &Rc<Self>) {
+        fn arm_deferred_present(&self, delay: Duration) {
+            let Ok(mut rt) = self.rt.try_borrow_mut() else {
+                return;
+            };
+            if rt.anim_timer.is_some() || rt.present_timer.is_some() {
+                return;
+            }
+            let timer = slint::Timer::default();
+            let weak_ad = self.self_weak.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                delay.max(Duration::from_millis(1)),
+                move || {
+                    let Some(ad) = weak_ad.upgrade() else {
+                        return;
+                    };
+                    if let Ok(mut rt) = ad.rt.try_borrow_mut() {
+                        rt.present_timer = None;
+                    }
+                    Self::present_and_arm_animations(&ad, true);
+                },
+            );
+            rt.present_timer = Some(timer);
+        }
+
+        fn present_and_arm_animations(adapter: &Rc<Self>, force_now: bool) {
             adapter.sync_window_size_if_dirty();
 
-            let render_dims = {
+            enum RenderAction {
+                Skip,
+                Defer(Duration),
+                Render(u32, u32),
+            }
+            let action = {
                 let Ok(mut rt) = adapter.rt.try_borrow_mut() else {
                     return;
                 };
                 if rt.hwnd == 0 || !rt.visible {
-                    None
+                    RenderAction::Skip
                 } else {
-                    let want = adapter.needs_redraw.replace(false) || rt.needs_present;
-                    if want {
-                        rt.needs_present = false;
-                        Some((rt.phys_w.max(1), rt.phys_h.max(1)))
+                    let want = adapter.needs_redraw.get() || rt.needs_present;
+                    if !want {
+                        RenderAction::Skip
+                    } else if !force_now
+                        && let Some(prev) = rt.last_present
+                        && prev.elapsed() < OVERLAY_MIN_FRAME_INTERVAL
+                    {
+                        RenderAction::Defer(OVERLAY_MIN_FRAME_INTERVAL - prev.elapsed())
                     } else {
-                        None
+                        adapter.needs_redraw.set(false);
+                        rt.needs_present = false;
+                        rt.present_timer = None;
+                        RenderAction::Render(rt.phys_w.max(1), rt.phys_h.max(1))
                     }
                 }
             };
 
-            if let Some((pw, ph)) = render_dims {
-                let count = (pw as usize) * (ph as usize);
-                let mut pixels = vec![BgraPremulPixel::TRANSPARENT; count];
-                adapter.renderer.render(&mut pixels, pw as usize);
-                if let Ok(mut rt) = adapter.rt.try_borrow_mut() {
-                    rt.upload_layered(&pixels, pw, ph);
+            match action {
+                RenderAction::Skip => {}
+                RenderAction::Defer(delay) => {
+                    adapter.arm_deferred_present(delay);
+                }
+                RenderAction::Render(pw, ph) => {
+                    // Render directly into the persistent top-down 32-bit BGRA DIB
+                    // (`RepaintBufferType::NewBuffer` + fast in-place transparent zero-fill):
+                    // zero per-frame heap allocation, zero extra memcpy, and zero ghost pixels on
+                    // transparent alpha=0 windows (both Lyra Island & Desktop Pet).
+                    // SAFETY: Valid HWND & screen DC; `BgraPremulPixel` is `#[repr(C)]` 4 bytes
+                    // (align 1) matching the 32-bit top-down BGRA DIB allocated for `(pw, ph)`.
+                    unsafe {
+                        let hdc_screen = GetDC(0);
+                        if hdc_screen != 0 {
+                            if let Ok(mut dib_slot) = adapter.dib.try_borrow_mut() {
+                                let need_dib = dib_slot
+                                    .as_ref()
+                                    .is_none_or(|d| d.w != pw as i32 || d.h != ph as i32);
+                                if need_dib {
+                                    *dib_slot = DibSurface::new(hdc_screen, pw as i32, ph as i32);
+                                }
+                                if let Some(dib) = dib_slot.as_mut() {
+                                    let count = (pw as usize) * (ph as usize);
+                                    let pixels = std::slice::from_raw_parts_mut(
+                                        dib.bits as *mut BgraPremulPixel,
+                                        count,
+                                    );
+                                    pixels.fill(BgraPremulPixel::TRANSPARENT);
+                                    adapter.renderer.render(pixels, pw as usize);
+                                    if let Ok(mut rt) = adapter.rt.try_borrow_mut() {
+                                        rt.push_dib_to_layered_window(dib, hdc_screen);
+                                        rt.last_present = Some(Instant::now());
+                                    }
+                                }
+                            }
+                            let _ = ReleaseDC(0, hdc_screen);
+                        }
+                    }
                 }
             }
 
@@ -1955,13 +2257,12 @@ mod win32_layered {
                     let weak_ad = Rc::downgrade(adapter);
                     timer.start(
                         slint::TimerMode::Repeated,
-                        Duration::from_millis(16),
+                        Duration::from_millis(OVERLAY_ANIM_TICK_MS),
                         move || {
                             let Some(ad) = weak_ad.upgrade() else {
                                 return;
                             };
-                            slint::platform::update_timers_and_animations();
-                            Self::present_and_arm_animations(&ad);
+                            Self::present_and_arm_animations(&ad, true);
                             let keep = ad
                                 .rt
                                 .try_borrow()
@@ -1978,13 +2279,27 @@ mod win32_layered {
         }
 
         fn schedule_present(&self) {
+            if let Ok(rt) = self.rt.try_borrow() {
+                if rt.anim_timer.is_some() || rt.present_timer.is_some() {
+                    return;
+                }
+                if let Some(prev) = rt.last_present {
+                    let elapsed = prev.elapsed();
+                    if elapsed < OVERLAY_MIN_FRAME_INTERVAL {
+                        drop(rt);
+                        self.arm_deferred_present(OVERLAY_MIN_FRAME_INTERVAL - elapsed);
+                        return;
+                    }
+                }
+            }
             if self.redraw_scheduled.swap(true, Ordering::AcqRel) {
                 return;
             }
             let flag = Arc::clone(&self.redraw_scheduled);
+            let target_id = self.id;
             let _ = slint::invoke_from_event_loop(move || {
                 flag.store(false, Ordering::Release);
-                dispatch_win32_on_ui_thread();
+                dispatch_win32_target(target_id);
             });
         }
     }
@@ -2027,43 +2342,41 @@ mod win32_layered {
                 }
             }
             WM_MOUSEMOVE => {
-                let scale = {
-                    let Ok(mut rt) = ad.rt.try_borrow_mut() else {
-                        return 0;
+                if !ad.tracking_mouse.get() {
+                    ad.tracking_mouse.set(true);
+                    let mut tme = TrackMouseEventStruct {
+                        cb_size: std::mem::size_of::<TrackMouseEventStruct>() as u32,
+                        dw_flags: TME_LEAVE,
+                        hwnd_track: hwnd,
+                        dw_hover_time: 0,
                     };
-                    if !rt.tracking_mouse {
-                        rt.tracking_mouse = true;
-                        let mut tme = TrackMouseEventStruct {
-                            cb_size: std::mem::size_of::<TrackMouseEventStruct>() as u32,
-                            dw_flags: TME_LEAVE,
-                            hwnd_track: hwnd,
-                            dw_hover_time: 0,
-                        };
-                        // SAFETY: Valid stack-allocated `TRACKMOUSEEVENT` struct for live HWND.
-                        unsafe {
-                            let _ = TrackMouseEvent(&mut tme);
-                        }
+                    // SAFETY: Valid stack-allocated `TRACKMOUSEEVENT` struct for live HWND.
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
                     }
-                    rt.scale
-                };
+                }
+                let scale = ad.input_scale.get();
                 ad.window.dispatch_event(WindowEvent::PointerMoved {
                     position: decode_pos(lparam, scale),
                 });
                 return 0;
             }
             WM_MOUSELEAVE => {
-                if let Ok(mut rt) = ad.rt.try_borrow_mut() {
-                    rt.tracking_mouse = false;
+                ad.tracking_mouse.set(false);
+                // Keep active pointer drags alive if the pointer briefly outruns the overlay HWND;
+                // release is handled on `WM_LBUTTONUP`, `WM_CAPTURECHANGED`, or global LMB polling.
+                if !ad.pressed_left.get() {
+                    ad.window.dispatch_event(WindowEvent::PointerExited);
                 }
-                ad.window.dispatch_event(WindowEvent::PointerExited);
                 return 0;
             }
             WM_LBUTTONDOWN => {
-                // SAFETY: Valid HWND capturing left button drag on Kuro.
+                ad.pressed_left.set(true);
+                // SAFETY: Valid HWND capturing left button drag on Kuro / Desktop Pet.
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
-                let scale = ad.rt.try_borrow().map(|r| r.scale).unwrap_or(1.0);
+                let scale = ad.input_scale.get();
                 ad.window.dispatch_event(WindowEvent::PointerPressed {
                     position: decode_pos(lparam, scale),
                     button: PointerEventButton::Left,
@@ -2071,20 +2384,34 @@ mod win32_layered {
                 return 0;
             }
             WM_LBUTTONUP => {
-                // SAFETY: Releases capture acquired in `WM_LBUTTONDOWN`.
-                unsafe {
-                    let _ = ReleaseCapture();
+                let was_pressed = ad.pressed_left.replace(false);
+                if was_pressed {
+                    // SAFETY: Releases capture acquired in `WM_LBUTTONDOWN`.
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
                 }
-                let scale = ad.rt.try_borrow().map(|r| r.scale).unwrap_or(1.0);
+                let scale = ad.input_scale.get();
                 ad.window.dispatch_event(WindowEvent::PointerReleased {
                     position: decode_pos(lparam, scale),
                     button: PointerEventButton::Left,
                 });
+                if !ad.tracking_mouse.get() {
+                    ad.window.dispatch_event(WindowEvent::PointerExited);
+                }
+                return 0;
+            }
+            WM_CAPTURECHANGED => {
+                if ad.pressed_left.replace(false) {
+                    ad.tracking_mouse.set(false);
+                    ad.window.dispatch_event(WindowEvent::PointerExited);
+                }
                 return 0;
             }
             WM_DPICHANGED => {
                 let dpi = ((wparam >> 16) & 0xFFFF) as f32;
                 let next_scale = if dpi >= 72.0 { dpi / 96.0 } else { 1.0 };
+                ad.dpi_scale.set(next_scale);
                 if let Ok(mut rt) = ad.rt.try_borrow_mut() {
                     rt.scale = next_scale;
                     rt.size_dirty = true;
@@ -2110,13 +2437,17 @@ mod win32_layered {
         }
 
         fn set_size(&self, size: slint::WindowSize) {
-            let scale = self.rt.borrow().scale.max(1.0);
+            let scale = self.dpi_scale.get().max(1.0);
             let phys = size.to_physical(scale);
+            let next_w = phys.width.max(1);
+            let next_h = phys.height.max(1);
             {
                 let mut rt = self.rt.borrow_mut();
-                rt.phys_w = phys.width.max(1);
-                rt.phys_h = phys.height.max(1);
-                rt.size_dirty = true;
+                if rt.phys_w != next_w || rt.phys_h != next_h {
+                    rt.phys_w = next_w;
+                    rt.phys_h = next_h;
+                    rt.size_dirty = true;
+                }
                 rt.needs_present = true;
             }
             self.sync_window_size_if_dirty();
@@ -2129,7 +2460,7 @@ mod win32_layered {
         }
 
         fn set_position(&self, position: WindowPosition) {
-            let scale = self.rt.borrow().scale.max(1.0);
+            let scale = self.dpi_scale.get().max(1.0);
             let phys = position.to_physical(scale);
             let hwnd = {
                 let mut rt = self.rt.borrow_mut();
@@ -2154,7 +2485,7 @@ mod win32_layered {
         }
 
         fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
-            let hwnd = {
+            let (hwnd, skip_show_now) = {
                 let mut rt = self.rt.borrow_mut();
                 rt.visible = visible;
                 if visible {
@@ -2162,43 +2493,47 @@ mod win32_layered {
                     rt.needs_present = true;
                 } else {
                     rt.anim_timer = None;
+                    rt.present_timer = None;
                 }
-                rt.hwnd
+                let (_, _, _, vis_h) = compute_edge_slide_clip(
+                    rt.pos_x,
+                    rt.pos_y,
+                    rt.phys_h as i32,
+                    rt.slide_offset_px,
+                    rt.slide_edge_gap_px,
+                    rt.slide_is_top,
+                );
+                if visible && vis_h <= 0 {
+                    rt.slide_hidden = true;
+                }
+                (rt.hwnd, vis_h <= 0)
             };
             if visible {
                 self.sync_window_size_if_dirty();
-                let self_ptr = self as *const Win32LayeredAdapter;
-                let own_rc = UI_WIN32_TARGETS.with(|c| {
-                    c.borrow()
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .find(|ad| Rc::as_ptr(ad) == self_ptr)
-                });
-                if let Some(ad) = own_rc {
-                    Self::present_and_arm_animations(&ad);
+                if let Some(ad) = self.self_weak.upgrade() {
+                    Self::present_and_arm_animations(&ad, true);
                 }
             }
             if hwnd != 0 {
                 // SAFETY: Shows or hides owned Win32 HWND without stealing focus.
                 unsafe {
                     if visible {
-                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                        );
+                        if !skip_show_now {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                            );
+                        }
                     } else {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
                 }
-            }
-            if visible {
-                self.schedule_present();
             }
             Ok(())
         }
@@ -2225,40 +2560,100 @@ mod win32_layered {
             let Some(ad) = self.adapter.upgrade() else {
                 return;
             };
-            {
+            let entered_click_through = {
                 let mut rt = ad.rt.borrow_mut();
                 let scale = rt.scale.max(1.0);
-                rt.phys_w = ((layout.logical_w as f32) * scale).round().max(1.0) as u32;
-                rt.phys_h = ((layout.logical_h as f32) * scale).round().max(1.0) as u32;
-                rt.apply_click_through(layout.click_through);
-                rt.size_dirty = true;
+                let next_ui_scale = layout.ui_scale.clamp(0.70, 1.30);
+                let next_w = ((layout.logical_w as f32) * scale).round().max(1.0) as u32;
+                let next_h = ((layout.logical_h as f32) * scale).round().max(1.0) as u32;
+                if rt.phys_w != next_w
+                    || rt.phys_h != next_h
+                    || (rt.ui_scale - next_ui_scale).abs() > 0.001
+                {
+                    rt.phys_w = next_w;
+                    rt.phys_h = next_h;
+                    rt.ui_scale = next_ui_scale;
+                    rt.size_dirty = true;
+                }
+                let ct_on = rt.apply_click_through(layout.click_through);
                 rt.needs_present = true;
+                ct_on
+            };
+            if entered_click_through {
+                ad.tracking_mouse.set(false);
+                ad.pressed_left.set(false);
+                ad.window.dispatch_event(WindowEvent::PointerExited);
             }
-            Win32LayeredAdapter::present_and_arm_animations(&ad);
+            Win32LayeredAdapter::present_and_arm_animations(&ad, true);
         }
 
         pub fn set_position_physical(&self, x: i32, y: i32) {
             let Some(ad) = self.adapter.upgrade() else {
                 return;
             };
-            let hwnd = {
+            let (hwnd, has_clip) = {
                 let mut rt = ad.rt.borrow_mut();
                 rt.pos_x = x;
                 rt.pos_y = y;
-                rt.hwnd
+                (rt.hwnd, rt.slide_offset_px > 0)
             };
-            if hwnd != 0 {
-                // SAFETY: Moves live HWND topmost without activating.
+            if hwnd == 0 {
+                return;
+            }
+            if has_clip {
+                if let Ok(dib_slot) = ad.dib.try_borrow()
+                    && let Some(dib) = dib_slot.as_ref()
+                    && let Ok(mut rt) = ad.rt.try_borrow_mut()
+                {
+                    // SAFETY: Valid screen DC for reusing existing DIB with updated anchor.
+                    unsafe {
+                        let hdc_screen = GetDC(0);
+                        if hdc_screen != 0 {
+                            rt.push_dib_to_layered_window(dib, hdc_screen);
+                            let _ = ReleaseDC(0, hdc_screen);
+                        }
+                    }
+                }
+                return;
+            }
+            // SAFETY: Moves live HWND topmost without activating.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+        }
+
+        pub fn set_slide_clip_physical(&self, off_px: i32, edge_gap_px: i32, is_top: bool) {
+            let Some(ad) = self.adapter.upgrade() else {
+                return;
+            };
+            {
+                let Ok(mut rt) = ad.rt.try_borrow_mut() else {
+                    return;
+                };
+                rt.slide_offset_px = off_px.max(0);
+                rt.slide_edge_gap_px = edge_gap_px.max(0);
+                rt.slide_is_top = is_top;
+            }
+            if let Ok(dib_slot) = ad.dib.try_borrow()
+                && let Some(dib) = dib_slot.as_ref()
+                && let Ok(mut rt) = ad.rt.try_borrow_mut()
+            {
+                // SAFETY: Reuses the already-rendered DIB with updated `pt_dst`/`pt_src`/`sz`
+                // so the edge slide runs at 0 CPU rasterization cost and never bleeds over the taskbar!
                 unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        x,
-                        y,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOSIZE,
-                    );
+                    let hdc_screen = GetDC(0);
+                    if hdc_screen != 0 {
+                        rt.push_dib_to_layered_window(dib, hdc_screen);
+                        let _ = ReleaseDC(0, hdc_screen);
+                    }
                 }
             }
         }
@@ -2266,22 +2661,42 @@ mod win32_layered {
         pub fn hwnd(&self) -> isize {
             self.adapter
                 .upgrade()
-                .map(|a| a.rt.borrow().hwnd)
+                .and_then(|a| a.rt.try_borrow().ok().map(|r| r.hwnd))
                 .unwrap_or(0)
         }
 
         pub fn scale_factor(&self) -> f32 {
             self.adapter
                 .upgrade()
-                .map(|a| a.rt.borrow().scale.max(1.0))
+                .map(|a| a.dpi_scale.get().max(1.0))
                 .unwrap_or(1.0)
         }
 
+        pub fn physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
+            let ad = self.adapter.upgrade()?;
+            let rt = ad.rt.try_borrow().ok()?;
+            if rt.hwnd == 0 || !rt.visible || rt.slide_hidden {
+                return None;
+            }
+            let (dx, dy, _, vis_h) = compute_edge_slide_clip(
+                rt.pos_x,
+                rt.pos_y,
+                rt.phys_h as i32,
+                rt.slide_offset_px,
+                rt.slide_edge_gap_px,
+                rt.slide_is_top,
+            );
+            Some((dx, dy, rt.phys_w as i32, vis_h.max(1)))
+        }
+
         pub fn teardown(&self) {
-            if let Some(ad) = self.adapter.upgrade()
-                && let Ok(mut rt) = ad.rt.try_borrow_mut()
-            {
-                rt.teardown();
+            if let Some(ad) = self.adapter.upgrade() {
+                if let Ok(mut dib) = ad.dib.try_borrow_mut() {
+                    *dib = None;
+                }
+                if let Ok(mut rt) = ad.rt.try_borrow_mut() {
+                    rt.teardown();
+                }
             }
         }
     }
@@ -2290,7 +2705,12 @@ mod win32_layered {
         initial_layout: &IslandSurfaceLayout,
     ) -> Option<(Rc<dyn WindowAdapter>, Win32LayeredHandle)> {
         let cls_name = wide_null("LyraIslandLayeredClass");
-        let title = wide_null("Lyra Island");
+        let title_str = if initial_layout.namespace == "lyra-pet" {
+            "Lyra Nyanko Pet"
+        } else {
+            "Lyra Island"
+        };
+        let title = wide_null(title_str);
         // SAFETY: Registers window class once (idempotent if already registered) and creates
         // a borderless `WS_POPUP | WS_EX_LAYERED` topmost non-activating overlay window.
         let (hwnd, scale) = unsafe {
@@ -2342,28 +2762,57 @@ mod win32_layered {
         let phys_w = ((initial_layout.logical_w as f32) * scale).round().max(1.0) as u32;
         let phys_h = ((initial_layout.logical_h as f32) * scale).round().max(1.0) as u32;
 
+        let init_ui_scale = initial_layout.ui_scale.clamp(0.70, 1.30);
+        let is_island = initial_layout.namespace == "lyra-island";
+        let init_is_top = matches!(
+            initial_layout.position_mode.as_str(),
+            "top_center" | "top_right"
+        );
+        let init_gap_logical = if initial_layout.floating {
+            if init_is_top { 6.0 } else { 10.0 }
+        } else {
+            0.0
+        };
+        let init_gap_px = (init_gap_logical * scale).round() as i32;
         let rt = Win32Runtime {
             hwnd,
-            dib: None,
             scale,
+            ui_scale: init_ui_scale,
             pos_x: 0,
-            pos_y: -200,
+            pos_y: -400,
             phys_w,
             phys_h,
+            slide_offset_px: if is_island {
+                phys_h as i32 + init_gap_px
+            } else {
+                0
+            },
+            slide_edge_gap_px: init_gap_px,
+            slide_is_top: init_is_top,
+            slide_hidden: is_island,
             visible: false,
             click_through: initial_layout.click_through,
-            tracking_mouse: false,
             anim_timer: None,
+            present_timer: None,
+            last_present: None,
             needs_present: true,
             size_dirty: true,
         };
 
+        let adapter_id = next_overlay_adapter_id();
         let adapter = Rc::new_cyclic(|weak: &Weak<Win32LayeredAdapter>| Win32LayeredAdapter {
+            id: adapter_id,
+            self_weak: weak.clone(),
             window: slint::Window::new(weak.clone()),
             renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
+            dib: RefCell::new(None),
             needs_redraw: Cell::new(true),
             size: Cell::new(PhysicalSize::new(phys_w, phys_h)),
-            last_scale: Cell::new(0.0),
+            dpi_scale: Cell::new(scale),
+            input_scale: Cell::new(scale * init_ui_scale),
+            last_eff_scale: Cell::new(0.0),
+            tracking_mouse: Cell::new(false),
+            pressed_left: Cell::new(false),
             rt: RefCell::new(rt),
             redraw_scheduled: Arc::new(AtomicBool::new(false)),
         });
@@ -2376,8 +2825,8 @@ mod win32_layered {
 
         UI_WIN32_TARGETS.with(|cell| {
             let mut list = cell.borrow_mut();
-            list.retain(|w| w.strong_count() > 0);
-            list.push(Rc::downgrade(&adapter));
+            list.retain(|(_, w)| w.strong_count() > 0);
+            list.push((adapter_id, Rc::downgrade(&adapter)));
         });
 
         let handle = Win32LayeredHandle {
@@ -2388,17 +2837,19 @@ mod win32_layered {
     }
 
     thread_local! {
-        static UI_WIN32_TARGETS: RefCell<Vec<Weak<Win32LayeredAdapter>>> = const { RefCell::new(Vec::new()) };
+        static UI_WIN32_TARGETS: RefCell<Vec<(u64, Weak<Win32LayeredAdapter>)>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn dispatch_win32_on_ui_thread() {
-        let live: Vec<Rc<Win32LayeredAdapter>> = UI_WIN32_TARGETS.with(|cell| {
+    fn dispatch_win32_target(target_id: u64) {
+        let target: Option<Rc<Win32LayeredAdapter>> = UI_WIN32_TARGETS.with(|cell| {
             let mut list = cell.borrow_mut();
-            list.retain(|w| w.strong_count() > 0);
-            list.iter().filter_map(Weak::upgrade).collect()
+            list.retain(|(_, w)| w.strong_count() > 0);
+            list.iter()
+                .find(|(id, _)| *id == target_id)
+                .and_then(|(_, w)| w.upgrade())
         });
-        for ad in live {
-            Win32LayeredAdapter::present_and_arm_animations(&ad);
+        if let Some(ad) = target {
+            Win32LayeredAdapter::present_and_arm_animations(&ad, false);
         }
     }
 }
@@ -2979,5 +3430,134 @@ mod tests {
                 "pose `{pose}` must preserve per-pixel transparent top-left corner"
             );
         }
+    }
+
+    #[test]
+    fn pet_direct_buffer_in_place_clear_has_zero_ghost_pixels_across_poses() {
+        let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
+
+        let direct_ad =
+            DirectTestAdapter::new_with_buffer_type(112, 112, RepaintBufferType::NewBuffer);
+        NEXT_CUSTOM_ADAPTER.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::clone(&direct_ad) as Rc<dyn WindowAdapter>)
+        });
+        let pet = crate::ui::LyraPetWindow::new().expect("create LyraPetWindow");
+        pet.set_is_playing(true);
+        pet.show().expect("show pet");
+        direct_ad.window.dispatch_event(WindowEvent::Resized {
+            size: LogicalSize::new(112.0, 112.0),
+        });
+
+        let mut persistent_dib = vec![BgraPremulPixel::TRANSPARENT; 112 * 112];
+        let poses = [
+            "idle",
+            "walk",
+            "held",
+            "fall",
+            "land",
+            "sleep",
+            "climb_right",
+            "peek_right",
+            "ready",
+        ];
+        for (i, pose) in poses.iter().enumerate() {
+            pet.set_pet_state((*pose).into());
+            pet.set_facing_right(i % 2 == 0);
+            pet.set_anim_step(i as i32);
+            persistent_dib.fill(BgraPremulPixel::TRANSPARENT);
+            direct_ad.renderer.render(&mut persistent_dib, 112);
+
+            let mut fresh = vec![BgraPremulPixel::TRANSPARENT; 112 * 112];
+            direct_ad.renderer.render(&mut fresh, 112);
+            assert_eq!(
+                persistent_dib, fresh,
+                "persistent DIB render for pose `{pose}` must match fresh render with zero ghost pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn cyber_and_minimal_island_ticks_trigger_zero_continuous_slint_animations() {
+        let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
+
+        for theme in ["cyber", "minimal"] {
+            let ad = DirectTestAdapter::new_with_buffer_type(400, 46, RepaintBufferType::ReusedBuffer);
+            NEXT_CUSTOM_ADAPTER.with(|slot| {
+                *slot.borrow_mut() = Some(Rc::clone(&ad) as Rc<dyn WindowAdapter>)
+            });
+            let win = crate::ui::LyraIslandWindow::new().expect("create LyraIslandWindow");
+            win.set_transparent_surface(true);
+            win.set_island_theme(theme.into());
+            win.set_is_playing(true);
+            win.set_has_track(true);
+            win.set_edge_pad_x(18.0);
+            win.show().expect("show island");
+            ad.window.dispatch_event(WindowEvent::Resized {
+                size: LogicalSize::new(400.0, 46.0),
+            });
+            // Settle any initial creation animations (e.g. headphone LED color transition)
+            TEST_CLOCK_MS.store(500, Ordering::Relaxed);
+            slint::platform::update_timers_and_animations();
+            let mut px = vec![BgraPremulPixel::TRANSPARENT; 400 * 46];
+            ad.renderer.render(&mut px, 400);
+
+            // Stepping wave_tick and beat_toggle while playing must NOT wake a continuous animation loop
+            win.set_wave_tick(5);
+            win.set_beat_toggle(true);
+            TEST_CLOCK_MS.store(610, Ordering::Relaxed);
+            slint::platform::update_timers_and_animations();
+            ad.renderer.render(&mut px, 400);
+            assert!(
+                !ad.window.has_active_animations(),
+                "theme `{theme}` must stay free of continuous Slint animations during playback ticks"
+            );
+        }
+    }
+
+    #[test]
+    fn win32_edge_slide_clip_never_bleeds_over_taskbar_or_top_edge() {
+        // 1. Bottom-docked notch above a 40px taskbar (`work_area.h = 1040`, `anchor_y = 994`, `ph = 46`)
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 994, 46, 0, 0, false),
+            (778, 994, 0, 46)
+        );
+        let (_, dst_y, src_y, vis_h) = super::compute_edge_slide_clip(778, 994, 46, 20, 0, false);
+        assert_eq!((dst_y, src_y, vis_h), (1014, 0, 26));
+        assert_eq!(dst_y + vis_h, 1040, "bottom edge must stay razor-clipped at taskbar top");
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 994, 46, 46, 0, false).3,
+            0
+        );
+
+        // 2. Bottom-floating pill (`gap = 10`, `anchor_y = 984`, `ph = 46`)
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 984, 46, 10, 10, false),
+            (778, 994, 0, 46)
+        );
+        let (_, dst_y, _, vis_h) = super::compute_edge_slide_clip(778, 984, 46, 30, 10, false);
+        assert_eq!((dst_y, vis_h), (1014, 26));
+        assert_eq!(dst_y + vis_h, 1040, "floating bottom pill must clip at taskbar top");
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 984, 46, 56, 10, false).3,
+            0
+        );
+
+        // 3. Top-docked notch (`anchor_y = 0`, `ph = 46`)
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 0, 46, 20, 0, true),
+            (778, 0, 20, 26)
+        );
+        assert_eq!(super::compute_edge_slide_clip(778, 0, 46, 46, 0, true).3, 0);
+
+        // 4. Top-floating pill (`gap = 6`, `anchor_y = 6`, `ph = 46`)
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 6, 46, 6, 6, true),
+            (778, 0, 0, 46)
+        );
+        assert_eq!(
+            super::compute_edge_slide_clip(778, 6, 46, 26, 6, true),
+            (778, 0, 20, 26)
+        );
+        assert_eq!(super::compute_edge_slide_clip(778, 6, 46, 52, 6, true).3, 0);
     }
 }

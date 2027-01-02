@@ -706,7 +706,6 @@ component LiveSpectrumBars inherits HorizontalLayout {
             background: root.is-playing
                 ? root.active-color.with-alpha(0.55 + self.amp * 0.45)
                 : root.idle-color;
-            animate height { duration: 110ms; easing: ease-out; }
         }
     }
 }
@@ -1039,18 +1038,33 @@ export component IslandContent inherits Rectangle {
     property <bool> h-next: false;
 
     changed show-expanded => {
-        if !root.show-expanded {
-            root.h-cover = false;
-            root.h-title = false;
-            root.h-treat = false;
-            root.h-seek = false;
-            root.h-like = false;
-            root.h-prev = false;
-            root.h-play = false;
-            root.h-next = false;
-            root.like-hovered = false;
-            root.treat-hovered = false;
-        }
+        // Reset ALL child hover flags on BOTH expand & collapse: unmounting `if !show-expanded`
+        // or `if show-expanded` TouchAreas can otherwise leave a flag (like `h-kuro`) stuck true!
+        root.h-cover = false;
+        root.h-title = false;
+        root.h-kuro = false;
+        root.h-treat = false;
+        root.h-seek = false;
+        root.h-like = false;
+        root.h-prev = false;
+        root.h-play = false;
+        root.h-next = false;
+        root.like-hovered = false;
+        root.treat-hovered = false;
+    }
+
+    changed island-theme => {
+        root.h-cover = false;
+        root.h-title = false;
+        root.h-kuro = false;
+        root.h-treat = false;
+        root.h-seek = false;
+        root.h-like = false;
+        root.h-prev = false;
+        root.h-play = false;
+        root.h-next = false;
+        root.like-hovered = false;
+        root.treat-hovered = false;
     }
 
     property <bool> pointer-inside: shell-area.has-hover
@@ -1302,13 +1316,13 @@ export component IslandContent inherits Rectangle {
             overflow: elide;
         }
 
-        // Whisper-quiet 3-line Zen indicator
+        // Whisper-quiet 3-line Zen indicator (zero continuous Slint `animate` -> 0% extra CPU)
         HorizontalLayout {
             y: (parent.height - self.height) / 2;
             height: 12px; spacing: 2.5px; alignment: center;
-            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 10px : 5px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
-            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 5px : 12px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
-            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 9px : 4px) : 3px; border-radius: 1px; background: root.eff-accent; animate height { duration: 160ms; } }
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 10px : 5px) : 3px; border-radius: 1px; background: root.eff-accent; }
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 5px : 12px) : 3px; border-radius: 1px; background: root.eff-accent; }
+            Rectangle { y: (parent.height - self.height) / 2; width: 1.5px; height: root.is-playing ? (root.beat-toggle ? 9px : 4px) : 3px; border-radius: 1px; background: root.eff-accent; }
         }
 
         KuroNyanko {

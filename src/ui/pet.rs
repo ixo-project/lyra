@@ -285,8 +285,10 @@ impl PetBehaviorEngine {
             self.facing_right = dx > 0.0;
         }
         let dt = dt_secs.max(0.016);
-        let inst_vx = (dx / dt).clamp(-260.0, 260.0);
-        self.vx = self.vx * 0.55 + inst_vx * 0.45;
+        let inst_vx = (dx / dt).clamp(-560.0, 560.0);
+        let inst_vy = (dy / dt).clamp(-220.0, 820.0);
+        self.vx = self.vx * 0.50 + inst_vx * 0.50;
+        self.vy = self.vy * 0.50 + inst_vy * 0.50;
         self.pos_x = clamped_x;
         self.pos_y = clamped_y;
         dx.abs() >= 0.5 || dy.abs() >= 0.5
@@ -298,9 +300,10 @@ impl PetBehaviorEngine {
         }
         self.idle_since = now;
         let landing = Self::support_y_at(self.pos_x, self.pos_y, size_px, obstacle);
-        if self.pos_y > landing + 8.0 {
+        let upward_toss = (self.vy * 0.72).clamp(0.0, 480.0);
+        if self.pos_y > landing + 8.0 || upward_toss > 120.0 {
             self.state = PetMotionState::Falling;
-            self.vy = 0.0;
+            self.vy = upward_toss;
         } else {
             self.pos_y = landing;
             self.vx = 0.0;
@@ -822,6 +825,7 @@ fn build_pet_layout(
         logical_w: size_px,
         logical_h: size_px,
         ear_px: 0,
+        ui_scale: 1.0,
         margin_x: pos_x.max(0),
         margin_y: pos_y.max(0),
         custom_input_rect: Some((4, 2, (size_px as i32 - 8).max(24), size_px as i32 - 2)),
@@ -1029,7 +1033,8 @@ fn pet_native_hwnd(
         }
         if let Some(w) = _win {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(wh) = w.window().window_handle().window_handle()
+            let handle = w.window().window_handle();
+            if let Ok(wh) = handle.window_handle()
                 && let RawWindowHandle::Win32(h) = wh.as_raw()
             {
                 return Some(h.hwnd.get());
@@ -1133,6 +1138,25 @@ fn ensure_pet_smart_timer(
     ctrl_rc.borrow_mut().smart_timer = Some(timer);
 }
 
+/// Polls global primary mouse button state on Windows so releasing LMB outside the Pet's
+/// `WS_EX_NOACTIVATE` overlay HWND still ends drags cleanly without waiting for `WM_LBUTTONUP`.
+fn is_primary_mouse_button_down() -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(v_key: i32) -> i16;
+        }
+        const VK_LBUTTON: i32 = 0x01;
+        // SAFETY: Win32 `GetAsyncKeyState` is a pure virtual-key state query.
+        Some(unsafe { (GetAsyncKeyState(VK_LBUTTON) & (0x8000u16 as i16)) != 0 })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Returns `true` when the user interacted outside Nyanko (clicked elsewhere on Windows, or
 /// moved the pointer noticeably away from Nyanko's bounds on Wayland/Hyprland/Windows).
 fn pointer_interacted_outside_pet(
@@ -1228,19 +1252,22 @@ fn ensure_pet_tick_cadence(ctrl_rc: &Rc<RefCell<DesktopPetController>>, interval
                 let obstacle = ctrl.query_live_island_obstacle(log_w);
 
                 // While held, also track global cursor position so super-fast drags across the
-                // monitor never lose sync with the pointer!
+                // monitor never lose sync with the pointer, and detect LMB release outside the
+                // non-activating overlay HWND on Windows!
                 let mut drag_moved_pos = false;
-                if ctrl.engine.state == PetMotionState::Held
-                    && let Some((cx, cy)) = global_cursor_pos_logical(scale)
-                {
-                    let (gx, gy) = ctrl.engine.grab_offset;
-                    let origin_x = bounds.x as f32 / scale;
-                    let origin_y = bounds.y as f32 / scale;
-                    let target_x = (cx - origin_x) - gx;
-                    let target_y = (origin_y + log_h) - (cy + (size_f - gy));
-                    drag_moved_pos = ctrl
-                        .engine
-                        .update_drag_position(target_x, target_y, dt_secs, log_w, log_h, size_f);
+                if ctrl.engine.state == PetMotionState::Held {
+                    if is_primary_mouse_button_down() == Some(false) {
+                        ctrl.engine.end_drag(size_f, obstacle, now);
+                    } else if let Some((cx, cy)) = global_cursor_pos_logical(scale) {
+                        let (gx, gy) = ctrl.engine.grab_offset;
+                        let origin_x = bounds.x as f32 / scale;
+                        let origin_y = bounds.y as f32 / scale;
+                        let target_x = (cx - origin_x) - gx;
+                        let target_y = (origin_y + log_h) - (cy + (size_f - gy));
+                        drag_moved_pos = ctrl.engine.update_drag_position(
+                            target_x, target_y, dt_secs, log_w, log_h, size_f,
+                        );
+                    }
                 }
 
                 // Dismiss quick-control buttons immediately on outside interaction or idle timeout,
@@ -2025,5 +2052,33 @@ mod tests {
         assert_eq!(pet_logical_size("medium"), 112);
         assert_eq!(pet_logical_size("large"), 136);
         assert_eq!(pet_logical_size("unknown"), 112);
+    }
+
+    #[test]
+    fn pet_flick_upward_toss_launches_from_floor_with_arc_and_lands() {
+        let t0 = Instant::now();
+        let mut eng = PetBehaviorEngine::new(400.0, t0);
+        eng.begin_drag(56.0, 40.0, t0);
+        eng.update_drag_position(418.0, 12.0, 0.025, 1920.0, 1080.0, 112.0);
+        eng.update_drag_position(436.0, 26.0, 0.025, 1920.0, 1080.0, 112.0);
+        eng.end_drag(112.0, None, t0);
+        assert_eq!(eng.state, PetMotionState::Falling);
+        assert!(eng.vx > 100.0, "horizontal throw momentum should carry forward");
+        assert!(eng.vy > 100.0, "upward flick should impart upward arc velocity");
+
+        let mut peak_y = eng.pos_y;
+        let mut landed = false;
+        for i in 1..120 {
+            let mut inp = base_input(t0 + Duration::from_millis(i * 33));
+            inp.dt_secs = 0.033;
+            eng.step(inp);
+            peak_y = peak_y.max(eng.pos_y);
+            if eng.state == PetMotionState::Land {
+                landed = true;
+                break;
+            }
+        }
+        assert!(peak_y > 32.0, "upward toss should rise above release height");
+        assert!(landed, "tossed pet should land cleanly on floor");
     }
 }

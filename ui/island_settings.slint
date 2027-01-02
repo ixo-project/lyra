@@ -25,6 +25,7 @@ export component IslandSettingsPane inherits VerticalLayout {
     in property <string> island-theme: "nyanko";
     in property <string> island-glass-style: "frosted";
     in property <float> island-opacity: 0.82;
+    in property <float> island-scale: 1.0;
     in property <string> island-blur-mode: "frosted";
 
     // Live preview animation state driven only while this tab is mounted (0% CPU otherwise)
@@ -58,6 +59,7 @@ export component IslandSettingsPane inherits VerticalLayout {
     callback set-island-theme(string);
     callback set-island-glass-style(string);
     callback set-island-opacity(float);
+    callback set-island-scale(float);
     callback set-island-blur-mode(string);
 
     property <bool> recording-hotkey: false;
@@ -97,7 +99,7 @@ export component IslandSettingsPane inherits VerticalLayout {
 
             SettingSwitchRow {
                 title: "Nyanko Floating Island (Lyra Island)";
-                description: "Always-on-top Dynamic Island with interactive Kuro cat, live synced lyrics, and playback controls when minimized to tray (0 KB RAM while main window is open).";
+                description: "Always-on-top Dynamic Island with interactive Kuro cat, live synced lyrics, and playback controls when minimized or hidden to tray (0 KB RAM while main window is open).";
                 checked: root.island-enabled;
                 toggled => { root.toggle-island-enabled(); }
             }
@@ -143,6 +145,7 @@ export component IslandSettingsPane inherits VerticalLayout {
                             + (root.island-floating ? "Floating" : "Docked Notch") + "  •  "
                             + root.glass-name
                             + (root.island-glass-style == "solid" ? "" : (" " + Math.round(root.island-opacity * 100) + "%"))
+                            + "  •  Size " + Math.round(root.island-scale * 100) + "%"
                             + "  •  Blur: " + root.blur-name;
                         font-size: 11px;
                         color: Theme.text-muted;
@@ -565,6 +568,79 @@ export component IslandSettingsPane inherits VerticalLayout {
                         }
                     }
                     Text { text: "100%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                }
+            }
+
+            PaneDivider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    Text { horizontal-stretch: 1; text: "Island Size / Scale"; font-size: 13px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+                    Text {
+                        text: Math.round(root.island-scale * 100) + "%  ("
+                            + Math.round(364 * root.island-scale) + "×"
+                            + Math.round(46 * root.island-scale) + " px)";
+                        font-size: 12px; font-weight: 700; color: Theme.accent; vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "Shrink or enlarge the real Lyra Island to fit your monitor resolution & DPI.";
+                    font-size: 11px; color: Theme.text-muted; wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for sz in [
+                        { v: 0.75, label: "75% Tiny" },
+                        { v: 0.90, label: "90% Compact" },
+                        { v: 1.00, label: "100% Normal" },
+                        { v: 1.15, label: "115% Large" },
+                    ] : Rectangle {
+                        horizontal-stretch: 1; height: 32px; border-radius: Theme.radius-sm;
+                        property <bool> is-active: abs(root.island-scale - sz.v) < 0.025;
+                        background: self.is-active ? Theme.bg-active : Theme.bg-canvas;
+                        border-width: self.is-active ? 2px : 1px;
+                        border-color: self.is-active ? Theme.accent : Theme.border-subtle;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.set-island-scale(sz.v); } }
+                        Text {
+                            text: sz.label; font-size: 11.5px;
+                            font-weight: parent.is-active ? 700 : 500;
+                            color: parent.is-active ? Theme.accent : Theme.text-primary;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px; height: 22px;
+                    Text { text: "70%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 22px; background: transparent;
+                        Rectangle {
+                            x: 0px; y: (parent.height - self.height) / 2;
+                            width: parent.width; height: 6px; border-radius: Theme.radius-pill;
+                            background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                            Rectangle {
+                                x: 0px; y: 0px;
+                                width: parent.width * clamp((root.island-scale - 0.70) / 0.60, 0.0, 1.0);
+                                height: parent.height; border-radius: Theme.radius-pill; background: Theme.accent;
+                            }
+                        }
+                        Rectangle {
+                            x: clamp(parent.width * clamp((root.island-scale - 0.70) / 0.60, 0.0, 1.0) - 7px, 0px, parent.width - 14px);
+                            y: (parent.height - self.height) / 2;
+                            width: 14px; height: 14px; border-radius: 99px;
+                            background: Theme.accent; border-width: 2px; border-color: Theme.bg-elevated;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) && self.width > 1px {
+                                    root.set-island-scale(0.70 + clamp(self.mouse-x / self.width, 0.0, 1.0) * 0.60);
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "130%"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
                 }
             }
 

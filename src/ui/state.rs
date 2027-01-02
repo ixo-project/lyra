@@ -462,6 +462,7 @@ pub struct ShellState {
 
     // Window / Tray visibility state
     pub window_hidden: bool,
+    pub window_minimized: bool,
     pub last_tick_interval_ms: u64,
 
     // Auto-Updater & What's New state (0 bytes when idle)
@@ -616,6 +617,7 @@ impl ShellState {
             downloads_page: 1,
             download_status: String::new(),
             window_hidden: false,
+            window_minimized: false,
             last_tick_interval_ms: crate::audio::player::TICK_INTERVAL_NORMAL_MS,
             update_checking: false,
             update_installing: false,
@@ -718,6 +720,11 @@ impl ShellState {
         self.last_ui_progress_ratio = -1.0;
         self.last_saved_session = self.snapshot_session();
         self.last_session_save_at = Some(std::time::Instant::now());
+    }
+
+    /// True whenever the main window is hidden in the system tray OR minimized to the taskbar.
+    pub fn is_window_backgrounded(&self) -> bool {
+        self.window_hidden || self.window_minimized
     }
 
     /// Hydrates cached Home shelves & sidebar playlists synchronously at startup (< 0.5 ms)

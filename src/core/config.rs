@@ -128,6 +128,7 @@ pub const DEFAULT_ISLAND_GLASS_STYLE: &str = "frosted";
 pub const DEFAULT_ISLAND_BLUR_MODE: &str = "frosted";
 pub const DEFAULT_ISLAND_GAME_MODE: &str = "hide";
 pub const DEFAULT_ISLAND_OPACITY: f32 = 0.82;
+pub const DEFAULT_ISLAND_SCALE: f32 = 1.0;
 pub const DEFAULT_AUTO_DUCK_LEVEL: f32 = 0.25;
 pub const DEFAULT_AUTO_DUCK_MODE: &str = "voice_and_media";
 pub const DEFAULT_PET_COAT: &str = "kuro";
@@ -232,6 +233,14 @@ pub fn clamp_island_opacity(val: f32) -> f32 {
     }
 }
 
+pub fn clamp_island_scale(val: f32) -> f32 {
+    if val.is_finite() {
+        (val.clamp(0.70, 1.30) * 100.0).round() / 100.0
+    } else {
+        DEFAULT_ISLAND_SCALE
+    }
+}
+
 pub fn normalize_nav_layout(raw: &str) -> String {
     match raw.trim() {
         "sidebar" | "rail" | "topbar" => raw.trim().to_string(),
@@ -276,6 +285,7 @@ pub struct AppConfig {
     pub island_theme: String,
     pub island_glass_style: String,
     pub island_opacity: f32,
+    pub island_scale: f32,
     pub island_blur_mode: String,
     pub island_x: Option<i32>,
     pub island_y: Option<i32>,
@@ -348,6 +358,7 @@ impl Default for AppConfig {
             island_theme: DEFAULT_ISLAND_THEME.to_string(),
             island_glass_style: DEFAULT_ISLAND_GLASS_STYLE.to_string(),
             island_opacity: DEFAULT_ISLAND_OPACITY,
+            island_scale: DEFAULT_ISLAND_SCALE,
             island_blur_mode: DEFAULT_ISLAND_BLUR_MODE.to_string(),
             island_x: None,
             island_y: None,
@@ -498,6 +509,7 @@ impl AppConfig {
         let escaped_island_glass =
             escape_toml_str(&normalize_island_glass_style(&self.island_glass_style));
         let island_opacity = clamp_island_opacity(self.island_opacity);
+        let island_scale = clamp_island_scale(self.island_scale);
         let escaped_island_blur =
             escape_toml_str(&normalize_island_blur_mode(&self.island_blur_mode));
         let escaped_island_game_mode =
@@ -556,6 +568,7 @@ island_position = \"{}\"\n\
 island_theme = \"{}\"\n\
 island_glass_style = \"{}\"\n\
 island_opacity = {:.2}\n\
+island_scale = {:.2}\n\
 island_blur_mode = \"{}\"\n\
 {}\
 pet_enabled = {}\n\
@@ -621,6 +634,7 @@ last_seen_version = \"{}\"\n",
             escaped_island_theme,
             escaped_island_glass,
             island_opacity,
+            island_scale,
             escaped_island_blur,
             island_coords,
             self.pet_enabled,
@@ -825,6 +839,11 @@ last_seen_version = \"{}\"\n",
                         cfg.island_opacity = clamp_island_opacity(v);
                     }
                 }
+                "island_scale" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.island_scale = clamp_island_scale(v);
+                    }
+                }
                 "island_blur_mode" => {
                     cfg.island_blur_mode = normalize_island_blur_mode(&unescape_toml_str(val));
                 }
@@ -1012,6 +1031,7 @@ mod tests {
             island_theme: "cyber".to_string(),
             island_glass_style: "clear".to_string(),
             island_opacity: 0.64,
+            island_scale: 0.85,
             island_blur_mode: "soft".to_string(),
             island_x: Some(-120),
             island_y: Some(48),
@@ -1084,6 +1104,7 @@ mod tests {
         assert_eq!(decoded.island_theme, "cyber");
         assert_eq!(decoded.island_glass_style, "clear");
         assert!((decoded.island_opacity - 0.64).abs() < 0.01);
+        assert!((decoded.island_scale - 0.85).abs() < 0.01);
         assert_eq!(decoded.island_blur_mode, "soft");
         assert_eq!(decoded.island_x, Some(-120));
         assert_eq!(decoded.island_y, Some(48));
@@ -1148,6 +1169,7 @@ mod tests {
         assert_eq!(decoded.island_theme, "nyanko");
         assert_eq!(decoded.island_glass_style, "frosted");
         assert!((decoded.island_opacity - 0.82).abs() < 0.01);
+        assert!((decoded.island_scale - 1.0).abs() < 0.01);
         assert_eq!(decoded.island_blur_mode, "frosted");
         assert_eq!(decoded.island_x, None);
         assert_eq!(decoded.island_y, None);

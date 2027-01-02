@@ -182,6 +182,7 @@ export component AppWindow inherits Window {
     in-out property <string> island-theme: "nyanko";
     in-out property <string> island-glass-style: "frosted";
     in-out property <float> island-opacity: 0.82;
+    in-out property <float> island-scale: 1.0;
     in-out property <string> island-blur-mode: "frosted";
     in-out property <float> island-preview-spin-deg: 0.0;
     in-out property <int> island-preview-wave-tick: 0;
@@ -425,6 +426,7 @@ export component AppWindow inherits Window {
     callback set-island-theme(string);
     callback set-island-glass-style(string);
     callback set-island-opacity(float);
+    callback set-island-scale(float);
     callback set-island-blur-mode(string);
     callback island-preview-active(bool);
     callback toggle-pet-enabled();
@@ -1643,6 +1645,7 @@ export component AppWindow inherits Window {
             island-theme: root.island-theme;
             island-glass-style: root.island-glass-style;
             island-opacity: root.island-opacity;
+            island-scale: root.island-scale;
             island-blur-mode: root.island-blur-mode;
             island-preview-spin-deg: root.island-preview-spin-deg;
             island-preview-wave-tick: root.island-preview-wave-tick;
@@ -1736,6 +1739,7 @@ export component AppWindow inherits Window {
             set-island-theme(t) => { root.set-island-theme(t); }
             set-island-glass-style(g) => { root.set-island-glass-style(g); }
             set-island-opacity(o) => { root.set-island-opacity(o); }
+            set-island-scale(sc) => { root.set-island-scale(sc); }
             set-island-blur-mode(b) => { root.set-island-blur-mode(b); }
             island-preview-active(a) => { root.island-preview-active(a); }
             toggle-pet-enabled => { root.toggle-pet-enabled(); }

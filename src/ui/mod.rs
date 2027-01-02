@@ -671,6 +671,7 @@ pub fn run(
     app.set_island_theme(SharedString::from(&initial_config.island_theme));
     app.set_island_glass_style(SharedString::from(&initial_config.island_glass_style));
     app.set_island_opacity(initial_config.island_opacity);
+    app.set_island_scale(initial_config.island_scale);
     app.set_island_blur_mode(SharedString::from(&initial_config.island_blur_mode));
     app.set_pet_enabled(initial_config.pet_enabled);
     app.set_pet_coat(SharedString::from(&initial_config.pet_coat));
@@ -985,17 +986,27 @@ pub fn run(
                 }
                 IslandAction::OpenMain => {
                     island_ref.borrow_mut().destroy();
-                    restore_window_from_tray(&mut state.borrow_mut(), &app);
-                    sync_ui_inner(
-                        &mut state.borrow_mut(),
-                        &mut img_cache.borrow_mut(),
-                        &models,
-                        &mut media.borrow_mut(),
-                        &mut discord.borrow_mut(),
-                        &app,
-                        &tx,
-                        false,
-                    );
+                    let was_hidden = state.borrow().window_hidden;
+                    if was_hidden {
+                        restore_window_from_tray(&mut state.borrow_mut(), &app);
+                        sync_ui_inner(
+                            &mut state.borrow_mut(),
+                            &mut img_cache.borrow_mut(),
+                            &models,
+                            &mut media.borrow_mut(),
+                            &mut discord.borrow_mut(),
+                            &app,
+                            &tx,
+                            false,
+                        );
+                    } else {
+                        let mut s = state.borrow_mut();
+                        s.window_minimized = false;
+                        app.window().set_minimized(false);
+                        let _ = app.show();
+                        focus_window_platform(&app);
+                        sync_audio_tick_interval(&mut s, &app, &tx, false);
+                    }
                 }
                 IslandAction::RefreshSmartVisibility => {
                     let mut s = state.borrow_mut();
@@ -1173,12 +1184,21 @@ pub fn run(
             }
 
             if activate_window {
-                let hidden = state.borrow().window_hidden;
+                let (hidden, minimized) = {
+                    let s = state.borrow();
+                    (s.window_hidden, s.window_minimized)
+                };
                 if hidden {
                     island.borrow_mut().destroy();
                     restore_window_from_tray(&mut state.borrow_mut(), &app);
                     sync_kind = UiSyncKind::Full;
                 } else {
+                    if minimized {
+                        let mut s = state.borrow_mut();
+                        s.window_minimized = false;
+                        island.borrow_mut().destroy();
+                        sync_audio_tick_interval(&mut s, &app, &tx, false);
+                    }
                     app.window().set_minimized(false);
                     let _ = app.show();
                     focus_window_platform(&app);
@@ -1277,7 +1297,7 @@ pub fn run(
                 sync_desktop_pet(&desktop_pet, &s, &pet_sink);
             } else {
                 let mut s = state.borrow_mut();
-                if island.borrow().is_visible() {
+                if island.borrow().is_visible() || s.window_minimized {
                     sync_island(&island, &mut s, &tx, &island_sink);
                 }
                 if s.config.pet_enabled || desktop_pet.borrow().is_visible() {
@@ -1505,6 +1525,59 @@ pub fn run(
         Some(timer)
     } else {
         None
+    };
+
+    // Lightweight 500 ms taskbar-minimize watcher: spawns Lyra Island when the user clicks the
+    // standard Minimize button (not just Close-to-Tray) and trims the working set cleanly.
+    let _minimize_watch_timer: slint::Timer = {
+        let timer = slint::Timer::default();
+        let weak_min = app.as_weak();
+        let state_min = Rc::clone(&state);
+        let island_min = Rc::clone(&island);
+        let island_sink_min = Rc::clone(&island_sink);
+        let tx_min = cmd_tx.clone();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(500),
+            move || {
+                let Some(app) = weak_min.upgrade() else {
+                    return;
+                };
+                let (hidden, prev_min) = {
+                    let s = state_min.borrow();
+                    (s.window_hidden, s.window_minimized)
+                };
+                if hidden {
+                    return;
+                }
+                let now_min = is_main_window_minimized(&app);
+                if now_min == prev_min {
+                    return;
+                }
+                let mut s = state_min.borrow_mut();
+                s.window_minimized = now_min;
+                if now_min {
+                    if s.config.island_enabled {
+                        island_min.borrow_mut().on_entered_tray();
+                        sync_island(&island_min, &mut s, &tx_min, &island_sink_min);
+                        sync_audio_tick_interval(
+                            &mut s,
+                            &app,
+                            &tx_min,
+                            island_min.borrow().is_visible(),
+                        );
+                    }
+                    crate::core::mem::trim_heap_now();
+                    slint::Timer::single_shot(Duration::from_millis(250), || {
+                        crate::core::mem::trim_heap_now();
+                    });
+                } else {
+                    island_min.borrow_mut().destroy();
+                    sync_audio_tick_interval(&mut s, &app, &tx_min, false);
+                }
+            },
+        );
+        timer
     };
 
     // On Windows, SMTC requires the native Win32 HWND which is only created after `show()`
@@ -2280,6 +2353,16 @@ fn apply_ui_event(
                 img_cache.clear_inflight(url, kind);
                 crate::core::mem::trim_heap_now();
                 return UiSyncKind::None;
+            }
+            if island.is_visible() {
+                let _ = island.try_accept_thumb(
+                    &url,
+                    kind,
+                    &thumb,
+                    s.config.dark_mode,
+                    s.config.dynamic_color,
+                    &s.config.island_theme,
+                );
             }
             let img = thumb.to_slint_image();
             let backdrop = thumb.to_backdrop_image();
@@ -3060,7 +3143,7 @@ fn sync_audio_tick_interval(
     cmd_tx: &UnboundedSender<AppCommand>,
     island_visible: bool,
 ) {
-    let target_ms = if s.window_hidden {
+    let target_ms = if s.is_window_backgrounded() {
         if island_visible && s.is_playing {
             if matches!(s.lyrics_state, LyricsState::Synced { .. }) {
                 TICK_INTERVAL_FAST_MS
@@ -3091,6 +3174,7 @@ fn hide_window_to_tray(
     cmd_tx: &UnboundedSender<AppCommand>,
 ) {
     s.window_hidden = true;
+    s.window_minimized = false;
     s.suggestions_open = false;
     s.live_suggestions = Default::default();
     s.suggestions_cache.clear();
@@ -3169,9 +3253,32 @@ fn reload_cached_account_avatar(app: &AppWindow, is_authenticated: bool) {
 }
 
 #[cfg(target_os = "windows")]
+fn is_main_window_minimized(app: &AppWindow) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    let handle = app.window().window_handle();
+    if let Ok(wh) = handle.window_handle()
+        && let RawWindowHandle::Win32(h) = wh.as_raw()
+    {
+        // SAFETY: Valid live Win32 HWND obtained from Slint's `WindowHandle` on UI thread.
+        return unsafe { IsIconic(h.hwnd.get()) != 0 };
+    }
+    app.window().is_minimized()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_main_window_minimized(app: &AppWindow) -> bool {
+    app.window().is_minimized()
+}
+
+#[cfg(target_os = "windows")]
 fn focus_window_platform(app: &AppWindow) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(wh) = app.window().window_handle().window_handle()
+    let handle = app.window().window_handle();
+    if let Ok(wh) = handle.window_handle()
         && let RawWindowHandle::Win32(h) = wh.as_raw()
     {
         crate::integrations::single_instance::focus_hwnd(h.hwnd.get());
@@ -3183,6 +3290,7 @@ fn focus_window_platform(_app: &AppWindow) {}
 
 fn restore_window_from_tray(s: &mut ShellState, app: &AppWindow) {
     s.window_hidden = false;
+    s.window_minimized = false;
     app.set_app_entered(true);
     app.set_tray_hidden(false);
     let scale = app.window().scale_factor().max(1.0);

@@ -121,6 +121,12 @@ export component NyankoPetSprite inherits Rectangle {
             root.did-drag = false;
         }
     }
+    changed pet-state => {
+        if root.pet-state != "held" && root.did-drag {
+            root.did-drag = false;
+            root.pointer-down = false;
+        }
+    }
     changed any-hover => { root.hover-changed(self.any-hover); }
 
     background: transparent;
@@ -1004,9 +1010,9 @@ export component NyankoPetSprite inherits Rectangle {
             visible: !root.click-through;
             enabled: !root.click-through;
             x: 6 * stage.u;
-            y: 28 * stage.u;
+            y: 14 * stage.u;
             width: 100 * stage.u;
-            height: 82 * stage.u;
+            height: 96 * stage.u;
             mouse-cursor: root.is-held || self.pressed ? grabbing : grab;
             changed has-hover => { root.h-pet = self.has-hover; }
             pointer-event(ev) => {
@@ -1023,7 +1029,7 @@ export component NyankoPetSprite inherits Rectangle {
                     if root.pointer-down {
                         let dx = (self.mouse-x - root.press-x) / 1px;
                         let dy = (self.mouse-y - root.press-y) / 1px;
-                        if !root.did-drag && (dx * dx + dy * dy) >= 25.0 {
+                        if !root.did-drag && (dx * dx + dy * dy) >= 16.0 {
                             root.did-drag = true;
                             root.drag-started(
                                 (self.x + root.press-x) / 1px,
