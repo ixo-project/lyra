@@ -130,15 +130,18 @@ export component IslandSettingsPane inherits VerticalLayout {
 
             HorizontalLayout {
                 alignment: space-between;
-                spacing: 8px;
+                spacing: 10px;
 
                 VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     spacing: 2px;
                     Text {
                         text: "Live Preview";
                         font-size: 13px;
                         font-weight: 700;
                         color: Theme.text-primary;
+                        overflow: elide;
                     }
                     Text {
                         text: root.theme-name + "  •  "
@@ -149,16 +152,21 @@ export component IslandSettingsPane inherits VerticalLayout {
                             + "  •  Blur: " + root.blur-name;
                         font-size: 11px;
                         color: Theme.text-muted;
+                        wrap: word-wrap;
                     }
                 }
 
                 // Compact Pill vs Expanded View toggle
-                Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.bg-canvas;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Rectangle {
+                        width: 165px;
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
 
                     HorizontalLayout {
                         padding: 3px;
@@ -199,6 +207,7 @@ export component IslandSettingsPane inherits VerticalLayout {
                                 vertical-alignment: center;
                             }
                         }
+                    }
                     }
                 }
             }
